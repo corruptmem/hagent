@@ -43,10 +43,16 @@ from pydantic_ai_harness.compaction import (
     ClearToolResults,
     SlidingWindowCompaction,
     TieredCompaction,
-    estimate_token_count,
 )
 
-from agent_cli.edit import BadContextError, check, fingerprint, parse, prompt_text
+from agent_cli.edit import (
+    BadContextError,
+    check,
+    fingerprint,
+    parse,
+    prompt_text,
+    size_of,
+)
 from agent_cli.history import (
     CONTEXT,
     History,
@@ -275,7 +281,7 @@ class ContextFile(AbstractCapability[Turn]):
             return None
         if found is None:
             return None
-        was, now = (estimate_token_count(m) for m in (messages[:count], found))
+        was, now = (size_of(m) for m in (messages[:count], found))
         self.notes.append(f"context edit: used. About {was} tokens became {now}")
         return [_unmeasured(m) for m in (*found, *messages[count:])]
 
@@ -335,7 +341,7 @@ def _size(message: ModelMessage, part: Any) -> int | None:
     if isinstance(part, ThinkingPart) and not part.content:
         return None
     whole: Any = message
-    return estimate_token_count([replace(whole, parts=[part])])
+    return size_of([replace(whole, parts=[part])])
 
 
 def listing(messages: Sequence[ModelMessage], prompt: str | None, largest: int) -> str:
@@ -414,7 +420,7 @@ def main(argv: Sequence[str]) -> int:
     try:
         messages = parse(data)
         print(f"file: {file}")
-        size = estimate_token_count(messages)
+        size = size_of(messages)
         print(f"messages: {len(messages)}, about {size} tokens\n")
         print(listing(messages, prompt, found.largest))
         check(messages, prompt=prompt, limit=int(limit) if limit else None)

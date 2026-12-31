@@ -136,7 +136,7 @@ def _prompt(body: dict[str, Any]) -> list[str]:
     parts += [body[name] for name in ("instructions",) if name in body]
     for message in body.get("messages") or body["input"]:
         if "system" in body:
-            parts += [(message["role"], block) for block in message["content"]]
+            parts += [[message["role"], block] for block in message["content"]]
         else:
             parts.append(message)
     return [json.dumps(_plain(p), sort_keys=True) for p in parts]

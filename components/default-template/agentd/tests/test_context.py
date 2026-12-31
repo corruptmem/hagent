@@ -6,6 +6,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -134,7 +135,12 @@ async def test_the_next_call_uses_the_edit_and_what_came_after(
     assert _prompts(third)[-1] == _prompts(first)[-1]
     # Each later call goes on from there.
     assert last[: len(third)] == third
-    assert "context edit: used. About " in model.meters[2]
+    # The note has the sizes that the meter shows, without what came after the file.
+    note = re.search(r"context edit: used\. About (\d+) tokens became", model.meters[2])
+    shown = re.search(r"messages: about (\d+) tokens", model.meters[1])
+    assert note is not None
+    assert shown is not None
+    assert note[1] == shown[1]
     assert all("context edit" not in model.meters[n] for n in (0, 1, 3))
     saved = History(main_folder(settings)).load()
     assert "question 0" not in str(saved)
@@ -499,7 +505,9 @@ def test_the_compaction_follows_the_window_of_the_model(
     setting: int | None, window: int | None, target: int
 ) -> None:
     """AC 6."""
-    assert target_tokens(Settings(history_tokens=setting), window) == target
+    given = Settings.from_env({"AGENTD_HISTORY_TOKENS": str(setting or "auto")})
+    assert given.history_tokens == setting
+    assert target_tokens(given, window) == target
 
 
 @pytest.mark.parametrize(("window", "all_there"), [(None, True), (8000, False)])

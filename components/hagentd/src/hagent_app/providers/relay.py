@@ -911,6 +911,12 @@ class ModelRelay:
             "output": float(rates.output),
         }
 
+    def context_window(self, key: str) -> int | None:
+        """The most tokens that a call of the model ``key`` can have, or ``None`` when
+        the catalogue does not know it."""
+        provider, _, model = key.partition("/")
+        return self._catalogue.context_window(provider, model)
+
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)
         now, or None when it can. The key, provider and model checks of

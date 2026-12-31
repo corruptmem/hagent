@@ -175,6 +175,9 @@ def decide(body: Json) -> Answer:
     items = body["input"]
     if isinstance(items, str):
         items = [{"role": "user", "content": items}]
+    if items and _content(items[-1]).startswith("<meter>"):
+        # The agent ends each call with it. It is no part of the talk.
+        items = items[:-1]
     prompts = [_content(i) for i in items if i.get("role") == "user"]
     prompt = prompts[-1] if prompts else ""
     if CHECK in prompt:

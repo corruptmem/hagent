@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -38,6 +39,17 @@ def prompt_text(part: UserPromptPart) -> str:
 def fingerprint(text: str) -> str:
     """A short name of a prompt, so that the check needs no copy of it."""
     return hashlib.sha256(text.encode(errors="replace")).hexdigest()[:16]
+
+
+def size_of(messages: Sequence[ModelMessage]) -> int:
+    """About how many tokens ``messages`` have, with no instructions: the file does not
+    have them. The meter, the check and the command all use this size."""
+    return estimate_token_count(
+        [
+            replace(m, instructions=None) if isinstance(m, ModelRequest) else m
+            for m in messages
+        ]
+    )
 
 
 def parse(data: bytes) -> list[ModelMessage]:
@@ -75,7 +87,7 @@ def check(
     ):
         msg = "the prompt of the current turn is not there, or its text changed"
         raise BadContextError(msg)
-    size = estimate_token_count(messages)
+    size = size_of(messages)
     if limit is not None and size > limit:
         msg = f"the messages have about {size} tokens, and the limit is {limit}"
         raise BadContextError(msg)

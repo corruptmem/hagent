@@ -35,9 +35,9 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.usage import RequestUsage
-from pydantic_ai_harness.compaction import estimate_token_count
 
 from agent_cli.channel import ChannelError
+from agent_cli.edit import size_of
 from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
@@ -101,10 +101,6 @@ class Meter:
     async def _text(self, messages: Sequence[ModelMessage]) -> str:
         budget = await self._budget()
         today, daily = budget.get("spent_today_usd"), budget.get("daily_usd")
-        plain = [
-            replace(m, instructions=None) if isinstance(m, ModelRequest) else m
-            for m in messages
-        ]
         window = f"{self.window} tokens" if self.window else UNKNOWN
         lines = [
             f"turn: {self.turn or UNKNOWN}, started {_time(self.started)}",
@@ -112,7 +108,7 @@ class Meter:
             f"model: {self.key}",
             f"cost today: {_usd(today)} of {_usd(daily)} USD",
             f"cost of this turn: {_usd(self.cost())} USD",
-            f"messages: about {estimate_token_count(plain)} tokens",
+            f"messages: about {size_of(messages)} tokens",
             f"context window: {window}",
             f"last call: {self._last(messages)}",
             *self.notes,
