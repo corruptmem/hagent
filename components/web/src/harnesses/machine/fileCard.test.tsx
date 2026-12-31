@@ -275,6 +275,8 @@ describe("a change of config files (TASK-300)", () => {
       name: "Restart Home Assistant…",
     });
     await userEvent.click(restart);
+    // Inside the chat list, the message box would cover the buttons.
+    expect(view.queryByRole("dialog")).toBeNull();
     const dialog = within(await screen.findByRole("dialog"));
     await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(posts(calls)).toHaveLength(0);

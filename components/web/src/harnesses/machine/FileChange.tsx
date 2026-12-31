@@ -9,6 +9,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   machineChatApi,
   machineChatKeys,
@@ -262,41 +263,45 @@ export function Activation({ agentId, request }: Props) {
           </SettledButton>
         ) : null}
       </div>
-      {asking ? (
-        <Dialog
-          label="Restart Home Assistant"
-          onClose={() => {
-            setAsking(false);
-          }}
-          actions={
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setAsking(false);
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => {
-                  setAsking(false);
-                  activate.mutate("restart");
-                }}
-              >
-                Restart
-              </button>
-            </>
-          }
-        >
-          <p>
-            Home Assistant stops and starts again. Until then, no automation
-            runs, and no app or panel can control the home.
-          </p>
-        </Dialog>
-      ) : null}
+      {/* The message box covers a dialog inside the chat list. */}
+      {asking
+        ? createPortal(
+            <Dialog
+              label="Restart Home Assistant"
+              onClose={() => {
+                setAsking(false);
+              }}
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAsking(false);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => {
+                      setAsking(false);
+                      activate.mutate("restart");
+                    }}
+                  >
+                    Restart
+                  </button>
+                </>
+              }
+            >
+              <p>
+                Home Assistant stops and starts again. Until then, no automation
+                runs, and no app or panel can control the home.
+              </p>
+            </Dialog>,
+            document.body,
+          )
+        : null}
     </>
   );
 }
