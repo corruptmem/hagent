@@ -1,9 +1,9 @@
 #!/bin/sh
 # Put a new release in place, or go back. UPDATE.md has the whole way. As root:
 #
-#   image/update.sh apply   after the merge in /srv/agent-next. It gets and checks all parts
-#                           there, saves what it replaces, and then swaps. It never starts
-#                           the agent again. A second run changes nothing.
+#   image/update.sh apply   after the merge, in the folder of the merge. It gets and checks
+#                           all parts, saves what it replaces, and then swaps. It never
+#                           starts the agent again. A second run changes nothing.
 #   /var/lib/agent-update/update.sh back
 #                           the way back, also after a stop in the middle. It stops the
 #                           agent, so start it with systemd-run.
@@ -11,11 +11,15 @@
 # In SAVED: `state` (the step, the older and the newer commit), `old/` and `new/` (the
 # files outside the repository that it replaced, and their new versions), and `venv.old`
 # or `venv.new`: the packages that are not in use.
+#
+# It works in new folders of `mktemp`, NEXT and WORK, and deletes no other folder.
 set -eu
 AGENT=/srv/agent
-NEXT=/srv/agent-next
 SAVED=/var/lib/agent-update
+NEXT=
+WORK=
 export UV_PYTHON=/usr/bin/python3 UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+MERGE=$(cd "$(dirname "$0")/.." && pwd -P)
 cd /
 
 fail() {
@@ -56,10 +60,29 @@ state() {
     mv -f "$SAVED/state.part" "$SAVED/state"
 }
 
+# A second folder of the repository, at a commit.
+second() {
+    NEXT=$(mktemp -d /srv/agent-update.XXXXXX)
+    git -C "$AGENT" worktree add --quiet --detach "$NEXT" "$1"
+}
+
+clear_own() {
+    if [ -n "$NEXT" ]; then
+        git -C "$AGENT" worktree remove --force "$NEXT" || rm -rf "$NEXT"
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
+
+nothing() {
+    trap - EXIT HUP INT TERM
+    echo "stopped: nothing changed in $AGENT" >&2
+    clear_own
+    exit 1
+}
+
 # The packages of $NEXT in $NEXT/.venv, made for the folder $AGENT. The copy saves the
 # download of what did not change.
 packages() {
-    rm -rf "$NEXT/.venv"
     cp -a "$AGENT/.venv" "$NEXT/.venv"
     (cd "$NEXT" && uv sync --quiet --frozen --no-dev)
     "$NEXT/.venv/bin/python" -c "import agentd
@@ -116,10 +139,10 @@ to_old() {
 }
 
 drop() {
-    rm -rf "$SAVED.next"
-    mv "$SAVED" "$SAVED.next"
+    gone=$(mktemp -d "$SAVED.XXXXXX")
+    mv "$SAVED" "$gone/"
     [ ! -e "$SAVED.before" ] || mv "$SAVED.before" "$SAVED"
-    rm -rf "$SAVED.next"
+    rm -rf "$gone"
 }
 
 # After a stop in the middle of a swap: go to the older program.
@@ -162,6 +185,8 @@ ready() {
         echo "/${file%.new} has your own changes and stays. Compare it with /$file"
     done
     command -v rg > /dev/null || echo "ripgrep is missing: see UPDATE.md"
+    [ "$MERGE" = "$AGENT" ] ||
+        echo "Your folder stays: git -C $AGENT worktree remove $MERGE"
     echo "Ready. As the last command of your turn:"
     echo "  systemd-run --on-active=20 --timer-property=AccuracySec=1s" \
         "systemctl restart agentd"
@@ -171,29 +196,37 @@ stopped() {
     trap - EXIT HUP INT TERM
     echo "the update failed: the older program comes back" >&2
     recover
+    clear_own
     exit 1
 }
 
 apply() {
+    for folder in "$SAVED" "$SAVED.before"; do
+        [ ! -e "$folder" ] || [ -e "$folder/state" ] ||
+            fail "$folder is not of this script: move it first"
+    done
     recover
-    if [ -e "$SAVED/state" ] && [ ! -d "$NEXT" ]; then
-        ready
-        return
+    clean "$MERGE"
+    new=$(head_of "$MERGE")
+    if [ -e "$SAVED/state" ]; then
+        read -r step old last < "$SAVED/state"
+        if [ "$MERGE" = "$AGENT" ] || [ "$new" = "$last" ]; then
+            ready
+            return
+        fi
     fi
-    [ -d "$NEXT" ] || fail "there is no $NEXT: see UPDATE.md"
-    trap 'echo "stopped: nothing changed in $AGENT" >&2' EXIT
-    clean "$NEXT"
+    trap nothing EXIT
+    trap 'exit 1' HUP INT TERM
     clean "$AGENT"
     old=$(head_of "$AGENT")
-    new=$(head_of "$NEXT")
-    [ "$old" != "$new" ] ||
-        fail "$NEXT has nothing new: git -C $AGENT worktree remove $NEXT"
-    git -C "$NEXT" merge-base --is-ancestor "$old" "$new" ||
-        fail "$AGENT has newer commits: git -C $NEXT merge $old"
+    [ "$old" != "$new" ] || fail "$MERGE has no merge: see UPDATE.md"
+    git -C "$MERGE" merge-base --is-ancestor "$old" "$new" ||
+        fail "$AGENT has newer commits: git -C $MERGE merge $old"
+    second "$new"
     packages
 
-    work=$SAVED.next
-    rm -rf "$work"
+    WORK=$(mktemp -d "$SAVED.XXXXXX")
+    work=$WORK
     mkdir -p "$work/old" "$work/new" "$work/all/usr/local/bin"
     cp -a "$NEXT/image/rootfs/." "$work/all/"
     ln -s "$AGENT/.venv/bin/agent-cli" "$work/all/usr/local/bin/agent-cli"
@@ -217,17 +250,17 @@ apply() {
     sync
 
     trap stopped EXIT
-    trap 'exit 1' HUP INT TERM
     rm -rf "$SAVED.before"
-    [ ! -e "$SAVED" ] || mv "$SAVED" "$SAVED.before"
-    mv "$work" "$SAVED"
+    [ ! -e "$SAVED" ] || mv -T "$SAVED" "$SAVED.before"
+    mv -T "$work" "$SAVED"
+    WORK=
     to_new "$new"
     "$AGENT/.venv/bin/python" -c "import agentd
 assert agentd.__file__.startswith('$AGENT/'), agentd.__file__"
     state applied "$old" "$new"
     trap - EXIT HUP INT TERM
     rm -rf "$SAVED.before"
-    git -C "$AGENT" worktree remove --force "$NEXT"
+    clear_own
     ready
 }
 
@@ -236,6 +269,7 @@ assert agentd.__file__.startswith('$AGENT/'), agentd.__file__"
 start() {
     trap - EXIT HUP INT TERM
     systemctl start agentd
+    clear_own
 }
 
 forward() {
@@ -256,19 +290,17 @@ back() {
         recover
         return
     fi
-    # Get and check all parts first, in a folder of this step only.
-    NEXT=/srv/agent-back
-    trap 'echo "stopped: nothing changed in $AGENT" >&2' EXIT
+    # Get and check all parts first.
+    trap nothing EXIT
+    trap 'exit 1' HUP INT TERM
     clean "$AGENT"
     head=$(head_of "$AGENT")
-    rm -rf /srv/agent-back
-    git -C "$AGENT" worktree prune
-    git -C "$AGENT" worktree add --quiet --detach "$NEXT"
+    second "$head"
     git -C "$NEXT" diff --binary --no-renames --no-ext-diff "$new" "$old" |
         git -C "$NEXT" apply --quiet --3way --index ||
         fail "your later commits changed the same lines. Revert them first"
     git -C "$NEXT" commit --quiet -m "Go back to the program from before the update" \
-        -m "To take the update again: git revert this commit in /srv/agent-next."
+        -m "To take the update again: git revert this commit in a second folder."
     back=$(head_of "$NEXT")
     if [ ! -d "$SAVED/venv.old" ] ||
         ! git -C "$NEXT" diff --quiet "$old" "$back" -- pyproject.toml uv.lock; then
@@ -278,7 +310,6 @@ back() {
     fi
 
     trap start EXIT
-    trap 'exit 1' HUP INT TERM
     systemctl stop agentd
     clean "$AGENT"
     [ "$(head_of "$AGENT")" = "$head" ] || fail "$AGENT has a new commit: start again"
@@ -290,7 +321,6 @@ back() {
     to_old "$back"
     trap start EXIT
     drop
-    git -C "$AGENT" worktree remove --force "$NEXT"
 }
 
 case "${1:-}" in

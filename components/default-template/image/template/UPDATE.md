@@ -6,7 +6,8 @@ the operator can ask for it.
 
 A **release** is one commit with the clean files of a version. The first commit of
 `/srv/agent` is a release too, so git keeps your own changes in the merge. The merge is in a
-second folder, `/srv/agent-next`. The program in `/srv/agent` goes on until step 5.
+second folder, here `/srv/agent-next` (take another name when you have this one). The
+program in `/srv/agent` goes on until step 5.
 
 ## The steps
 
@@ -36,7 +37,8 @@ systemd-run --on-active=20 --timer-property=AccuracySec=1s systemctl restart age
   `git -C /srv/agent worktree remove --force /srv/agent-next`.
 - **From v1.2**, the code moved from `src/agentd` to `src/agent_cli`, also your instructions.
   So a change of your instructions nearly always gives a conflict.
-- **Step 5** first gets and checks everything in the second folder. With a fault there,
+- **Step 5** first gets and checks everything in a new folder of its own. It never deletes
+  your folder: remove it after the update (`git -C /srv/agent worktree remove FOLDER`). With a fault there,
   nothing changed in `/srv/agent`: correct it and run it again. It needs `pypi.org` and
   `files.pythonhosted.org` when the packages changed (both are in the default allowlist).
 - **Your own files outside `/srv/agent` stay.** When you changed a file that a release also
@@ -71,7 +73,8 @@ COMMIT is the commit "Go back to the program from before the update". Then go on
 
 **When the agent does not answer**, the operator opens a shell of the machine and runs
 `/var/lib/agent-update/update.sh back`. This also ends an update that stopped in the middle,
-for example with a power cut. The saved version of the machine always works too, but it takes
+for example with a power cut. Such a stop can leave a folder `/srv/agent-update.XXXXXX` of the
+script: `git -C /srv/agent worktree list` shows it. The saved version of the machine always works too, but it takes
 back everything since then.
 
 ## What an update does not change

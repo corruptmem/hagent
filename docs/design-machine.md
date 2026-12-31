@@ -9533,7 +9533,7 @@ agent can leave out a release.
 agent, its variables, `tmux.conf` and the login shell.
 
 - The agent merges in a second folder, `/srv/agent-next`. The program goes on with its files.
-- `apply` gets and checks the packages there and saves each file that it will replace. Then
+- `apply` gets and checks the packages in a new temporary folder and saves each file that it will replace. Then
   it swaps. A fault before the swap changes nothing, and a fault in it brings the older
   program back. It never starts the agent again.
 - It replaces a file only when the file is as in a release. A file with own changes stays,
