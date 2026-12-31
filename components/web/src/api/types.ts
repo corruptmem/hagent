@@ -878,10 +878,6 @@ export interface SettingValues {
   genai_prices_auto_update: boolean | null;
   /** Send OpenRouter calls of anthropic/* models to Anthropic only (TASK-198). */
   openrouter_anthropic_first_party: boolean | null;
-  /** The max_tokens of each Anthropic chat request (TASK-195). */
-  anthropic_max_output_tokens?: number | null;
-  /** The max_tokens of each Anthropic compaction request (TASK-195). */
-  compaction_max_output_tokens?: number | null;
   cache_lifetime_overrides: Record<string, CacheLifetimeEntry> | null;
   /** The installation list of allowed models (TASK-109): patterns of
    * `<provider>/<model>`, or null for each model. */

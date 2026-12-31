@@ -250,6 +250,37 @@ async def test_invalid_settings_are_refused(env: Env, body: dict[str, Any]) -> N
     assert all(v is None for v in after["settings"].values())
 
 
+async def test_a_removed_setting_does_no_harm(tmp_path: Path) -> None:
+    """TASK-305: an old option, an old stored value and an old request name the two
+    removed settings. The other settings stay."""
+    old = {"anthropic_max_output_tokens": 9000, "compaction_max_output_tokens": 8000}
+    env, db = await _start(tmp_path, old, {})
+    kept = {"low_credit_threshold_usd": 7.0}
+    try:
+        status, body = await env.request("PATCH", "/api/settings", {**old, **kept})
+        assert status == 200, body
+        assert not old.keys() & body["settings"].keys()
+        await db.run(
+            lambda c: c.execute(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                ("anthropic_max_output_tokens", "9000", "2026-12-01T00:00:00+00:00"),
+            )
+        )
+    finally:
+        await _stop(env, db)
+
+    env, db = await _start(tmp_path, old, {})
+    try:
+        # A reset of only a removed setting must not reset each setting.
+        status, body = await env.request(
+            "POST", "/api/settings/reset", {"settings": list(old)}
+        )
+        assert status == 200, body
+        assert body["settings"]["low_credit_threshold_usd"] == 7.0
+    finally:
+        await _stop(env, db)
+
+
 async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
     """budget.daily_usd of the definition wins; None uses the settings default."""
     env, db = await _start(tmp_path, {}, {})
