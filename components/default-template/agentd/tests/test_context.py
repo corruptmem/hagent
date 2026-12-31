@@ -311,6 +311,112 @@ async def test_a_call_that_fails_with_an_edit_keeps_the_history(
     model = await _do(settings, fake, lambda *_: "Done.", again)
     assert "context edit: used" not in model.meters[0]
     assert (folder / "context.refused.json").exists()
+    # A new process tells it one time.
+    why = "the model call with it failed" if ends == "error" else "stopped while it"
+    assert why in model.meters[0]
+    last = fake.put("message", {"text": "And again"})
+    model = await _do(settings, fake, lambda *_: "Done.", last)
+    assert "context edit" not in model.meters[0]
+
+
+@pytest.mark.parametrize("data", [None, b"", b"[", b"{}", b"\xff", b'[1, "other"]'])
+async def test_a_damaged_notice_harms_nothing(
+    settings: Settings, data: bytes | None
+) -> None:
+    folder = main_folder(settings)
+    History(folder).save(_turns(1))
+    notice = folder / "context.notice.json"
+    if data is None:
+        # No read of it works.
+        notice.mkdir()
+    else:
+        notice.write_bytes(data)
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"})
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    assert [m["text"] for m in fake.posted()] == ["Done."]
+    assert "context edit" not in model.meters[0]
+    assert "question 0" in str(model.seen[0])
+    assert notice.exists() is (data is None)
+
+
+async def test_a_notice_stays_until_a_model_answers(settings: Settings) -> None:
+    """The call that has the notice fails, and then a new process starts."""
+    folder = main_folder(settings)
+    path = _give(folder, _open(History(folder)), "question 0 " + "x" * 1000)
+    path.write_bytes(b"{")
+    fake = FakeChannel()
+
+    def fails(*_: Any) -> Any:
+        return ModelHTTPError(503, "some/model", {"error": {"message": "off"}})
+
+    for script, told in ((fails, True), (lambda *_: "Done.", True), (fails, False)):
+        item = fake.put("message", {"text": "Hi"})
+        model = await _do(settings, fake, script, item)
+        assert ("the turn ended before a call" in model.meters[0]) is told
+
+
+@pytest.mark.parametrize("twice", [False, True])
+async def test_a_later_refusal_keeps_the_last_input_that_worked(
+    settings: Settings, *, twice: bool
+) -> None:
+    """The provider took an edit and a result, and then it refuses the next result.
+    Only this result goes. With ``twice``, it refuses the call with the edit and also
+    the one without it, so the input before them stays. A fork has the same history."""
+    folder = main_folder(settings)
+    History(folder).save(_turns(3))
+    works = Editor(settings, _change(lambda m: m[8:]))
+    calls = 0
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls >= (3 if twice else 4):
+            return ModelHTTPError(400, "some/model", {"error": {"message": "bad"}})
+        return works(messages, info)
+
+    fake = FakeChannel()
+    await _do(settings, fake, script, fake.put("message", {"text": "Now this."}))
+    assert calls == 4
+    fork = Store(settings.state).new("fork", Fork("main"))
+    for history in (History(folder), fork.history):
+        found = history.load()
+        check_pairs(found)
+        assert ("question 0" in str(found)) is twice
+        assert "Now this." in str(found)
+        results = str(_results(found))
+        assert "result 1" in results
+        assert ("result 2" in results) is not twice
+        assert "result 3" not in results
+        assert "does not have my last tool calls" in str(found[-1])
+    fork.close()
+
+
+async def test_an_input_that_the_provider_refuses_later_goes(
+    settings: Settings,
+) -> None:
+    """The provider took a result, and it refuses this same result from then on. Then no
+    later turn is stuck: the first one goes on with a smaller history."""
+    folder = main_folder(settings)
+    History(folder).save(_turns(1))
+    calls = 0
+
+    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            return {"shell": {"command": f"echo result {calls}"}}
+        if any("result 1" in text for text in _results(messages)):
+            return ModelHTTPError(400, "some/model", {"error": {"message": "bad"}})
+        return "Done."
+
+    fake = FakeChannel()
+    await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
+    assert "result 1" in str(_results(History(folder).load()))
+    for _ in range(2):
+        await _do(settings, fake, script, fake.put("message", {"text": "Again"}))
+    assert [m["text"].partition("\n")[0] for m in fake.posted()][1:] == ["Done."] * 2
+    assert not _results(History(folder).load())
 
 
 async def test_the_prompt_stays_in_another_form(settings: Settings) -> None:
@@ -964,6 +1070,7 @@ def test_a_link_that_stayed_does_not_change_the_refused_file(tmp_path: Path) -> 
     os.link(file.path, tmp_path / "context.edit.json.tmp")
     file.path.write_bytes(b"bad edit")
     assert file.unread()
+    file.refuse()
     file.publish(b"two")
     assert file.refused.read_bytes() == b"bad edit"
     assert file.path.read_bytes() == b"two"

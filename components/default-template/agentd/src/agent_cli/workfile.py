@@ -28,6 +28,8 @@ EDIT = "context.edit.json"
 # A file that the program took, until the history has its change.
 CLAIMED = "context.claimed.json"
 REFUSED = "context.refused.json"
+# What the agent must still read about its changes.
+NOTICE = "context.notice.json"
 VERSION = "context_version"
 
 
@@ -81,6 +83,7 @@ class WorkFile:
         self.path = folder / EDIT
         self._claimed = folder / CLAIMED
         self.refused = folder / REFUSED
+        self.notice = folder / NOTICE
 
     def publish(self, data: bytes) -> None:
         """Give the agent a new file. Raise ``FileExistsError`` when one is there."""
@@ -117,8 +120,7 @@ class WorkFile:
             self._claimed.unlink(missing_ok=True)
 
     def stopped(self) -> bool:
-        """True when a turn stopped while it used a changed file. It is the refused one
-        now."""
+        """True when a turn stopped while it used a changed file."""
         try:
             data = self._claimed.read_bytes()
         except FileNotFoundError:
@@ -126,7 +128,6 @@ class WorkFile:
         if _unchanged(data):
             self.drop()
             return False
-        self.refuse()
         return True
 
     def unread(self) -> bool:

@@ -73,7 +73,8 @@ class Turn:
     one reminder for a turn that wants to end with nothing. ``held`` is true after
     the one post that waited for newer messages. ``steps`` is true when the chat shows
     the steps. ``past`` is the history before the turn, ``text`` the prompt, ``seen``
-    the messages of the run so far, and ``kept`` the history of a turn that ended.
+    the messages of the run so far, ``taken`` the last input that the provider
+    accepted, and ``kept`` the history of a turn that ended.
     ``lost`` is what the run lost of ``past``, while no file tells it yet.
     ``deadline`` is the end of the turn (``time.monotonic``), with all its checks and
     repairs."""
@@ -89,6 +90,7 @@ class Turn:
     held: bool = False
     steps: bool = True
     seen: Sequence[ModelMessage] = ()
+    taken: Sequence[ModelMessage] = ()
     past: Sequence[ModelMessage] = ()
     lost: str = ""
     text: str = ""
