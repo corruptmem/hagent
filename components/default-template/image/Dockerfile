@@ -30,7 +30,7 @@ RUN rm -f /etc/apt/sources.list.d/*; \
     $apt dist-upgrade -y --no-install-recommends; \
     $apt install -y --no-install-recommends \
         ca-certificates curl dbus git iproute2 jq less procps python3 \
-        python3-venv systemd-sysv tmux tzdata; \
+        python3-venv ripgrep systemd-sysv tmux tzdata; \
     apt-get clean; \
     # The base image is made for Docker. A machine is a normal system: apt \
     # must start a service that it installs. \
@@ -79,4 +79,6 @@ RUN uv sync --frozen --no-dev; \
     # IMAGE_VERSION is the version of the contract with hagent. \
     printf 'IMAGE_VERSION=12\nSOURCE=hagent/components/default-template\nRELEASE=%s\nCOMMIT=%s\n' \
         "$VERSION" "$COMMIT" > /etc/hagent-image; \
+    # The skills and the settings of this agent, for the page of a new agent. \
+    .venv/bin/python -m agent_cli.template > /etc/hagent-manifest.json; \
     rm -rf /tmp/* /root/.cache /root/.local /root/.config .venv/.lock

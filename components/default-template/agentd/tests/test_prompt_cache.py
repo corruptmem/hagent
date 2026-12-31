@@ -38,6 +38,7 @@ def settings(tmp_path: Path) -> Settings:
         instructions=path,
         state=tmp_path / "state",
         metadata=tmp_path / "hagent",
+        skills=tmp_path / "no-skills",
         workspace=tmp_path,
     )
 

@@ -8,6 +8,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from pathlib import Path
 
 from pydantic_ai.models import Model
 
@@ -17,7 +18,8 @@ from agent_cli.record import READER_SECONDS
 from agent_cli.settings import Settings
 from agent_cli.spending import set_limit
 from agent_cli.status import Status
-from agent_cli.store import InboxFiles, Session, Store, StoreError
+from agent_cli.store import DEFAULT_INBOX, InboxFiles, Session, Store, StoreError
+from agent_cli.template import choices
 from agent_cli.terminal import Front, InputError, Prompt, Stop, parse_line
 from agent_cli.turns import Turns
 from agent_cli.worker import Worker
@@ -29,6 +31,8 @@ WORKED, FAILED, REFUSED = 0, 1, 2
 CLOSE_SECONDS = 5.0
 # The lines for stdout that can wait while a wrong line of stdin adds one more.
 MAX_UNREAD = 100
+# The time between two looks at the settings that the operator chose.
+SETTINGS_SECONDS = 5.0
 
 Lines = AsyncIterator[str | InputError]
 
@@ -114,7 +118,13 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 status=status,
             )
             return await _serve(
-                worker, turns, options, front, lines=lines, traceparent=traceparent
+                worker,
+                turns,
+                options,
+                front,
+                settings.metadata,
+                lines=lines,
+                traceparent=traceparent,
             )
         finally:
             await front.drain(CLOSE_SECONDS)
@@ -128,6 +138,7 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
     turns: Turns,
     options: Options,
     front: Front,
+    metadata: Path,
     *,
     lines: Lines | None,
     traceparent: str | None,
@@ -152,6 +163,9 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
         front.watch(gone)
     done = asyncio.create_task(worker.done.wait())
     tasks = [t for t in (feed, work, done) if t is not None]
+    if options.inbox == DEFAULT_INBOX:
+        # ``agentd`` starts the main session again, with the new settings.
+        tasks.append(asyncio.create_task(_end_for_new_settings(metadata, worker)))
     try:
         await asyncio.wait((work, done), return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -163,6 +177,22 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
     if front.gone and options.default_reply == STDOUT:
         return FAILED
     return FAILED if options.one and turns.failure is not None else WORKED
+
+
+async def _end_for_new_settings(metadata: Path, worker: Worker) -> None:
+    """End the program between two turns when the operator chose other settings. The
+    skills need no new start: each run reads them."""
+    first = await asyncio.to_thread(choices, metadata)
+    before = first
+    while True:
+        await asyncio.sleep(SETTINGS_SECONDS)
+        now = await asyncio.to_thread(choices, metadata)
+        # Two looks: the app can replace its files at the moment of one.
+        if now.settings == before.settings != first.settings and worker.idle:
+            log.info("the operator chose other settings: the program starts again")
+            worker.done.set()
+            return
+        before = now
 
 
 async def _feed(

@@ -404,54 +404,25 @@ the app has, or ask the operator.
   example in `/srv/<project>`. The venv `/srv/agent/.venv` is only for your own
   program (see "Your own code").
 
-## Make your own services
+## Your skills
+
+A skill is a guide for one kind of work. The list of your skills shows when to use each
+one. Load it with `load_capability` before you start such work, and also when you think
+that you know how. The operator can switch a skill off. Then it is not in the list, and
+the rules in these instructions still apply. The files are in `/srv/agent/skills`.
+
+- `systemd-services`: programs that stay: services and timers.
+
+## Your own services
 
 Your work stays when it runs as a systemd unit. A process that you start
 from the shell, also in `tmux`, stops when the service `agentd` or the machine
 starts again. It goes on when only your own program starts again.
 
-A pure Python handler with a timer:
-
-1. Write the handler, for example `/srv/jobs/poll.py`. With
-   packages, make a venv for it and use its Python in step 2.
-2. Write `/etc/systemd/system/poll.service`:
-
-   ```ini
-   [Unit]
-   Description=Poll job
-
-   [Service]
-   Type=oneshot
-   ExecStart=/usr/bin/python3 /srv/jobs/poll.py
-   ```
-
-3. Write `/etc/systemd/system/poll.timer`:
-
-   ```ini
-   [Unit]
-   Description=Poll job each 5 minutes
-
-   [Timer]
-   OnBootSec=1min
-   OnUnitActiveSec=5min
-
-   [Install]
-   WantedBy=timers.target
-   ```
-
-4. Run `systemctl daemon-reload && systemctl enable --now poll.timer`.
-   An enabled timer stays after a restart of the machine.
-   systemd can run a timer up to one minute late. If the job needs an exact
-   time, add `AccuracySec=1s` to `[Timer]`.
-5. Read its log with `journalctl -u poll.service -n 50`.
-
 Test each service and each watcher before you say that it works. Cause a real
 event that must reach you, for example a file or an item, and look at the result
 and at the log. An item in `default` reaches you after this turn. Remove the test
 data.
-
-A long-running service uses `Type=simple`, `Restart=on-failure`, `RestartSec=10`
-and `WantedBy=multi-user.target`.
 
 ## A planned stop
 
@@ -589,7 +560,9 @@ can change each file. The service is `agentd.service`.
 - `src/agent_cli/instructions.md` is this file. A change applies from the
   next turn. The brief of the operator has priority over this file.
 - `settings.env` holds the settings, for example the size of the history and the
-  small model that checks the news of a room. A change applies after a restart.
+  small model that checks the news of a room. A change applies after a restart. The
+  operator can choose the same settings on your page (`/hagent/run/template.json`). A
+  line in `settings.env` wins over that choice, so set only what must differ from it.
 - `src/agent_cli` is your program: the inbox loop, the tools, the
   prompts and its connection to hagent (`channel.py`).
 - `src/agentd` is the root process of the service. It starts your program, and starts it
@@ -652,7 +625,8 @@ some of the models. An older app does not know `self list-models`: there, use
 `hagent-cli self get | grep -F -A4 KEY` with the full key.
 
 Set `AGENTD_MODEL` to the full key and `AGENTD_EFFORT` to `minimal`, `low`,
-`medium` or `high`. An empty model selects the first entry of the list. If both
+`medium` or `high`. With no model here and none on your page, the first entry of the
+list applies. If both
 settings are empty and `chat_model` in `hagent-cli self get` has the same key, its
 `reasoning_effort` applies. Else an empty effort uses the provider default. So set
 both values together. A model with an `effort_cap` needs an effort. An older app
