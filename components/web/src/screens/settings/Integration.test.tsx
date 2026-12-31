@@ -17,7 +17,7 @@ function linkApi(refuse = false) {
     if (call.method === "GET" && call.path === "/api/settings")
       return { status: 200, body: settingsBody({}) };
     if (call.path === "/api/integration/state")
-      return { status: 200, body: { connections } };
+      return { status: 200, body: { connections, config_files: "off" } };
     if (call.method === "POST" && call.path === PATH) {
       if (refuse)
         return {
@@ -107,5 +107,16 @@ describe("a new link secret", () => {
     expect(
       within(dialog).getByRole("button", { name: "Make a new secret" }),
     ).toBeEnabled();
+  });
+
+  it("says where to turn the config files on (TASK-300)", async () => {
+    linkApi();
+    renderApp("/settings/general/system");
+    expect(await screen.findByText(/Config files:/)).toHaveTextContent("off");
+    expect(
+      screen.getByText(
+        /Settings > Devices & services > hagent > Configure, "Allow hagent to read and change config files"/,
+      ),
+    ).toBeVisible();
   });
 });

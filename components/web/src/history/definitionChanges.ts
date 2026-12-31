@@ -118,6 +118,7 @@ const SWITCHES: Record<string, string> = {
   "tools.peer": P.peer,
   "tools.radio": P.radio,
   "tools.notes": P.notes,
+  "tools.config_files": P.configFiles,
   "assist.enabled": P.assist,
   "machine.notify_critical": P.critical,
 };

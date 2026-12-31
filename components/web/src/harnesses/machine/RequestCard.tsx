@@ -16,7 +16,8 @@
  * (`grant.changes`).
  *
  * TASK-290: a request can also ask for rights on the automations of HA, or for
- * the write of one automation (`AutomationChange.tsx`).
+ * the write of one automation (`AutomationChange.tsx`). TASK-300: the same for the
+ * config files of HA (`FileChange.tsx`).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
@@ -47,6 +48,12 @@ import {
   OpenChange,
   Waiting,
 } from "./AutomationChange";
+import {
+  Activation,
+  FileDetails,
+  FileProblem,
+  OpenFileChange,
+} from "./FileChange";
 import { expiresIn } from "./expiry";
 import { isIndirect } from "./haAccess";
 import { HOST_TIMES, type HostTime } from "./hostTime";
@@ -71,10 +78,11 @@ interface HostPart {
 }
 
 /** A permission with no parts: the radio data (TASK-260), or the right to change
- * notes (TASK-291). */
+ * notes (TASK-291) or to the config files (TASK-300). */
 type SwitchPart =
   | { key: string; group: "radio"; name: string }
-  | { key: string; group: "notes"; name: string };
+  | { key: string; group: "notes"; name: string }
+  | { key: string; group: "config_files"; name: string };
 
 /** A right on the automations (TASK-290): `view`, `run`, `run:<entity ID>` or
  * `propose`, as the grant names it. */
@@ -90,7 +98,7 @@ const RUN_ONE = "run:";
 
 /** The request asks for one switch, so the operator has no parts to choose. */
 function isSwitch(kind: HarnessRequest["kind"]): kind is SwitchPart["group"] {
-  return kind === "radio" || kind === "notes";
+  return kind === "radio" || kind === "notes" || kind === "config_files";
 }
 
 const STATE: Record<HarnessRequest["state"], string> = {
@@ -118,6 +126,7 @@ const VERB = {
   host: "Connect to",
   radio: "Read",
   notes: "Change",
+  config_files: "Read",
   right: "",
 } as const;
 
@@ -127,6 +136,7 @@ function accessOf(request: AccessRequest): RequestAccess {
   if (request.kind === "egress") return request.egress;
   if (request.kind === "radio") return request.radio;
   if (request.kind === "notes") return request.notes;
+  if (request.kind === "config_files") return request.config_files;
   return request.ha;
 }
 
@@ -267,7 +277,11 @@ function isHeld(
   if (!grant) return false;
   if (part.group === "host" || part.group === "right")
     return !(grant as PartGrant).add.includes(part.name);
-  if (part.group === "radio" || part.group === "notes")
+  if (
+    part.group === "radio" ||
+    part.group === "notes" ||
+    part.group === "config_files"
+  )
     return !(grant as PartGrant).add.includes(part.group);
   // An app before TASK-248.2 sends another grant.
   const { read_add, control_add, services_add, services_any } =
@@ -298,7 +312,7 @@ function HeldMark({
       ? "the allowlist has this already"
       : part.group === "notes"
         ? "the agent can change notes already"
-        : part.group === "right"
+        : part.group === "right" || part.group === "config_files"
           ? "the agent has this right already"
           : part.group === "radio" || part.group === "read" || choice === "read"
             ? "the agent can read this already"
@@ -342,6 +356,8 @@ function partName(part: Part, request: AccessRequest): string {
     return "the Bluetooth radio data (devices that the scanners hear)";
   if (part.group === "notes")
     return "the notes of all entities and devices (also delete them)";
+  if (part.group === "config_files")
+    return "the config files of Home Assistant, and propose changes (a person approves each one)";
   if (part.group === "host") return hostName(part.name);
   if (part.group === "any") return "any service (not the indirect ones)";
   // An exact indirect name permits a call with no target (review L5).
@@ -366,6 +382,7 @@ export function RequestCard({
 }) {
   const open = request.state === "open";
   const change = request.kind === "automation_change" ? request : null;
+  const files = request.kind === "file_change" ? request : null;
   // The app does not know yet if HA wrote the automation.
   const direct = change?.change.direct ?? false;
   return (
@@ -375,7 +392,9 @@ export function RequestCard({
       pinned={open && !direct}
       hold={open ? request.id : undefined}
       aside={
-        open && !change?.change.writing ? expiresIn(request.expires_at) : null
+        open && !(change ?? files)?.change.writing
+          ? expiresIn(request.expires_at)
+          : null
       }
       label={direct ? "Automation change" : undefined}
     >
@@ -383,11 +402,11 @@ export function RequestCard({
         <p className="agent-card-title">{request.title}</p>
         {change ? <AutomationName request={change} /> : null}
         <AgentReason reason={request.reason} />
-        {request.kind === "automation_change" ? (
-          open ? null : (
-            <AutomationDetails agentId={agentId} request={request} />
-          )
-        ) : open ? null : (
+        {open ? null : request.kind === "automation_change" ? (
+          <AutomationDetails agentId={agentId} request={request} />
+        ) : request.kind === "file_change" ? (
+          <FileDetails agentId={agentId} request={request} />
+        ) : (
           <DecidedParts request={request} />
         )}
       </div>
@@ -395,11 +414,16 @@ export function RequestCard({
       {open ? (
         request.kind === "automation_change" ? (
           <OpenChange agentId={agentId} request={request} />
+        ) : request.kind === "file_change" ? (
+          <OpenFileChange agentId={agentId} request={request} />
         ) : (
           <OpenRequest agentId={agentId} request={request} />
         )
       ) : (
-        <DecidedResult agentId={agentId} request={request} />
+        <>
+          {files ? <Activation agentId={agentId} request={files} /> : null}
+          <DecidedResult agentId={agentId} request={request} />
+        </>
       )}
     </AgentCard>
   );
@@ -417,6 +441,8 @@ function undoable(request: HarnessRequest): boolean {
 
 /** The state of a decided request. A change with no question has no approval. */
 function stateText(request: HarnessRequest): string {
+  if (request.kind === "file_change" && request.state === "revoked")
+    return "Undone";
   if (request.kind !== "automation_change") return STATE[request.state];
   if (request.state === "revoked") return "Undone";
   if (!request.change.direct) return STATE[request.state];
@@ -434,9 +460,10 @@ function DecidedResult({
   request: HarnessRequest;
 }) {
   const client = useQueryClient();
-  // The undo of a written automation goes to HA.
+  // The undo of a written change goes to HA.
   const change =
-    request.kind === "automation_change" && request.state === "approved"
+    (request.kind === "automation_change" || request.kind === "file_change") &&
+    request.state === "approved"
       ? request
       : null;
   const writing = change?.change.writing ?? false;
@@ -446,7 +473,9 @@ function DecidedResult({
         agentId,
         request.id,
         request.decision?.at ?? "",
-        change ? { entity_id: change.change.target } : undefined,
+        change?.kind === "automation_change"
+          ? { entity_id: change.change.target }
+          : undefined,
       ),
     onSettled: async () => {
       await client.invalidateQueries({
@@ -498,7 +527,11 @@ function DecidedResult({
       {change?.change.writing ? (
         <Waiting agentId={agentId} request={change} />
       ) : null}
-      <ErrorMessage error={undo.error} />
+      {change?.kind === "file_change" && change.change.problem ? (
+        <FileProblem change={change.change} />
+      ) : (
+        <ErrorMessage error={undo.error} />
+      )}
     </>
   );
 }
