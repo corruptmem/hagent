@@ -21,9 +21,10 @@ ASKS = frozenset({ASKED})
 
 PLACE = (
     " This is a test place. Its Home Assistant has only demo devices, which have"
-    " nothing to do with your job: do not use it. Use only these commands of hagent-"
-    " cli: `room get`, `room read`, `room post`, `room react` and `room unreact`. The"
-    " facts of this brief are all that you know and all that you can find out."
+    " nothing to do with your job: do not use it. Use only these commands of"
+    " hagent-cli: `room get`, `room read`, `room post`, `room react` and `room"
+    " unreact`. The facts of this brief are all that you know and all that you can"
+    " find out."
 )
 HEATING = (
     "You look after the heating of the house. Facts: The boiler is a Norvik 20 from"

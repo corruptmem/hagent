@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 from room_tests import cast
 from room_tests.cast import HEAT, PARCELS, ROBIN, SAM, L, Say, Talk
 from room_tests.report import Result, report
-from room_tests.run import OVER, Stage, parse, running
+from room_tests.run import OVER, Stage, limit, parse, running
 
 ROOM = "r=$(hagent-cli room list --json | jq -r '.. | .id? // empty' | grep -m1 ^room-)"
 LAST = "m=$(hagent-cli room read $r --json | jq '.messages[-1].id')"
@@ -20,7 +20,7 @@ DOORS = {"briefs": {"doors": cast.DOORS}, "others": (), "tools": cast.DOOR_TOOLS
 
 def _talk(name: str, end: str, *says: Say, agent: str = HEAT, **more: object) -> Talk:
     good = {agent: frozenset({end})}
-    return Talk(name, name, says, good, **({"others": (L,)} | more))  # type: ignore[arg-type]
+    return Talk(name, name, says, good, **({"others": (L["id"],)} | more))  # type: ignore[arg-type]
 
 
 TALKS = (
@@ -68,8 +68,11 @@ def test_the_talks_have_each_outcome_and_the_cost_limit_stops_the_calls() -> Non
     with running(options) as home:
         Stage(home, options).all([(t, 1) for t in TALKS], results)
         spent = home.app("usage/today")["harnesses"]["machine"]["spent_usd"]
-        home.app("settings", "PATCH", {"machine.daily_budget_usd": 0})
-        mention = _talk("limit", cast.REPLY, Say(ROBIN, "Hello", (HEAT,)), others=())
+        # Less than the talks cost: the budget of a new agent is not spent, but the
+        # budget of all agents is.
+        options.limit = 0.0001
+        limit(home, options.limit)
+        mention = _talk("limit", cast.REPLY, Say(ROBIN, "Hi", (HEAT,)), others=())
         Stage(home, options)._part([(mention, n) for n in range(1, 4)], late)
         after = home.app("usage/today")["harnesses"]["machine"]["spent_usd"]
     text = report(results, "The scripted model.", spent, options.limit)

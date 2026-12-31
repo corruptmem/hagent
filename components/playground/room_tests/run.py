@@ -109,7 +109,10 @@ class Stage:
             "AGENTD_EFFORT": self.options.effort or None,
             "AGENTD_SMALL_MODEL": self.options.small or None,
         }
-        more: dict[str, Any] = {"machine": {"template": {"settings": chosen}}}
+        more: dict[str, Any] = {
+            "machine": {"template": {"settings": chosen}},
+            "budget": {"daily_usd": self.options.limit},
+        }
         if talk.tools:
             more["tools"] = talk.tools
         for part, brief in talk.briefs.items():
@@ -270,6 +273,12 @@ def morning(now: datetime) -> str:
     return f"Etc/GMT{west:+d}"
 
 
+def limit(home: Home, usd: float) -> None:
+    """Set the daily budget of the app for one agent and for all."""
+    budgets = ("machine.daily_budget_usd", "machine.agent_daily_budget_usd")
+    home.app("settings", "PATCH", dict.fromkeys(budgets, usd))
+
+
 @contextlib.contextmanager
 def running(options: argparse.Namespace) -> Iterator[Home]:
     """The playground of the room tests. A stop also deletes it."""
@@ -313,8 +322,7 @@ def running(options: argparse.Namespace) -> Iterator[Home]:
             if any(m.startswith("openrouter/") for m in model):
                 # The app came with an older list of prices.
                 home.app("models/catalogue/refresh", "POST")
-            budgets = ("machine.daily_budget_usd", "machine.agent_daily_budget_usd")
-            home.app("settings", "PATCH", dict.fromkeys(budgets, options.limit))
+            limit(home, options.limit)
             yield home
         finally:
             for number in play.SIGNALS:
