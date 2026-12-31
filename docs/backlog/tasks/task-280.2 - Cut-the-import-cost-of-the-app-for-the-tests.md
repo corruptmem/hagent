@@ -1,10 +1,10 @@
 ---
 id: TASK-280.2
 title: Choose the number of test workers after the import is smaller
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 22:29'
-updated_date: '2026-12-31 22:30'
+updated_date: '2026-12-31 23:14'
 labels:
   - tooling
   - tests
