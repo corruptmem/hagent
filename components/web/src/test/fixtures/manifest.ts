@@ -1,0 +1,55 @@
+/** The manifest of a machine image (TASK-297.1), with a setting of each type. */
+import type { ImageManifest } from "../../api/machineNew";
+
+export const MANIFEST: ImageManifest = {
+  manifest: 1,
+  name: "Default agent",
+  description: "An agent for the home.",
+  skills: [
+    {
+      name: "systemd-services",
+      title: "Services",
+      description: "Runs a program as a service.",
+      default: true,
+    },
+    { name: "charts", title: "Charts", description: "Draws.", default: false },
+  ],
+  settings: [
+    {
+      key: "AGENTD_HISTORY_TOKENS",
+      type: "choice",
+      label: "Length of the history",
+      help: "How much of the chat the model reads.",
+      default: "60000",
+      choices: [
+        { value: "20000", label: "Short", hint: "Costs less" },
+        { value: "60000", label: "Normal", hint: "" },
+      ],
+    },
+    { key: "SEARCH", type: "toggle", label: "Search", help: "", default: true },
+    { key: "TONE", type: "text", label: "Tone", help: "", default: "calm" },
+    {
+      key: "STEPS",
+      type: "number",
+      label: "Steps",
+      help: "",
+      default: 20,
+      min: 1,
+      max: 100,
+    },
+    {
+      key: "SMALL",
+      type: "model",
+      label: "Small model",
+      help: "",
+      default: null,
+    },
+    {
+      key: "EFFORT",
+      type: "effort",
+      label: "Effort",
+      help: "",
+      default: "low",
+    },
+  ],
+};

@@ -35,7 +35,7 @@ export interface Names {
 
 /** The fields that give the agent no right and no money. */
 const PLAIN =
-  /^(name|kind|instructions|operator_instructions|skills|result|concurrency|on_failure)(\.|$)/;
+  /^(name|kind|instructions|operator_instructions|skills|result|concurrency|on_failure|machine\.template)(\.|$)/;
 
 const EFFORTS = ["minimal", "low", "medium", "high"];
 

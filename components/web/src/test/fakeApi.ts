@@ -281,6 +281,9 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
         return { status: 200, body: GITHUB_OFF };
       case "GET /api/machine/new":
         return { status: 200, body: MACHINE_NEW };
+      // An agent that is older than the records of the images (TASK-264.2).
+      case `GET /api/agents/${AGENT_ID}/machine/image`:
+        return { status: 200, body: { image: null } };
       case `GET /api/agents/${AGENT_ID}`:
         return { status: 200, body: agent };
       case `GET /api/agents/${AGENT_ID}/versions`:

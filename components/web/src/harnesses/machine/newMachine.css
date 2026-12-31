@@ -108,6 +108,25 @@
   font-size: var(--hg-font-size-xs);
 }
 
+/* The skills and the settings of the template (TASK-297.1). */
+.new-machine-template {
+  padding: 0 14px;
+}
+
+.template-settings.new-machine-template {
+  border: 1px solid var(--hg-color-divider);
+  border-radius: 10px;
+  background: var(--hg-color-surface-sunken);
+}
+
+.new-agent .template-setting input[type="number"] {
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--hg-field-fill);
+  box-shadow: var(--hg-field-shadow);
+  font-size: 15px;
+}
+
 .new-machine-limits {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

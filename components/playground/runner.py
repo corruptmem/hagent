@@ -352,6 +352,9 @@ async def serve(machine: Machine) -> None:
     goes on in the meantime."""
     tasks: set[asyncio.Task[None]] = set()
     contract = Path("/etc/hagent-image").read_text()
+    # An image can have no manifest (design-machine section 3.5.1).
+    manifest = Path("/etc/hagent-manifest.json")
+    offers = manifest.read_text() if manifest.is_file() else ""
     # The same after a reconnect, and another one in each new container.
     start = os.urandom(16).hex()
     while True:
@@ -361,6 +364,7 @@ async def serve(machine: Machine) -> None:
             hello = {
                 "hello": slot,
                 "image": contract,
+                "manifest": offers,
                 "start": start,
                 "limits": machine.use.limits(),
             }
