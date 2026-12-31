@@ -127,6 +127,7 @@ def test_the_defaults_of_the_manifest_are_the_ones_of_the_settings() -> None:
             assert option["default"] in [c["value"] for c in option["choices"]]
         if option["type"] == "number":
             assert option["min"] <= option["default"] <= option["max"]
+            assert option["integer"] is True
 
 
 def test_settings_env_names_each_setting_and_sets_none() -> None:

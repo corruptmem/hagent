@@ -86,6 +86,8 @@ OPTIONS: tuple[dict[str, Any], ...] = (
         "default": 4096,
         "min": 1024,
         "max": 64000,
+        # ``Settings`` takes only whole numbers.
+        "integer": True,
     },
     {
         "key": "AGENTD_CACHE",
