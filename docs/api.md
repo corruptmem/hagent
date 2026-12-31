@@ -2736,7 +2736,7 @@ run.
   "way": "origin",
   "origin": {"address": "http://127.0.0.1:3180/git/climate-agent.git",
    "fetched_at": "2026-12-13T18:05:00+00:00", "branches": 3, "skipped": 0,
-   "no_main": false, "other_history": null, "other_store": null,
+   "no_main": false, "beside_main": 0, "other_history": null, "other_store": null,
    "replaced": null, "replaced_at": null,
    "error": null, "retry_at": null, "push_error": null, "push_error_at": null},
   "mirror": {"commit": "3f1c...", "mirrored_at": "2026-12-13T18:01:00+00:00",
@@ -2752,7 +2752,9 @@ run.
 - `path`: `null` when the machine gave no path. Then the app cannot copy.
 - `way`: how the commits get to the app, `copy` or `origin`.
 - `origin`: `null` with the way `copy`. `address`: the remote for git in the machine.
-  `skipped`: the branches of the remote that the app does not show (`program/...`).
+  `skipped`: the branches of the remote that the app does not show (`program/...`, and
+  the ones of `beside_main`). `beside_main`: the number of branches `main/...` of a remote
+  that has no `main`. git cannot keep them beside the last `main` of the app.
   `no_main`: the remote lost its `main`. `other_history`: `main` of a remote with another
   history, and `other_store`: `main` of the app at this time. The app sends nothing and
   waits for `origin/accept`. `replaced`: the old `main` that the

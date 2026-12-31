@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+
+# What a step that changes a ref runs in: ``WriteGate.write``, or more than this.
+type Guard = Callable[[], AbstractAsyncContextManager[None]]
 
 
 class PauseTimeoutError(Exception):

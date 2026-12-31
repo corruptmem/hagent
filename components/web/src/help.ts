@@ -987,6 +987,8 @@ export const MACHINE_REPO_TEXT = {
   replaced: "GitHub replaced main. The old commit of the app:",
   noMain:
     "The GitHub repository has no branch main any more. The app keeps the last one. Fetch now sends it to GitHub again.",
+  besideMain:
+    "The GitHub repository has no branch main, but branches with names such as main/topic. git cannot keep these beside main. The app keeps its last main and hides them. Rename them on GitHub, then use Fetch now. Hidden branches:",
   empty:
     "The machine registered no git repository. The runner registers the git repository of each agent folder when it starts.",
   remoteHelp:

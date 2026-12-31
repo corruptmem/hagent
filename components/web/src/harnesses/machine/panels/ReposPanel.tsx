@@ -230,7 +230,13 @@ function OriginState({
           {origin.push_error_at ? ` (${formatDate(origin.push_error_at)})` : ""}
         </p>
       ) : null}
-      {origin.no_main ? <p role="alert">{MACHINE_REPO_TEXT.noMain}</p> : null}
+      {origin.beside_main > 0 ? (
+        <p role="alert">
+          {MACHINE_REPO_TEXT.besideMain} {origin.beside_main}
+        </p>
+      ) : origin.no_main ? (
+        <p role="alert">{MACHINE_REPO_TEXT.noMain}</p>
+      ) : null}
       {origin.replaced ? (
         <p className="muted">
           {MACHINE_REPO_TEXT.replaced} <code>{origin.replaced}</code>

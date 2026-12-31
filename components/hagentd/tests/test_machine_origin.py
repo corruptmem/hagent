@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import logging
 import math
 import os
 import shutil
 import subprocess
-from collections.abc import AsyncIterator
+import types
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -42,9 +44,10 @@ from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, RepoError, key_of
 from hagent_app.maintenance.gate import RunGate
 from hagent_app.repos.git import Git, GitError
-from hagent_app.repos.push import PushOptions
+from hagent_app.repos.push import PushOptions, RemotePusher, Revision
 from hagent_app.repos.remote import PushSecret
-from hagent_app.repos.serve import RECEIVE
+from hagent_app.repos.serve import RECEIVE, GitHttp
+from hagent_app.repos.store import GitStore
 from hagent_app.repos.wire import ZERO, packet
 from hagent_app.storage import Database
 from helpers.agents import definition
@@ -203,10 +206,10 @@ class World:
             ),
         )
         machine = machine or self.one
-        self.repos.set_remotes(machine.agent_id, {REPO: settings})
+        await self.repos.set_remotes(machine.agent_id, {REPO: settings})
         await self.repos.idle()
 
-    def point(self, remote: str, *, push: bool = True) -> None:
+    async def point(self, remote: str, *, push: bool = True) -> None:
         """A save of the operator during a git command: nobody waits for it."""
         settings = MachineRepoSettings.model_construct(
             way="origin",
@@ -214,7 +217,7 @@ class World:
                 url=self.host.url(remote), push=push, allow_public=False
             ),
         )
-        self.repos.set_remotes(self.one.agent_id, {REPO: settings})
+        await self.repos.set_remotes(self.one.agent_id, {REPO: settings})
 
     async def refs(self, folder: Path | None = None) -> dict[str, str]:
         """The refs of the store, or of ``folder``."""
@@ -232,18 +235,23 @@ class World:
         return (await self.refs(self.host.repo(name))).get(f"refs/heads/{branch}")
 
     async def person(
-        self, name: str, branch: str = "main", *, base: str | None = None
+        self,
+        commit: str,
+        branch: str = "main",
+        *,
+        base: str | None = None,
+        name: str = REPO,
     ) -> str:
         """A person commits to GitHub in another way."""
         path = self.root / f"person-{len(list(self.root.glob('person-*')))}"
         env = self.one.env
-        source = str(self.host.repo())
+        source = str(self.host.repo(name))
         await asyncio.to_thread(
             run, self.root, env, "git", "clone", "-q", source, str(path)
         )
         for args in (
             ("checkout", "-q", "-B", branch, *(() if base is None else (base,))),
-            ("commit", "-q", "--allow-empty", "-m", name),
+            ("commit", "-q", "--allow-empty", "-m", commit),
             ("push", "-q", "--force", "origin", branch),
         ):
             (await asyncio.to_thread(run, path, env, "git", *args)).ok()
@@ -253,6 +261,9 @@ class World:
 
     async def view(self) -> dict[str, Any]:
         return (await self.repos.view(self.one.agent_id))[0]
+
+    def revision(self) -> Revision:
+        return self.repos.pusher.revision(self.key())
 
     def fresh(self) -> None:
         """The last fetch stays new, however slow the test is."""
@@ -288,7 +299,48 @@ async def _port(sock: Path) -> AsyncIterator[int]:
 
 
 @pytest.fixture
-async def world(tmp_path: Path) -> AsyncIterator[World]:
+def door(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Each git command of the app that changes a ref of a store or starts a push runs
+    inside ``RemotePusher.holding``, with the write gate and the ref lock."""
+    inside: list[str] = []
+    wrong: list[str] = []
+    holding, spawn = RemotePusher.holding, asyncio.create_subprocess_exec
+
+    @asynccontextmanager
+    async def held(
+        self: RemotePusher, key: str, revision: Revision
+    ) -> AsyncIterator[None]:
+        async with holding(self, key, revision):
+            assert self._service.lock(key).locked()
+            assert GIT_WRITES.active
+            inside.append(str(self._service.git(key).git_dir))
+            try:
+                yield
+            finally:
+                inside.pop()
+
+    async def checked(*command: Any, **options: Any) -> Any:
+        words = [str(c) for c in command]
+        store = next((w for w in words if w.endswith("/mirror.git")), "")
+        store = store.removeprefix("--git-dir=")
+        writes = (
+            "update-ref" in words
+            or "push" in words
+            or ("fetch" in words and "--dry-run" not in words)
+            or ("receive-pack" in words and "--http-backend-info-refs" not in words)
+        )
+        if store and writes and store not in inside:
+            wrong.append(" ".join(words))
+        return await spawn(*command, **options)
+
+    monkeypatch.setattr(RemotePusher, "holding", held)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", checked)
+    yield
+    assert wrong == []
+
+
+@pytest.fixture
+async def world(tmp_path: Path, door: None) -> AsyncIterator[World]:
     db = await Database.open(tmp_path / "hagent.db")
     data = tmp_path / "data"
     box: list[World] = []
@@ -341,7 +393,7 @@ async def world(tmp_path: Path) -> AsyncIterator[World]:
             port = await stack.enter_async_context(_port(sock))
             root = tmp_path / agent.id
             root.mkdir()
-            repos.set_remotes(agent.id, {})
+            await repos.set_remotes(agent.id, {})
             found.machines.append(
                 Machine(agent.id, root, port, variables(port, trap_port))
             )
@@ -1074,7 +1126,7 @@ async def test_the_remote_changes_before_the_push(
 
     async def change(*args: Any) -> str | None:
         found = await take(*args)
-        world.point("next")
+        await world.point("next")
         return found
 
     monkeypatch.setattr(origins, "_take", change)
@@ -1096,7 +1148,7 @@ async def test_the_push_goes_off_before_the_push(
     secret = world.repos.pusher._secret
 
     async def off(key: str) -> Any:
-        world.point(REPO, push=False)
+        await world.point(REPO, push=False)
         return await cast("Any", secret(key))
 
     monkeypatch.setattr(world.repos.pusher, "_secret", off)
@@ -1121,7 +1173,7 @@ async def test_the_remote_changes_after_the_push(
         await push(self, *args, **kwargs)
         if not moved:
             moved = True
-            world.point("next")
+            await world.point("next")
 
     monkeypatch.setattr(Git, "push", change)
     commit = await world.one.commit("pending")
@@ -1134,6 +1186,310 @@ async def test_the_remote_changes_after_the_push(
     assert (await world.view())["push"]["pushed"] != commit
 
 
+@pytest.mark.parametrize("wait", ["body", "lock"])
+async def test_the_remote_changes_during_the_upload(
+    world: World, monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    """The remote of the start of the request counts, not the one after the wait for
+    the body or for the lock of the repository."""
+    await ready(world)
+    world.host.add("next")
+    body = GitHttp.body
+    tasks: list[asyncio.Task[None]] = []
+
+    @asynccontextmanager
+    async def upload(self: GitHttp, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async with body(self, *args, **kwargs) as found:
+            if wait == "body":
+                await world.point("next")
+            else:
+                lock = world.repos._sync_lock(world.key())
+                await lock.acquire()
+
+                async def queued() -> None:
+                    # The request waits for the lock now.
+                    await wait_until(lambda: bool(lock._waiters), HANG_SECONDS)
+                    await world.point("next")
+                    lock.release()
+
+                tasks.append(asyncio.create_task(queued()))
+            yield found
+
+    monkeypatch.setattr(GitHttp, "body", upload)
+    await world.one.commit("pending")
+    (await world.one.git("push", "origin", "main:topic")).refused(
+        "the operator changed the remote"
+    )
+    await asyncio.gather(*tasks)
+    await world.repos.idle()
+    for name in (REPO, "next"):
+        assert await world.github("topic", name) is None
+
+
+async def test_the_remote_changes_during_an_export(world: World) -> None:
+    """GitHub took the push, and the move of the store waits for the export."""
+    await ready(world)
+    base = await world.github()
+    world.host.add("next")
+    commit = await world.one.commit("pending")
+
+    async def pause() -> None:
+        world.host.after_push = nothing
+        await GIT_WRITES.pause(HANG_SECONDS)
+
+    async def nothing() -> None:
+        pass
+
+    world.host.after_push = pause
+    push = asyncio.create_task(world.one.git("push", "origin", "main"))
+    try:
+        await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
+        assert await world.github() == commit
+        # The change does not wait for the export.
+        await world.point("next")
+    finally:
+        GIT_WRITES.resume()
+    (await push).refused("the old remote took")
+    await world.repos.idle()
+    assert await world.github("main", "next") == base
+    assert (await world.refs())["refs/heads/main"] == base
+
+
+async def test_a_change_does_not_wait_for_the_network(world: World) -> None:
+    await ready(world)
+    base = await world.github()
+    world.host.add("next")
+    commit = await world.one.commit("pending")
+    there, go = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        there.set()
+        await go.wait()
+
+    world.host.before_push = hold
+    push = asyncio.create_task(world.one.git("push", "origin", "main"))
+    await there.wait()
+    async with asyncio.timeout(HANG_SECONDS):
+        await world.point("next")
+    go.set()
+    (await push).refused("the old remote took")
+    await world.repos.idle()
+    assert (await world.github(), await world.github("main", "next")) == (commit, base)
+
+
+type _Site = tuple[tuple[str, int], ...]
+
+
+def _site(waits: Any) -> _Site:
+    """The place in the app where a coroutine waits: each frame down to the await."""
+    frames: list[tuple[str, int]] = []
+    while waits is not None:
+        for kind in ("cr", "ag", "gi"):
+            frame = getattr(waits, f"{kind}_frame", None)
+            if frame is not None:
+                if "hagent_app" in frame.f_code.co_filename:
+                    frames.append((Path(frame.f_code.co_filename).name, frame.f_lineno))
+                waits = getattr(
+                    waits, "gi_yieldfrom" if kind == "gi" else f"{kind}_await"
+                )
+                break
+        else:
+            # A step of an async generator does not name its generator.
+            waits = next(
+                (r for r in gc.get_referents(waits) if isinstance(r, _WAITS)), None
+            )
+    return tuple(frames)
+
+
+_WAITS = (types.CoroutineType, types.AsyncGeneratorType, types.GeneratorType)
+
+
+@types.coroutine
+def _driven(
+    coro: Coroutine[Any, Any, Any], at: Callable[[_Site], None]
+) -> Generator[Any, Any, Any]:
+    """Run ``coro`` and call ``at`` each time that it waits."""
+    step = partial(coro.send, None)
+    while True:
+        try:
+            future = step()
+        except StopIteration as end:
+            return end.value
+        at(_site(coro))
+        try:
+            step = partial(coro.send, (yield future))
+        except BaseException as err:
+            step = partial(coro.throw, err)
+
+
+@dataclass
+class Changes:
+    """The operator changes the remote to ``name`` when the app waits at ``target``."""
+
+    world: World
+    name: str
+    target: _Site | None = None
+    sites: dict[_Site, None] = field(default_factory=dict)
+    task: asyncio.Task[None] | None = None
+    # The branches of the store at the change. The new remote can get only these.
+    heads: dict[str, str] | None = None
+    # A push request started after the change.
+    late: bool = False
+
+    def at(self, site: _Site) -> None:
+        self.sites.setdefault(site)
+        if site == self.target:
+            self.start()
+
+    def start(self) -> asyncio.Task[None]:
+        if self.task is None:
+            self.task = asyncio.create_task(self._change())
+        return self.task
+
+    async def _change(self) -> None:
+        await self.world.point(self.name)
+        # No other task runs between the change and this read.
+        self.heads = _heads(self.world)
+
+    def drive(self, patch: pytest.MonkeyPatch, owner: Any, name: str) -> None:
+        original = getattr(owner, name)
+
+        async def driven(*args: Any, **kwargs: Any) -> Any:
+            if name == "answer" and args[-1].path.endswith(RECEIVE):
+                self.late = self.heads is not None
+            return await _driven(original(*args, **kwargs), self.at)
+
+        patch.setattr(owner, name, driven)
+
+
+def _heads(world: World, folder: Path | None = None) -> dict[str, str]:
+    done = run(
+        folder or world.repos.origins.repo(world.key()),
+        {"PATH": os.environ["PATH"]},
+        *("git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
+    )
+    return dict(line.split(" ") for line in done.ok().splitlines())
+
+
+PARTS = 8
+# A new remote with no branch, and one with another history.
+NEXT = ("empty", "distinct")
+
+
+@pytest.mark.parametrize("part", range(PARTS))
+@pytest.mark.parametrize("command", ["main", "topic", "fetch", "timer"])
+async def test_the_remote_changes_at_each_wait(  # noqa: PLR0915 - one run for each await
+    world: World, monkeypatch: pytest.MonkeyPatch, command: str, part: int
+) -> None:
+    """Change the remote at each await of a push and of a fetch. The new remote gets
+    only what the store had at this time, and nothing when it has another history. The
+    two kinds take turns, and the other push or fetch has them the other way round."""
+    await ready(world)
+    for name in NEXT:
+        world.host.add(name)
+    await world.person("distinct", name=NEXT[1])
+    commit = await world.one.commit("pending")
+    if command in {"fetch", "timer"}:
+        await world.person("new")
+        await world.person("branch", "fix")
+    origins = world.repos.origins
+    folders = [
+        origins.folder(world.key()),
+        world.host.repo(),
+        *(world.host.repo(name) for name in NEXT),
+        world.one.work,
+    ]
+    saved = world.root / "saved"
+    for n, folder in enumerate(folders):
+        await asyncio.to_thread(shutil.copytree, folder, saved / str(n))
+    theirs = _heads(world, world.host.repo(NEXT[1]))
+
+    async def once(target: _Site | None, name: str) -> Changes:
+        with monkeypatch.context() as patch:
+            # Back to the first remote, with no fetch.
+            patch.setattr(world.repos, "nudge", lambda *_: None)
+            patch.setattr(world.repos.pusher, "nudge", lambda *_: None)
+            await world.point(REPO)
+        for n, folder in enumerate(folders):
+            await asyncio.to_thread(shutil.rmtree, folder)
+            await asyncio.to_thread(shutil.copytree, saved / str(n), folder)
+        world.stale()
+        change = Changes(world, name, target)
+        with monkeypatch.context() as patch:
+            change.drive(patch, GitHttp, "answer")
+            change.drive(patch, MachineRepos, "_sync_origin")
+            # These run in a task of their own.
+            change.drive(patch, GitStore, "receive")
+            change.drive(patch, GitStore, "_move")
+            done = None
+            if command == "timer":
+                await world.repos.poll()
+                await world.repos.idle()
+            elif command == "fetch":
+                await world.one.git("fetch", "origin")
+            else:
+                done = await world.one.git("push", "origin", f"main:{command}")
+            if target is None:
+                return change
+            await change.start()
+            await world.repos.idle()
+        assert change.heads is not None
+        found = _heads(world, world.host.repo(name))
+        store = _heads(world)
+        if done is not None and done.code == 0:
+            # Only a push that the store has is a success.
+            assert store[f"refs/heads/{command}"] == commit, target
+        if name == NEXT[1]:
+            assert (found, store) == (theirs, change.heads), target
+        else:
+            allowed = set(change.heads.values()) | ({commit} if change.late else set())
+            assert set(found.values()) <= allowed, target
+        return change
+
+    sites = list((await once(None, NEXT[0])).sites)
+    assert len(sites) > 20, sites
+    turn = command in {"topic", "timer"}
+    for n, site in list(enumerate(sites))[part::PARTS]:
+        await once(site, NEXT[(n + turn) % 2])
+
+
+async def test_a_branch_below_main(world: World) -> None:
+    """git keeps no ``main/topic`` beside ``main``. With no ``main`` on the remote, the
+    app keeps its own one and hides the other."""
+    await register(world)
+    await world.one.start()
+    (await world.one.git("push", "origin", "main")).ok()
+    main = (await world.one.git("rev-parse", "HEAD")).ok()
+    world.host.add()
+    await world.person("branch", "main/topic")
+    fix = await world.person("fix", "fix")
+    count = world.host.pushes()
+    for push in (False, True):
+        await world.set(push=push)
+        view = (await world.view())["origin"]
+        assert view["error"] is None
+        assert (view["no_main"], view["beside_main"], view["skipped"]) == (True, 1, 1)
+        (await world.one.git("fetch", "origin")).ok()
+        assert await world.one.remote_branches() == {"main": main, "fix": fix}
+        await world.repos.sync_now(world.one.agent_id, REPO)
+        await world.repos.idle()
+        assert (await world.view())["origin"]["error"] is None
+    # The app does not try what git refuses.
+    assert world.host.pushes() == count
+    # A person makes the place free.
+    await asyncio.to_thread(
+        run,
+        world.host.repo(),
+        world.one.env,
+        *("git", "update-ref", "-d", "refs/heads/main/topic"),
+    )
+    await world.repos.sync_now(world.one.agent_id, REPO)
+    await world.repos.idle()
+    assert await world.github() == main
+    view = (await world.view())["origin"]
+    assert (view["no_main"], view["beside_main"]) == (False, 0)
+
+
 async def test_a_stop_after_a_new_history(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1143,7 +1499,7 @@ async def test_a_stop_after_a_new_history(
     old = await world.person("old")
     world.stale()
     origins = world.repos.origins
-    await origins.refresh(world.key())
+    await origins.refresh(world.key(), world.revision())
     await world.person("rewrite", base=base)
     world.stale()
 
@@ -1153,8 +1509,8 @@ async def test_a_stop_after_a_new_history(
     with monkeypatch.context() as patch:
         patch.setattr(origins, "_save", stop)
         with pytest.raises(asyncio.CancelledError):
-            await origins.refresh(world.key())
-    await origins.refresh(world.key())
+            await origins.refresh(world.key(), world.revision())
+    await origins.refresh(world.key(), world.revision())
     assert (await world.refs())[REPLACED + "main"] == old
     view = (await world.view())["origin"]
     assert view["replaced"] == old
@@ -1464,15 +1820,19 @@ async def test_a_stop_moves_all_refs_or_none(
     started, go = asyncio.Event(), asyncio.Event()
 
     async def slow(repo: Path, steps: Any) -> None:
-        started.set()
-        await go.wait()
+        # The move of the branches, not the one of the hidden refs before it.
+        if any(" refs/heads/" in line for lines in steps for line in lines):
+            started.set()
+            await go.wait()
         await run_moves(repo, steps)
 
     monkeypatch.setattr(stores, "_move", slow)
     main = await world.person("second")
     topic = await world.person("topic", "topic")
     world.stale()
-    fetch = asyncio.create_task(world.repos.origins.refresh(world.key()))
+    fetch = asyncio.create_task(
+        world.repos.origins.refresh(world.key(), world.revision())
+    )
     await started.wait()
     fetch.cancel()
     await asyncio.sleep(0)

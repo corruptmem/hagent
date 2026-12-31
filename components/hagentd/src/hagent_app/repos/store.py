@@ -29,9 +29,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Final
 
-from hagent_app.backup.gate import GIT_WRITES
+from hagent_app.backup.gate import GIT_WRITES, Guard
 from hagent_app.common.threads import run_to_end
-from hagent_app.machine.mirror import MIB, MirrorError, MirrorGit, MirrorLimits
+from hagent_app.machine.mirror import (
+    LIST_CHANGES,
+    MIB,
+    MirrorError,
+    MirrorGit,
+    MirrorLimits,
+    changes,
+)
 from hagent_app.repos.wire import HEADS, ZERO
 from hagent_app.skills.fetch import FetchError, _end, _kill, _read_errors
 
@@ -168,7 +175,8 @@ class GitStore:
     """The git steps on bare repositories. ``work`` is a folder for the removed ones.
     git shows no ref below ``hidden``. The caller holds the lock of the repository for
     each step that writes. With ``into_hidden``, a push can write a hidden ref: the
-    caller wrote the command list itself."""
+    caller wrote the command list itself. A step that changes a ref runs inside its
+    ``guard``."""
 
     def __init__(
         self,
@@ -279,7 +287,12 @@ class GitStore:
         async with GIT_WRITES.write():
             await self._git.run(home_of(repo), repo, "update-ref", "--no-deref", *args)
 
-    async def move(self, repo: Path, moves: Sequence[tuple[str, str, str]]) -> None:
+    async def move(
+        self,
+        repo: Path,
+        moves: Sequence[tuple[str, str, str]],
+        guard: Guard = GIT_WRITES.write,
+    ) -> None:
         """Move refs, each from its old to its new commit (``ZERO``: no ref). git
         makes all deletes or none, and then all other moves or none. The deletes go
         first: a new branch ``a/b`` needs the place of an old branch ``a``."""
@@ -287,7 +300,7 @@ class GitStore:
         other = [
             f"update {ref} {new} {old}\n" for ref, old, new in moves if new != ZERO
         ]
-        async with GIT_WRITES.write():
+        async with guard():
             # A cancel waits for the end, so it leaves no half of the moves.
             task = asyncio.ensure_future(self._move(repo, (gone, other)))
             try:
@@ -323,20 +336,20 @@ class GitStore:
         *,
         env: Mapping[str, str],
         options: tuple[str, ...],
-    ) -> None:
-        """Fetch the branches of ``refspec`` from a remote on another host, and drop the
-        refs that it lost. ``git`` has the limits. A redirect ends the fetch: it could
-        take the credential to another host."""
+    ) -> list[tuple[str, str, str]]:
+        """Copy the commits of ``refspec`` from a remote on another host. No ref
+        changes: return the moves for ``move``, also the deletes of the refs that the
+        remote lost. ``git`` has the limits. A redirect ends the fetch: it could take
+        the credential to another host."""
         async with GIT_WRITES.write():
-            await git.run(
+            out = await git.run(
                 home_of(repo),
                 repo,
                 "fetch",
-                "--quiet",
+                *LIST_CHANGES,
                 "--prune",
                 "--no-tags",
                 "--no-recurse-submodules",
-                "--no-write-fetch-head",
                 "--end-of-options",
                 url,
                 refspec,
@@ -348,8 +361,10 @@ class GitStore:
                     "transfer.bundleURI=false",
                 ),
                 watch=True,
+                max_output=_REFS_BYTES,
                 env=env,
             )
+        return changes(out.decode("utf-8", "surrogateescape"))
 
     async def pack(self, repo: Path) -> None:
         """Make one pack of what the refs reach, and drop the rest."""
@@ -401,14 +416,20 @@ class GitStore:
             max_output=_REFS_BYTES,
         )
 
-    async def receive(self, store: Path, body: IO[bytes], borrow: Path | None) -> None:
+    async def receive(
+        self,
+        store: Path,
+        body: IO[bytes],
+        borrow: Path | None,
+        guard: Guard = GIT_WRITES.write,
+    ) -> None:
         """Give a checked push to git. git keeps the new objects apart until it
         checked them. Raise ``MirrorError``. No error is no success: the caller reads
         the ref."""
         await self.unlock(store)
         try:
             # A pause of the writes does not count as time of the program.
-            async with GIT_WRITES.write():
+            async with guard():
                 with self._timed(store):
                     await self._push_git.run(
                         home_of(store),
@@ -434,10 +455,11 @@ class GitStore:
         body: IO[bytes],
         borrow: Path | None,
         stop: Callable[[], bool],
+        guard: Guard = GIT_WRITES.write,
     ) -> str | None:
         """``receive``, and end git when ``stop`` says so. Return the code of the
         fault. After each end, the ref says if the push worked."""
-        task = asyncio.create_task(self.receive(store, body, borrow))
+        task = asyncio.create_task(self.receive(store, body, borrow, guard))
         try:
             while not (await asyncio.wait([task], timeout=GONE_SECONDS))[0]:
                 if stop():

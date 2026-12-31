@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Final
 from aiohttp import web
 
 from hagent_app.machine.origin import MAX_TRANSFERS, STAGE, OriginError, rule
-from hagent_app.machine.repos import RepoError
+from hagent_app.machine.repos import RepoError, key_of
 from hagent_app.repos.serve import (
     RECEIVE,
     UPLOAD,
@@ -36,6 +36,7 @@ from hagent_app.repos.wire import ZERO, PushError, packet, read_push, report, st
 
 if TYPE_CHECKING:
     from hagent_app.machine.repos import MachineRepos
+    from hagent_app.repos.push import Revision
 
 GIT_PREFIX: Final = "/git/"
 _BASE: Final = GIT_PREFIX + "{repository}"
@@ -89,18 +90,25 @@ class OriginRoutes:
             raise RefusedError(404, "the address ends with <repository>.git")
         return name.removesuffix(".git")
 
-    async def _refs(self, agent_id: str, request: web.Request) -> web.StreamResponse:
+    def _start(self, agent_id: str, request: web.Request) -> tuple[str, Revision]:
+        """The name of the repository, and its remote at the start of the request. The
+        whole request uses this remote: the wait for the body or for the lock can be
+        long, and the client sends its commits to the remote of now."""
         name = self._name(request)
+        return name, self._repos.pusher.revision(key_of(agent_id, name))
+
+    async def _refs(self, agent_id: str, request: web.Request) -> web.StreamResponse:
+        name, revision = self._start(agent_id, request)
         service = request.query.get("service")
         with self._http.count(agent_id):
             if service == RECEIVE:
                 self._http.room()
                 async with self._repos.origin(agent_id, name) as key:
-                    data = await self._origins.advertise(key)
+                    data = await self._origins.advertise(key, revision)
             elif service == UPLOAD:
                 version(request)
                 async with self._repos.origin(agent_id, name) as key:
-                    await self._origins.refresh(key)
+                    await self._origins.refresh(key, revision)
                 async with (
                     asyncio.timeout(WAIT_SECONDS),
                     contextlib.aclosing(
@@ -115,7 +123,7 @@ class OriginRoutes:
         return response(start + data, f"{RECEIVE}-advertisement")
 
     async def _upload(self, agent_id: str, request: web.Request) -> web.StreamResponse:
-        name = self._name(request)
+        name, revision = self._start(agent_id, request)
         version(request)
         content_type(request, UPLOAD)
         limit = self._origins.limits.fetch_body_bytes
@@ -124,7 +132,7 @@ class OriginRoutes:
                 request, limit, agent_id, contextlib.nullcontext()
             ) as (body, _):
                 async with self._repos.origin(agent_id, name) as key:
-                    await self._origins.ready(key)
+                    await self._origins.ready(key, revision)
                 async with self._http.transfer():
                     return await self._http.send(
                         request,
@@ -133,7 +141,7 @@ class OriginRoutes:
                     )
 
     async def _receive(self, agent_id: str, request: web.Request) -> web.StreamResponse:
-        name = self._name(request)
+        name, revision = self._start(agent_id, request)
         content_type(request, RECEIVE)
         self._http.room()
         kind = f"{RECEIVE}-result"
@@ -160,6 +168,7 @@ class OriginRoutes:
                 ):
                     refusal = await self._origins.push(
                         key,
+                        revision,
                         push,
                         body,
                         size,

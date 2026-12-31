@@ -42,6 +42,7 @@ import signal
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from hagent_app.backup.gate import Guard
 from hagent_app.repos.objects import loose_commit, unborn
 
 _LOG = logging.getLogger(__name__)
@@ -257,27 +258,29 @@ class Git:
         seconds: float | None = None,
         config: Sequence[str] = (),
         env: Mapping[str, str] | None = None,
+        guard: Guard | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Run one command in a session of its own. A stop kills its whole
         process group. ``seconds`` replaces the time limit of the runner.
         ``config`` adds ``-c`` options after the hardened options. ``env``
         adds variables to the environment (the credential of a remote
-        step)."""
+        step). git starts inside ``guard``, and runs outside of it."""
         if not args or args[0] not in ALLOWED_COMMANDS:
             msg = f"git {args[0] if args else ''} is not allowed"
             raise GitError(msg, "git_refused")
         if not self.available():
             msg = "the git command is not installed"
             raise GitError(msg, "git_missing")
-        process = await asyncio.create_subprocess_exec(
-            *self.argv(*args, config=config),
-            env=self.environment() | dict(env or {}),
-            cwd=self.home,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-        )
+        async with contextlib.nullcontext() if guard is None else guard():
+            process = await asyncio.create_subprocess_exec(
+                *self.argv(*args, config=config),
+                env=self.environment() | dict(env or {}),
+                cwd=self.home,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
         limit = self._timeout if seconds is None else seconds
         try:
             async with asyncio.timeout(limit):
@@ -333,6 +336,7 @@ class Git:
         config: Sequence[str] = (),
         protocols: Sequence[str] = REMOTE_PROTOCOLS,
         seconds: float = PUSH_SECONDS,
+        guard: Guard | None = None,
     ) -> None:
         """Push ``refspecs`` to the remote at ``url`` (TASK-66.11). With none, push
         the branch of the runner to the same branch.
@@ -342,7 +346,8 @@ class Git:
         the remote still has this commit. ``env`` and ``config`` carry
         the credential (``repos/remote.py``). Raise ``GitError``; the caller
         removes each secret from its text. A refusal because the remote
-        branch is no ancestor has the code ``PUSH_REJECTED``.
+        branch is no ancestor has the code ``PUSH_REJECTED``. git starts inside
+        ``guard``.
         """
         args = (
             "push",
@@ -358,6 +363,7 @@ class Git:
             seconds=seconds,
             config=(*_protocol_config(protocols), *config),
             env=env,
+            guard=guard,
         )
         if code != 0 and any(reason in out for reason in _NOT_FAST_FORWARD):
             text = out.decode("utf-8", errors="replace").strip()[:_ERROR_MAX]

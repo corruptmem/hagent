@@ -8671,9 +8671,10 @@ and no git process of the app reads a file of the machine.
    can name an object that no longer exists.
 5. **Ref.** The app writes `refs/heads/main` and `HEAD` of the quarantine
    itself.
-6. **Fetch.** `git fetch` copies `main` of the quarantine into the
-   staging ref `refs/hagent/incoming` of the mirror, with
-   `transfer.fsckObjects`. A corrupt object, or an object of `main` that is
+6. **Fetch.** `git fetch` copies the commits of `main` of the quarantine
+   into the mirror, with `transfer.fsckObjects`. It changes no ref. The app
+   then moves the staging ref `refs/hagent/incoming` of the mirror to `main`
+   of the quarantine. A corrupt object, or an object of `main` that is
    missing, stops the fetch (`git_failed`). Unreachable objects do not go
    into the mirror.
 7. **Fast-forward only.** When `main` of the mirror is an ancestor of the
@@ -9025,10 +9026,13 @@ decides. `main` has one writer at a time: one lock serves the copy, the fetch an
 1. Each git command of the agent starts with a request for the refs. The app then fetches
    all branches of the remote. One fetch serves the requests of 5 s. A second timer fetches
    when the last fetch is 5 minutes old.
-2. The fetch writes `refs/hagent/remote/*`. The app then moves `refs/heads/*`. git deletes
-   all old refs or none, and then moves all other refs or none.
+2. `git fetch` copies the commits and lists the changes, but it changes no ref
+   (`--dry-run --porcelain`). The app then moves `refs/hagent/remote/*`, and after that
+   `refs/heads/*`. git deletes all old refs or none, and then moves all other refs or none.
 3. A branch that the remote deleted goes. `main` stays, because other parts read it. The
-   page then shows a warning.
+   page then shows a warning. git cannot keep a branch `main/topic` beside `main`. So for a
+   remote that has no `main`, the app hides each branch `main/...`, sends no `main`, and
+   the page shows the number of these branches.
 4. The app hides the branches below `program/`: this name is for the connected programs.
 5. A remote that needs no credential works with no GitHub connection. A redirect ends the
    fetch, so the token never goes to another address.
@@ -9068,10 +9072,25 @@ too. When the app gets no answer, it refuses the push. The stored result is only
 page.
 
 **A change of the remote during a command.** The app counts the changes of the remote and
-of the way. A fetch, a check or a push uses one **revision**: the remote and its number at
-the start. The app compares the revision again directly before git sends. After a change,
-the command ends and the agent runs it again. When the change comes after git sent the
-commits, the old remote has them. The store and the state of the new remote do not change.
+of the way. A **revision** is the remote and this number. Each request of git, each fetch
+of the timer and each copy takes the revision at its start, before it reads the request or
+waits for a lock. It uses this revision to its end.
+
+All changes of the refs of the store and all pushes to a remote go through one function,
+`RemotePusher.holding`. It takes the write gate (`GIT_WRITES`) and the ref lock, and then
+compares the revision with the one of now. A change of the remote takes the same ref lock.
+So a ref never moves, and a push never starts, for an old remote:
+
+- After a change, the command ends with a text, and the agent runs it again.
+- When git sent the commits before the change, the old remote can have them. The agent
+  reads this. The store keeps its last commit, so the new remote does not get the push.
+- No lock is held on the network: `git push` starts under the lock and runs outside of it.
+  So a slow remote does not stop a change. A change ends a push that git still checks.
+- The order is always the gate, then the lock. A change takes only the lock, so it does not
+  wait for an export.
+
+A `git push` makes two requests. When the change comes between them, the second request is
+for the new remote, as a push that starts after the change.
 
 **Another history.** At the first contact, the app compares `main` of the store and of the
 remote:
@@ -9105,7 +9124,8 @@ most 2 GiB, all repositories of one agent 8 GiB, and a remote 2,000 branches. An
 an hour.
 
 **Export, maintenance mode and stop.** Each git command that writes in the store runs
-inside `GIT_WRITES`. An export that starts during a push waits for the running command.
+inside `GIT_WRITES`, and a push to the remote starts inside it. An export that starts
+during a push waits for the running command.
 When GitHub has the commit already, the store moves after the export. In the maintenance
 mode, the channel answers 503, the app waits for an open push, and the timer does not
 fetch. A stop of the app ends git, but it waits for a move of the refs.

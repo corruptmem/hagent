@@ -34,6 +34,10 @@ Rules:
   push fails closed: no push, the error ``PUBLIC_CHECK_FAILED`` and a
   retry with backoff, which runs the check again. ``recheck`` runs the
   check of a public remote at once: the operator made it private.
+- **One door.** Each change of a ref of a repository and each start of a push to its
+  remote runs inside ``holding``: it holds the write gate and the ref lock, and compares
+  the ``Revision`` of the operation with the one of now. A change of the settings takes
+  the same lock. The order is always the gate, then the lock.
 - A remote with other commits refuses the push (no force). The app never
   fetches, so the error stays until the operator acts.
 """
@@ -44,11 +48,12 @@ import asyncio
 import contextlib
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.repos.git import REMOTE_PROTOCOLS, Git, GitError
 from hagent_app.repos.remote import (
     PushSecret,
@@ -158,6 +163,10 @@ class Revision:
 
 class PushDeniedError(Exception):
     """The app may not push to the remote now. The text starts with a code."""
+
+
+class RemoteChangedError(Exception):
+    """The operator changed the remote or the way since the start of the operation."""
 
 
 class RemotePusher:
@@ -300,6 +309,43 @@ class RemotePusher:
         """The remote of now."""
         return Revision(self._number(key), self._remote(key))
 
+    @contextlib.asynccontextmanager
+    async def holding(self, key: str, revision: Revision) -> AsyncIterator[None]:
+        """The one door to the refs of a repository and to its remote. Inside, the
+        remote is the one of ``revision`` and cannot change. No step on the network runs
+        inside. Raise ``RemoteChangedError``."""
+        async with GIT_WRITES.write(), self._service.lock(key):
+            if self.revision(key) != revision:
+                raise RemoteChangedError
+            yield
+
+    async def _transmit(
+        self,
+        key: str,
+        revision: Revision,
+        secret: PushSecret,
+        *refspecs: str,
+        lease: str | None = None,
+        config: Sequence[str] = (),
+    ) -> None:
+        """The one start of ``git push``. The caller made each check. Raise
+        ``GitError`` with no secret in it, or ``RemoteChangedError``."""
+        git = self._service.git(key)
+        try:
+            with credential(secret, self._scratch(), git.git_dir / KNOWN_HOSTS) as cred:
+                await git.push(
+                    revision.url,
+                    *refspecs,
+                    lease=lease,
+                    env=cred.env,
+                    config=(*self._options.config, *config),
+                    protocols=self._options.protocols,
+                    guard=lambda: self.holding(key, revision),
+                )
+        except (GitError, OSError) as err:
+            code = getattr(err, "code", "git_failed")
+            raise GitError(redact(str(err), secret), code) from None
+
     def _lock(self, key: str) -> asyncio.Lock:
         lock = self._busy.get(key)
         if lock is None:
@@ -383,6 +429,17 @@ class RemotePusher:
             visibility=visibility, checked_at=now, changed_at=changed, warn_at=warn
         ), True
 
+    async def _looked(
+        self, key: str, git_dir: Path, config: RemoteConfig, state: PushState
+    ) -> tuple[PushState, bool]:
+        """``_checked`` for a push that starts now: not before the end of an export."""
+        while True:
+            state, fresh = await self._checked(key, git_dir, config, state)
+            if not GIT_WRITES.paused:
+                return state, fresh
+            async with GIT_WRITES.write():
+                pass
+
     def _scratch(self) -> Path:
         return self._service.root / SCRATCH_DIR
 
@@ -412,13 +469,24 @@ class RemotePusher:
             await self._save(git_dir, state)
             return state
 
-    async def permit(
-        self, key: str, revision: Revision
-    ) -> tuple[RemoteConfig, PushSecret]:
-        """The remote and the secret for one push that another part makes, with the
-        rules of ``push``: the switch of the operator and the public check. The caller
-        sends at once, when ``revision`` is still the one of now. Raise
-        ``PushDeniedError``."""
+    async def send(
+        self,
+        key: str,
+        revision: Revision,
+        *refspecs: str,
+        lease: str | None = None,
+        config: Sequence[str] = (),
+    ) -> None:
+        """One push that another part asks for, with the rules of ``push``. Raise
+        ``PushDeniedError``, ``GitError`` or ``RemoteChangedError``."""
+        secret = await self.permit(key, revision)
+        await self._transmit(
+            key, revision, secret, *refspecs, lease=lease, config=config
+        )
+
+    async def permit(self, key: str, revision: Revision) -> PushSecret:
+        """The secret for one push, when the rules of ``push`` allow it: the switch of
+        the operator and the public check. Raise ``PushDeniedError``."""
         config = self._config(key)
         if self.revision(key) != revision:
             raise PushDeniedError(REMOTE_CHANGED)
@@ -437,7 +505,7 @@ class RemotePusher:
         git_dir = self._service.git(key).git_dir
         async with self._lock(key):
             state = await self._for_url(git_dir, config)
-            state, fresh = await self._checked(key, git_dir, config, state)
+            state, fresh = await self._looked(key, git_dir, config, state)
             await self._save(git_dir, state)
         if self.revision(key) != revision:
             raise PushDeniedError(REMOTE_CHANGED)
@@ -445,7 +513,7 @@ class RemotePusher:
             raise PushDeniedError(PUBLIC_CHECK_FAILED)
         if state.visibility == "public" and not config.allow_public:
             raise PushDeniedError(PUBLIC_REMOTE)
-        return config, secret
+        return secret
 
     async def record(self, key: str, config: RemoteConfig, commit: str) -> None:
         """Another part pushed ``commit`` as ``main`` to the remote ``config``. The
@@ -514,19 +582,13 @@ class RemotePusher:
             return state
         now = self._clock()
         try:
-            with credential(secret, self._scratch(), git_dir / KNOWN_HOSTS) as cred:
-                if self.revision(key) != revision:
-                    # The change starts a new push, when there is one to make.
-                    _LOG.info("%s %s: the remote changed; no push", self._label, key)
-                    return state
-                await git.push(
-                    config.url,
-                    env=cred.env,
-                    config=self._options.config,
-                    protocols=self._options.protocols,
-                )
-        except (GitError, OSError) as err:
-            return self._failed(key, state, redact(str(err), secret), now)
+            await self._transmit(key, revision, secret)
+        except RemoteChangedError:
+            # The change starts a new push, when there is one to make.
+            _LOG.info("%s %s: the remote changed; no push", self._label, key)
+            return state
+        except GitError as err:
+            return self._failed(key, state, str(err), now)
         self._cancel_retry(key)
         _LOG.info("%s %s: pushed %s to the remote", self._label, key, head[:12])
         return state.but(
@@ -543,7 +605,7 @@ class RemotePusher:
     ) -> tuple[PushState, bool]:
         """The public check directly before a push: the owner of the remote can make it
         public at each time. No result is a refusal."""
-        state, fresh = await self._checked(key, git_dir, config, state)
+        state, fresh = await self._looked(key, git_dir, config, state)
         if not fresh:
             now = self._clock()
             return self._failed(key, state, PUBLIC_CHECK_FAILED, now), False

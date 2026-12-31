@@ -57,6 +57,7 @@ const origin = (more: Partial<RepoOrigin> = {}): Partial<MachineRepo> => ({
     branches: 3,
     skipped: 0,
     no_main: false,
+    beside_main: 0,
     other_history: null,
     other_store: null,
     replaced: null,
@@ -332,6 +333,18 @@ describe("the way of a repository (TASK-299.1)", () => {
       });
     });
     expect(saved(calls)).toBeUndefined();
+  });
+
+  it("warns about branches that cannot exist beside main", async () => {
+    app([
+      repo({ ...origin({ no_main: true, beside_main: 2 }), remote: REMOTE }),
+    ]);
+    const panel = await open();
+    expect(
+      await panel.findByText(/git cannot keep these beside main.*branches: 2/),
+    ).toBeVisible();
+    // Fetch now cannot send main then.
+    expect(panel.queryByText(/Fetch now sends it to GitHub/)).toBeNull();
   });
 
   it("shows the state of an origin and fetches now", async () => {

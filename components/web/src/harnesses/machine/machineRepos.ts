@@ -46,6 +46,8 @@ export interface RepoOrigin {
   branches: number;
   skipped: number;
   no_main: boolean;
+  /** The branches `main/...` that git cannot keep beside `main` of the app. */
+  beside_main: number;
   /** main of the remote, when it has another history and waits for the operator. */
   other_history: string | null;
   /** main of the app at the time of `other_history`. */

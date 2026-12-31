@@ -62,7 +62,7 @@ from hagent_app.machine.client_dir import CHANNEL_URL
 from hagent_app.machine.mirror import Mirror, MirrorError, MirrorState, read_tip
 from hagent_app.machine.origin import OriginError, Origins, OriginState, Way
 from hagent_app.repos.git import Git
-from hagent_app.repos.push import PushOptions, RemotePusher
+from hagent_app.repos.push import PushOptions, RemoteChangedError, RemotePusher
 from hagent_app.repos.remote import (
     PublicRemote,
     PushSecret,
@@ -319,6 +319,8 @@ class MachineRepos:
         self._remotes: dict[str, dict[str, RemoteConfig]] = {}
         # The number of the changes of the remote or of the way of each key.
         self._changes: Counter[str] = Counter()
+        # The keys whose change waits for the ref lock.
+        self._changing: set[str] = set()
         # The repositories with the way ``origin`` of each agent whose definition the
         # app read. Before that, no origin works: the app does not know the remote yet.
         self._origin_names: dict[str, frozenset[str]] = {}
@@ -347,7 +349,7 @@ class MachineRepos:
             mirror,
             secret=self._secret_of,
             pusher=self.pusher,
-            ref_lock=self._ref_lock,
+            changing=lambda key: key in self._changing,
             moved=moved,
             options=push_options,
             clock=clock,
@@ -355,28 +357,41 @@ class MachineRepos:
 
     # -------------------------------------------------------- remotes
 
-    def set_remotes(
+    async def set_remotes(
         self, agent_id: str, repos: Mapping[str, MachineRepoSettings]
     ) -> None:
         """Keep the remotes and the ways of the definition of ``agent_id``. A new or
-        changed remote gets a push now, or a fetch with the way ``origin``."""
+        changed remote gets a push now, or a fetch with the way ``origin``. The change
+        waits for the ref lock of each changed repository, never for the network. So no
+        ref moves and no push starts at the same time (``RemotePusher.holding``). One
+        call of an agent runs at a time."""
         found = {
             name: RemoteConfig(s.remote.url, s.remote.push, s.remote.allow_public)
             for name, s in repos.items()
             if s.remote is not None
         }
         old = self._remotes.get(agent_id, {})
-        if found:
-            self._remotes[agent_id] = found
-        else:
-            self._remotes.pop(agent_id, None)
         ways = frozenset(name for name, s in repos.items() if s.way == "origin")
         before = self._origin_names.get(agent_id)
-        self._origin_names[agent_id] = ways
-        for name in {*old, *found, *ways, *(before or ())}:
-            moved = (name in ways) != (name in (before or ()))
-            if moved or old.get(name) != found.get(name):
-                self._changes[key_of(agent_id, name)] += 1
+        keys = sorted(
+            key_of(agent_id, name)
+            for name in {*old, *found, *ways, *(before or ())}
+            if old.get(name) != found.get(name)
+            or (name in ways) != (name in (before or ()))
+        )
+        self._changing.update(keys)
+        try:
+            async with contextlib.AsyncExitStack() as held:
+                for key in keys:
+                    await held.enter_async_context(self._ref_lock(key))
+                if found:
+                    self._remotes[agent_id] = found
+                else:
+                    self._remotes.pop(agent_id, None)
+                self._origin_names[agent_id] = ways
+                self._changes.update(keys)
+        finally:
+            self._changing.difference_update(keys)
         for name, config in found.items():
             if old.get(name) != config:
                 self.pusher.nudge(key_of(agent_id, name))
@@ -556,7 +571,8 @@ class MachineRepos:
             await self.pusher.forget(key)
             async with self._ref_lock(key):
                 await asyncio.to_thread(self.mirror.remove, agent_id, name)
-            self._ref_locks.pop(key, None)
+            if key not in self._changing:
+                self._ref_locks.pop(key, None)
             self.origins.forget(key)
         self._moved(agent_id, name)
 
@@ -649,17 +665,25 @@ class MachineRepos:
         when it is time. False: the way is ``copy``. It takes no place of the copies:
         a git command of the agent must not wait for the copies of other machines."""
         key = key_of(agent_id, name)
+        revision = self.pusher.revision(key)
+        now = False
         try:
             async with self.origin(agent_id, name):
                 self._again.discard(key)
                 path = self.mirror.paths(agent_id, name).quarantine
                 await run_to_end(functools.partial(_rmtree, path))
-                if key in self._fetch_now:
-                    self._fetch_now.discard(key)
-                    with contextlib.suppress(OriginError):
-                        await self.origins.refresh(key, again=True)
+                now = key in self._fetch_now
+                self._fetch_now.discard(key)
+                if now:
+                    await self.origins.refresh(key, revision, again=True)
                 elif not self._resting():
-                    await self.origins.idle_refresh(key)
+                    await self.origins.idle_refresh(key, revision)
+        except OriginError as err:
+            if err.code == "remote_changed":
+                # Once more, with the remote of now.
+                self._again.add(key)
+                if now:
+                    self._fetch_now.add(key)
         except RepoError as err:
             if err.code == "way_copy" or (
                 err.code == "not_ready" and await self._stored_copy(agent_id, name)
@@ -689,9 +713,12 @@ class MachineRepos:
         async with lock:
             return await self._sync(agent_id, name)
 
-    async def _sync(self, agent_id: str, name: str) -> MirrorState | None:
+    async def _sync(  # noqa: PLR0911 - a return for each end
+        self, agent_id: str, name: str
+    ) -> MirrorState | None:
         """One sync. The caller holds the sync lock of the repository."""
         key = key_of(agent_id, name)
+        revision = self.pusher.revision(key)
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             return None
@@ -716,8 +743,12 @@ class MachineRepos:
                     agent_id,
                     name,
                     found.path.encode(),
-                    self._ref_lock(key),
+                    functools.partial(self.pusher.holding, key, revision),
                 )
+        except RemoteChangedError:
+            # Once more, with the way of now.
+            self._again.add(key)
+            return None
         except BrowseError as err:
             if err.code == "machine_not_running":
                 return None
@@ -908,24 +939,26 @@ class MachineRepos:
     async def compare_origin(self, agent_id: str, name: str) -> dict[str, Any]:
         """What a change to the way ``origin`` does to ``main``. It changes nothing.
         Raise ``RepoError`` or ``OriginError``."""
+        revision = self.pusher.revision(key_of(agent_id, name))
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             raise RepoError("not_found", "no repository with this name")
         key = key_of(agent_id, name)
         async with self._sync_lock(key):
-            return await self.origins.compare(key)
+            return await self.origins.compare(key, revision)
 
     async def accept_origin(
         self, agent_id: str, name: str, url: str, commit: str, store: str
     ) -> None:
         """The operator agrees that ``commit`` of the remote replaces ``store``, the
         ``main`` of the app. Raise ``RepoError`` or ``OriginError``."""
+        revision = self.pusher.revision(key_of(agent_id, name))
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             raise RepoError("not_found", "no repository with this name")
         key = key_of(agent_id, name)
         async with self._sync_lock(key):
-            if not await self.origins.accept(key, url, commit, store):
+            if not await self.origins.accept(key, revision, url, commit, store):
                 msg = "main or the remote changed after the check; check it again"
                 raise RepoError("conflict", msg)
         self.nudge(agent_id, name)
@@ -947,6 +980,7 @@ def _origin_view(name: str, state: OriginState) -> dict[str, Any]:
         "branches": state.branches,
         "skipped": state.skipped,
         "no_main": state.no_main,
+        "beside_main": state.beside_main,
         "other_history": state.other,
         "other_store": state.other_store,
         "replaced": state.replaced,
