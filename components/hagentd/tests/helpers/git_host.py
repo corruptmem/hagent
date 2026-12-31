@@ -1,7 +1,6 @@
 """A git server that acts as GitHub, on 127.0.0.1 with TLS (TASK-299.1).
 
-``git http-backend`` serves the repositories. A private repository, and each push, needs
-the token.
+``git http-backend`` serves the repositories. All are private: they need the token.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import ipaddress
 import os
 import ssl
 import subprocess
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -32,7 +32,6 @@ class GitHost:
     root: Path
     ca: Path
     port: int = 0
-    private: set[str] = field(default_factory=set)
     # The method, the path and the password of each request.
     seen: list[tuple[str, str, str | None]] = field(default_factory=list)
     down: bool = False
@@ -44,17 +43,40 @@ class GitHost:
     def repo(self, name: str = "work") -> Path:
         return self.root / "example" / name
 
-    def add(self, name: str = "work", *, private: bool = True) -> Path:
+    def add(self, name: str = "work") -> Path:
         path = self.repo(name)
         path.mkdir(parents=True)
-        for args in (
-            ("init", "-q", "--bare", "--initial-branch=main"),
-            ("config", "http.receivepack", "true"),
-        ):
-            subprocess.run(["git", *args], cwd=path, check=True)  # noqa: S603, S607
-        if private:
-            self.private.add(name)
+        init = ("git", "init", "-q", "--bare", "--template=", "--initial-branch=main")
+        subprocess.run(init, cwd=path, check=True)  # noqa: S603
+        with (path / "config").open("a") as config:
+            config.write("[http]\nreceivepack = true\n[receive]\nautogc = false\n")
         return path
+
+    def commit(
+        self,
+        title: str,
+        branch: str = "main",
+        base: str | None = None,
+        name: str = "work",
+    ) -> str:
+        """Put an empty commit on ``branch``, or on ``base`` with a force. A new branch
+        starts at ``main``. One git process does it."""
+        path = self.repo(name)
+        for ref in (f"refs/heads/{branch}", "refs/heads/main"):
+            if base is None and (path / ref).is_file():
+                base = f"{ref}^0"
+        who, text = f"t <t@example.invalid> {int(time.time())} +0000", title.encode()
+        lines = f"commit refs/heads/{branch}\nmark :1\ncommitter {who}\n"
+        start = "" if base is None else f"from {base}\n"
+        lines += f"data {len(text)}\n{title}\n{start}\nget-mark :1\n"
+        command = ("git", "fast-import", "--quiet", "--force")
+        return (
+            subprocess.check_output(  # noqa: S603
+                command, cwd=path, input=lines.encode()
+            )
+            .decode()
+            .strip()
+        )
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         word, _, value = request.headers.get("Authorization", "").partition(" ")
@@ -67,8 +89,7 @@ class GitHost:
         if self.redirect is not None:
             raise web.HTTPFound(self.redirect + request.path_qs)
         name = request.match_info["name"]
-        push = "receive-pack" in request.path_qs
-        if (push or name in self.private) and password != TOKEN:
+        if password != TOKEN:
             return web.Response(
                 status=401, headers={"WWW-Authenticate": 'Basic realm="GitHub"'}
             )
