@@ -4,7 +4,8 @@ description: >-
   How to write systemd units in this machine: services, timers, units that start when a
   file changes, restarts, limits, logs and tests. Load it before you make, change or
   repair a program that must keep running, run at a time, start again after a failure or
-  go on when you start again. Load it also for a daily or repeated job.
+  go on when you start again. Load it also for a daily or repeated job, for a page that
+  you serve to the operator, for a link in your header and for a control in the message box.
 metadata:
   title: Services with systemd
   summary: >-
@@ -128,6 +129,9 @@ It works only when you saw it work. Do these steps before you tell the operator:
 
 Never use `journalctl -f` or `systemctl status` without `--no-pager` in the shell: they
 wait for ever.
+
+For a page that the operator opens in hagent, a link to it in your header, or a control of
+yours in the message box, read `/srv/agent/skills/systemd-services/page.md`.
 
 ## Change it or remove it
 

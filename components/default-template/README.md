@@ -255,7 +255,7 @@ of each skill, and loads the text only when it needs it.
 
   | Skill | Subject |
   |---|---|
-  | `systemd-services` | services, timers, path units, limits, logs and tests |
+  | `systemd-services` | services, timers, path units, limits, logs and tests; a page with its link in the header, and controls in the message box |
   | `own-code` | changes to its own program and settings, and programs that react to events |
   | `shell-and-sub-agents` | files, long commands, `tmux`, sub-agents and their shared files |
   | `own-context` | the meter, and how to make the history smaller |

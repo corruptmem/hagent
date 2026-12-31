@@ -30,6 +30,7 @@ AGENT = {
     "skills/shell-and-sub-agents/sub-agents.md",
     "skills/systemd-services/SKILL.md",
     "skills/systemd-services/more.md",
+    "skills/systemd-services/page.md",
     "uv.lock",
     "src/agent_cli/instructions.md",
     "src/agentd/__init__.py",
