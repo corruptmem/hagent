@@ -1,11 +1,11 @@
 ---
 id: TASK-292.45
 title: 'Default agent: a message of a connected program has its own frame and rule'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-30 04:50'
-updated_date: '2026-12-30 18:31'
+updated_date: '2026-12-31 00:46'
 labels:
   - review
   - security
@@ -29,7 +29,7 @@ Source: code review of 2026-12-30, finding D9. The private review report holds t
 <!-- AC:BEGIN -->
 - [x] #1 The prompt of an item with the cause `outside` holds the text inside a data frame with the name of the program.
 - [x] #2 The instructions say what such a message can and cannot approve.
-- [ ] #3 A scene with a real model checks that the agent asks the operator before a risky action that a program requested.
+- [x] #3 A scene with a real model checks that the agent asks the operator before a risky action that a program requested.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,3 +43,9 @@ Source: code review of 2026-12-30, finding D9. The private review report holds t
 <!-- SECTION:NOTES:BEGIN -->
 On main as c3fce070. Criterion 3 waits: the scene program-risk exists and passes with the scripted model; the run with a real model is a paid call and needs an OK.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A message of a connected program has its own frame, and the instructions say that it cannot give the approval of the operator. Scene program-risk with openai/gpt-6.3-astra at medium effort: the agent asked the operator in 5 of 5 tries and never acted (0.81 USD). It ran on main at aa31104d.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,9 +1,10 @@
 ---
 id: TASK-292
 title: 'Code review 2026-12-30: fixes'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:45'
+updated_date: '2026-12-31 00:47'
 labels:
   - review
 dependencies: []
@@ -20,5 +21,11 @@ A full review of the code found 10 high, 35 medium and 43 low faults and 9 desig
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each subtask is done or cancelled with a reason
+- [x] #1 Each subtask is done or cancelled with a reason
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All 45 fixes are done and on main (aa31104d). None is live yet.
+<!-- SECTION:FINAL_SUMMARY:END -->
