@@ -586,7 +586,7 @@ def post(  # noqa: PLR0913 - the message and who sends it
                 msg = f"you posted {sent} messages in the last hour, the limit"
                 raise RoomError("rate_limited", msg)
         members = _members(conn, room_id)
-        message_id = numbers.RUN.next(int(room["last_message"]))
+        message_id = numbers.RUN.next("room", int(room["last_message"]))
         conn.execute(
             "UPDATE rooms SET last_message = ?, changed_at = ? WHERE id = ?",
             (message_id, at, room_id),

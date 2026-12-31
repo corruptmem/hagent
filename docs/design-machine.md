@@ -4629,14 +4629,23 @@ new item and never read it. So a new inbox item and a new room message get a num
 is not below the start time of this run of the app, in Unix milliseconds
 (`storage/numbers.py`). `inbox-1798761600000` is an example.
 
-- A higher number is always newer. The numbers of one run have no gap, except after a
-  large correction of the clock. Between two runs there is a gap. A program must not count
-  with the numbers.
+- A higher number is always newer. The numbers can have gaps, for example between two runs
+  or after a repair of the clock. A program must not count with the numbers.
 - A number has 13 digits. It fits in a JSON number of JavaScript (below 2^53).
 - The rule needs no state outside the database, so it also holds on another computer.
-- When the clock goes back, the numbers still grow by one. A clock that is behind at the
-  start gives no protection until its correction. A clock that was ahead gave high
-  numbers. After a restore, these can come again until the time passes them.
+- **A merge.** A queued item can come from an earlier run. When the database is a restored
+  copy, the agent can have finished this item already. So the first new work in this run
+  that goes into the item gives it a new number: news of a room, a trigger, a change of an
+  input or an event of the machine. One item stays, with the joined data, its trace and its
+  invocation. It goes to the end of the queue. The route of an item gives `not_found` for
+  the old number. An item with a `key` takes no new work, so it keeps its number.
+- When the clock goes back, the numbers still grow by one. Each forward step of the clock
+  of more than 1 s moves the start time of the run, and it never moves back. A clock that is
+  behind at the start gives no protection until this repair. A clock that was ahead gave
+  high numbers. After a restore, these can come again until the time passes them.
+- An older app counts the messages of a room by their numbers, so it would delete the
+  messages before a gap. The migration `numbers_with_gaps` changes no table. It makes an
+  older app refuse the database.
 - These numbers can still come again after a restore. No work depends on them: the
   records of states, calls, outputs, settings and note changes, the versions of a
   definition and of the message box options, and the order of the unread messages. The seq

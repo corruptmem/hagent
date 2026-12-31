@@ -735,6 +735,16 @@ def item_of_invocation(conn: sqlite3.Connection, invocation_id: str) -> Item | N
     return None if row is None else Item.from_row(row)
 
 
+def _item_with_trace(
+    conn: sqlite3.Connection, agent_id: str, trace_id: str
+) -> Item | None:
+    row = conn.execute(
+        "SELECT * FROM machine_inbox WHERE agent_id = ? AND trace_id = ?",
+        (agent_id, trace_id),
+    ).fetchone()
+    return None if row is None else Item.from_row(row)
+
+
 def item_of_trace(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> str | None:
     """The ID of the item of the agent with this trace ID, or ``None``."""
     row = conn.execute(
@@ -985,7 +995,7 @@ def put_news(
         "UPDATE machine_inbox SET data = ?, updated_at = ? WHERE id = ?",
         (json_text.dumps(data, ensure_ascii=False), iso(now), old.row_id),
     )
-    return Put(_get(conn, agent_id, old.row_id), merged=True)
+    return Put(_get(conn, agent_id, _renumber(conn, old)), merged=True)
 
 
 def _counted(body: Mapping[str, Any], stamp: str) -> dict[str, Any]:
@@ -994,6 +1004,34 @@ def _counted(body: Mapping[str, Any], stamp: str) -> dict[str, Any]:
     for field, value in (("count", 1), ("first_at", stamp), ("last_at", stamp)):
         data.setdefault(field, value)
     return data
+
+
+def _next_number(conn: sqlite3.Connection) -> int:
+    # SQLite keeps the last number, also when the retention deleted its row.
+    last = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'machine_inbox'"
+    ).fetchone()
+    return numbers.RUN.next("inbox", 0 if last is None else int(last["seq"]))
+
+
+def _renumber(conn: sqlite3.Connection, item: Item) -> int:
+    """The row ID of a queued item that got new work. An item of an earlier run gets a
+    new number: when the database is a restored copy, the agent can have finished the
+    old one, and it would never read the new work (TASK-295). The trace stays."""
+    if numbers.RUN.gave("inbox", item.row_id):
+        return item.row_id
+    number = _next_number(conn)
+    conn.execute("UPDATE machine_inbox SET id = ? WHERE id = ?", (number, item.row_id))
+    # SQLite raises the counter only for an INSERT.
+    conn.execute(
+        "UPDATE sqlite_sequence SET seq = ? WHERE name = 'machine_inbox'", (number,)
+    )
+    conn.execute(
+        "UPDATE machine_traces SET item_id = ? WHERE agent_id = ? AND trace_id = ?"
+        " AND item_id = ?",
+        (number, item.agent_id, item.trace_id, item.row_id),
+    )
+    return number
 
 
 def _insert(
@@ -1005,10 +1043,6 @@ def _insert(
     """Write one queued item with a new trace."""
     stamp = iso(now)
     trace_id, span_id = new_trace()
-    # SQLite keeps the last number, also when the retention deleted its row.
-    last = conn.execute(
-        "SELECT seq FROM sqlite_sequence WHERE name = 'machine_inbox'"
-    ).fetchone()
     row = {
         "item_key": None,
         "merge_key": None,
@@ -1019,7 +1053,7 @@ def _insert(
         "span_id": span_id,
         "data": json_text.dumps(body, ensure_ascii=False, default=str),
         "stamp": stamp,
-        "id": numbers.RUN.next(0 if last is None else last["seq"]),
+        "id": _next_number(conn),
     }
     cursor = conn.execute(
         "INSERT INTO machine_inbox (id, agent_id, inbox, kind, cause, cause_text,"
@@ -1122,8 +1156,9 @@ class Inbox:
         # The bytes of the events that each agent added since the last
         # ``excess_events``. An agent with no entry gets one at its next add.
         self._grown: dict[str, int] = {}
-        # The invocations that wait for the end of an item.
-        self._waiters: dict[int, list[asyncio.Future[Ended]]] = {}
+        # The invocations that wait for the end of an item, by its trace ID: the number
+        # of a queued item can change (``_renumber``).
+        self._waiters: dict[str, list[asyncio.Future[Ended]]] = {}
 
     # ------------------------------------------------------------ signals
 
@@ -1192,7 +1227,7 @@ class Inbox:
     def _ended(self, items: Sequence[Item]) -> None:
         for item in items:
             self._room_item(item)
-            for future in self._waiters.pop(item.row_id, []):
+            for future in self._waiters.pop(item.trace_id, []):
                 if not future.done():
                     future.set_result(Ended.of(item))
 
@@ -1203,7 +1238,7 @@ class Inbox:
         if item.state in ENDED:
             future.set_result(Ended.of(item))
         else:
-            self._waiters.setdefault(item.row_id, []).append(future)
+            self._waiters.setdefault(item.trace_id, []).append(future)
         return future
 
     async def watch(self, item: Item) -> asyncio.Future[Ended]:
@@ -1213,18 +1248,20 @@ class Inbox:
         an end that came before it."""
         future = self.wait_end(item)
         if not future.done():
-            latest = await self.get(item.agent_id, item.id)
+            latest = await self._db.run(
+                lambda c: _item_with_trace(c, item.agent_id, item.trace_id)
+            )
             if latest is not None and latest.state in ENDED:
                 self._ended([latest])
         return future
 
     def forget(self, item: Item, future: asyncio.Future[Ended]) -> None:
         """Remove a waiter that stopped waiting (a cancelled invocation)."""
-        found = self._waiters.get(item.row_id)
+        found = self._waiters.get(item.trace_id)
         if found is not None and future in found:
             found.remove(future)
             if not found:
-                self._waiters.pop(item.row_id, None)
+                self._waiters.pop(item.trace_id, None)
 
     # ------------------------------------------------------------ writes
 
@@ -2048,4 +2085,4 @@ def _merge(  # noqa: PLR0913, PLR0917 - what names the waiting item
         "UPDATE machine_inbox SET data = ?, updated_at = ? WHERE id = ?",
         (json_text.dumps(data, ensure_ascii=False, default=str), now, old.row_id),
     )
-    return _get(conn, agent_id, old.row_id)
+    return _get(conn, agent_id, _renumber(conn, old))
