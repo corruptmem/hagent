@@ -21,6 +21,7 @@ AGENT = {
     "settings.env",
     "uv.lock",
     "src/agent_cli/instructions.md",
+    "src/agent_cli/programs.md",
     "src/agentd/__init__.py",
     "src/agentd/__main__.py",
     "src/agentd/processes.py",

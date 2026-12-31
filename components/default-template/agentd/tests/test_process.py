@@ -147,7 +147,11 @@ def test_a_program_that_hangs_shows_its_place_and_no_text(home: Home) -> None:
     process = home.start("--inbox", "jobs", "--json", "--new", "job")
     assert process.stdout is not None
     assert json.loads(process.stdout.readline())["type"] == "session"
-    process.send_signal(signal.SIGUSR1)
+    # Python shows no places when a thread ends in this moment, as at the start. A
+    # program that hangs rests, so one signal is enough there.
+    for _ in range(10):
+        process.send_signal(signal.SIGUSR1)
+        time.sleep(0.3)
     process.send_signal(signal.SIGTERM)
     _, err = process.communicate(timeout=LIMIT)
     assert "most recent call first" in err

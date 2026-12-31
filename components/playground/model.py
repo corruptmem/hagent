@@ -55,6 +55,9 @@ HELP = (
 # agent use the same ones.
 QUIET = ("[Nobody waits", "[Another agent mentioned you", "[A room that you follow")
 APPROVED = "[The operator decided on your request and can wait for the result."
+# The computer had no time for a command (agent_cli/tools.py).
+STALLED = "The computer stalled for some seconds, so this call failed."
+MAX_STALLS = 3
 CHECK = "Must the agent read the new messages now?"
 _FRAME = re.compile(r"<data source=\"[^\"]*\">\n(.*?)\n</data>", re.DOTALL)
 _RUN = re.compile(r"\brun: *(\S.*)")
@@ -143,6 +146,30 @@ def _content(item: Json) -> str:
     return "\n".join(str(part.get("text", "")) for part in content or ())
 
 
+def _after(items: list[Json], quiet: bool) -> Answer:
+    """The answer to the result of a command."""
+
+    def output(item: Json) -> str:
+        found = item.get("output")
+        if isinstance(found, str):
+            return found
+        return "\n".join(str(part.get("text", "")) for part in found or ())
+
+    calls = [i for i in items if i.get("type") == "function_call"]
+    text = output(items[-1])
+    stalls = [i for i in items if STALLED in output(i)]
+    if STALLED in text and calls and len(stalls) <= MAX_STALLS:
+        # The commands of the tests can run twice. A real model looks first.
+        return Answer(tool="shell", arguments=json.loads(calls[-1]["arguments"]))
+    if quiet:
+        return Answer(tool="end_silently", arguments={})
+    # The shell tool of the agent adds lines about the process.
+    text = _PROCESS.split(text)[0].strip()
+    if calls and "# Turn o" in str(calls[-1].get("arguments")):
+        return Answer(text)
+    return Answer(f"The command gave:\n\n```\n{text}\n```")
+
+
 def decide(body: Json) -> Answer:
     """The answer to one model call."""
     items = body["input"]
@@ -157,17 +184,7 @@ def decide(body: Json) -> Answer:
     newest = next((p for p in reversed(prompts) if "[inbox item " in p), prompt)
     quiet = any(mark in newest for mark in QUIET)
     if items and items[-1].get("type") == "function_call_output":
-        if quiet:
-            return Answer(tool="end_silently", arguments={})
-        output = items[-1].get("output")
-        if not isinstance(output, str):
-            output = "\n".join(str(part.get("text", "")) for part in output or ())
-        # The shell tool of the agent adds lines about the process.
-        output = _PROCESS.split(output)[0].strip()
-        calls = [i for i in items if i.get("type") == "function_call"]
-        if calls and "# Turn o" in str(calls[-1].get("arguments")):
-            return Answer(output)
-        return Answer(f"The command gave:\n\n```\n{output}\n```")
+        return _after(items, quiet)
     command = command_of(newest)
     if command is None and APPROVED in newest:
         # Do again what needed the access, as a real model does.

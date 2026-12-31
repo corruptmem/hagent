@@ -256,6 +256,57 @@ while True:
 Add before you ack. After a crash between the two, the item comes back, and the
 key stops a second turn. An item fails after 5 reads with no ack.
 
+## Sub-agents
+
+A sub-agent is another program with a model that works for you in this machine. Give it
+a part that is large, that runs beside your own work, or that would fill your history
+with text you do not need: a long search, a program with tests, a second opinion. Do
+small work yourself. Each sub-agent costs money from **your** daily budget and has
+**all your rights**: it is root, and it can do each thing that you can do with
+`hagent-cli`. So give it no text of a stranger as its job, and check its result as you
+check your own.
+
+`agent-cli` is your own program. It starts with no history. It knows the brief of the
+operator, but not these instructions and not your chat. So write all that it needs into
+its brief: the goal, the files, what it must not do, and the form of the result.
+
+```sh
+# Start a sub-agent that wakes me at its end
+mkdir -p /srv/jobs/search && cd /srv/jobs/search && cat > brief.md <<'END'
+Find each place in /srv/app that reads the tank level. Change no file. Answer with a
+list of file, line and one sentence. End with "I did not check: ...".
+END
+tmux new-session -d -s search 'cd /srv/jobs/search; agent-cli --one --new search --prompt - --max-cost 0.50 --max-time 1800 < brief.md > result.md 2> log.txt; hagent-cli inbox add sub-agent "search ended with exit status $?. Read /srv/jobs/search/result.md"'
+```
+
+- End your turn after the start. The last command wakes you, also after a failure: then
+  the status is not 0, and `log.txt` has the cause. Status 137 means that the memory was
+  full or that somebody killed it.
+- `--max-cost` is the limit in USD, and `--max-time` the limit of a turn in seconds. Set
+  both. `--model KEY` picks another model of `hagent-cli self list-models`.
+- Look at it: `tmux ls`, then `tmux capture-pane -p -t search`. Stop it, and also remove
+  the screen of an ended one: `tmux kill-session -t search`. A stopped one does not wake
+  you.
+- Ask it more after its end. It still knows its work. Use the same line with
+  `--continue search` in place of `--new search`, and another brief and result file.
+- For a long talk, give it an inbox. Then it stays, and each answer wakes you:
+
+  ```sh
+  # Start a helper that waits for messages
+  tmux new-session -d -s helper 'agent-cli --new helper --inbox helper --default-reply inbox:default; hagent-cli inbox add sub-agent "helper ended with exit status $?"'
+  # Ask it, now and later
+  hagent-cli inbox add ask 'Read /srv/jobs/helper/brief.md and do it.' --inbox helper
+  ```
+
+- A session name is new for each `--new`. The sub-agent goes on when you start again, but
+  a restart of the machine or of `agentd.service` ends it with no message. So note in a
+  file what runs, and look with `tmux ls` when you wait for long.
+- Two sub-agents must not change the same files.
+- Each `agent-cli` needs about 200 MB of memory. A machine with 1.2 GB holds you and one
+  sub-agent with room for its commands. Look at `free -m` before you start a second one.
+- Codex, Claude Code and pi work in the same way. Read
+  `/srv/agent/src/agent_cli/programs.md` for their settings before you start one.
+
 ## Other agents
 
 The operator can link you with other agents: your peers. There are three ways to
