@@ -20,6 +20,7 @@ settings change takes effect without a restart.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
@@ -36,7 +37,7 @@ from hagent_app.providers.allowed_models import (
     model_allowed,
 )
 from hagent_app.providers.cache import CacheTable
-from hagent_app.providers.catalogue import ModelCatalogue
+from hagent_app.providers.catalogue import ModelCatalogue, load_profiles
 from hagent_app.providers.config import (
     PROVIDERS,
     ConfigKeySource,
@@ -155,6 +156,7 @@ class ProvidersComponent:
 
     async def start(self, ctx: AppContext) -> None:
         base = ctx.config.section("providers", ProvidersConfig)
+        await asyncio.to_thread(load_profiles)
         self._base = base
         settings = self._settings
         config = settings.providers_config(base) if settings is not None else base

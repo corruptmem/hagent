@@ -70,8 +70,9 @@ modules of another area.
   HA Core uses aiohttp too.
 - **pydantic** validates agent definitions. Pydantic AI depends on it too.
 - **pydantic-ai-slim**, with no provider extra, supplies the model profiles of
-  the catalogue and the HTTP error type of the relay. The skill loader and the
-  skill scanner (`pydantic-ai-harness`) need it too.
+  the catalogue. The skill loader and the skill scanner (`pydantic-ai-harness`)
+  need it too. Its import takes about 2 s of CPU time, so no module imports it at
+  its top. The start of the providers loads it in a thread.
 - **sqlite3** from the standard library holds the data. One worker thread
   owns the connection. Async code calls `await db.run(fn)`, where `fn`
   receives the connection. The connection uses `autocommit=True`. Use

@@ -52,7 +52,6 @@ from hagent_app.skills.github import (
 from hagent_app.skills.importer import ImportedSkill, skill_from_download
 from hagent_app.skills.importer import skill_from_files as _from_files
 from hagent_app.skills.store import Skill, SkillError, SkillSource, SkillVersion
-from hagent_app.skills.workspace import load_problem
 from hagent_app.storage import Database
 
 _LOG = logging.getLogger(__name__)
@@ -409,7 +408,7 @@ class SkillLibrary:
         imported = await asyncio.to_thread(
             _from_files, loaded.files, skipped=loaded.skipped
         )
-        problem, _ = await load_problem(imported.doc)
+        problem, _ = await _load_problem(imported.doc)
         if problem is not None:
             raise SkillError("invalid_skill", f"an agent cannot load it: {problem}")
         source = SkillSource("git", repository.url, ref, path or None, commit)
@@ -428,7 +427,7 @@ class SkillLibrary:
         imported, source = await self.fetch(kind, url, ref, path)
         doc = imported.doc
         sha256 = doc.sha256()
-        _, invocable = await load_problem(doc)
+        _, invocable = await _load_problem(doc)
         async with self._scan_slots:
             warnings = await asyncio.to_thread(_warnings, doc)
         return {
@@ -688,6 +687,13 @@ def _notice(err: FetchError) -> dict[str, Any]:
         else None
     )
     return {"code": err.code, "message": err.message, "retry_at": retry}
+
+
+async def _load_problem(doc: SkillDoc) -> tuple[str | None, bool]:
+    # The loader needs all of Pydantic AI, and only an import of a skill uses it.
+    from hagent_app.skills.workspace import load_problem  # noqa: PLC0415
+
+    return await load_problem(doc)
 
 
 def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:

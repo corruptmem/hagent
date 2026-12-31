@@ -204,6 +204,29 @@ Two changes cut CPU time with no change to a test:
   `components/web/src/test/setup.ts` prints no DOM for a try. The last error of
   a test still has it.
 
+## The start of the app and of a test file (TASK-280.2)
+
+Each test process imports the app before its first test, because `conftest.py`
+imports it. Pydantic AI was the largest part of this import. The app needs it
+only for the model catalogue and for the import of a skill. So no module of the
+app imports it at its top now. The start of the providers loads it in a thread.
+This import stops the event loop for at most 62 ms at a time.
+The start of the app waits for it, so a real start takes as long as before.
+
+Measured on kraken on 2026-12-31 at a load of about 60 on 40 CPUs. The values are
+medians of 5 runs, before and after in turns. The suite has 2 runs.
+
+| CPU time | Before | After |
+| --- | --- | --- |
+| Import of the app | 3.4 s | 1.7 s |
+| Import, and make its components | 5.2 s | 3.0 s |
+| `pytest tests/test_changelog.py` | 3.8 s | 2.6 s |
+| Load of the whole suite in one process, with no test | 10.5 s | 10.5 s |
+
+The load of the whole suite is the same, because a test file imports Pydantic AI.
+The rest of this load has many small parts: the search of pytest for tests, the
+test modules and the model classes of the app. No single part is above 0.6 s.
+
 ## How to find a slow test
 
 1. Run the suite with a report:
@@ -216,7 +239,7 @@ Two changes cut CPU time with no change to a test:
 3. Find what the time is. A profile (`python -m cProfile -m pytest <test>`)
    shows the work of the test process. Count the processes that the test
    starts: each git process costs some milliseconds, and each start of the
-   app costs about 4 s of CPU time.
+   app costs about 3 s of CPU time.
 
 Rules for a fast test:
 

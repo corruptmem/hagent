@@ -98,7 +98,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx2
-from pydantic_ai.exceptions import ModelHTTPError
 
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
@@ -130,6 +129,7 @@ from hagent_app.providers.errors import (
     IN_FLIGHT_REASON,
     QUOTA_CODES,
     BudgetExceededError,
+    ErrorReply,
     PriceUnknownError,
     ProviderHTTPError,
     in_flight_exhausted,
@@ -861,24 +861,22 @@ async def _error_body(response: httpx2.Response) -> bytes:
     return raw
 
 
-def _in_flight_error(
-    model: str, response: httpx2.Response, raw: bytes
-) -> ModelHTTPError | None:
-    """The error of an in-flight 402, or ``None`` for each other reply."""
+def _in_flight_reply(response: httpx2.Response, raw: bytes) -> ErrorReply | None:
+    """The reply of an in-flight 402, or ``None`` for each other reply."""
     if response.status_code != _HTTP_PAYMENT_REQUIRED:
         return None
     try:
         body = json.loads(raw)
     except ValueError:
         return None
-    err = ModelHTTPError(response.status_code, model, body, headers=response.headers)
-    return err if in_flight_exhausted(err) else None
+    reply = ErrorReply(response.status_code, body, response.headers)
+    return reply if in_flight_exhausted(reply) else None
 
 
-def _given_up(err: ModelHTTPError, attempts: int, waited: float) -> bytes:
+def _given_up(reply: ErrorReply, attempts: int, waited: float) -> bytes:
     """The body of an in-flight 402 for the agent. The message starts with the
     reason, so that the error of a turn names it, also when it is cut."""
-    body = cast("dict[str, Any]", err.body)
+    body = cast("dict[str, Any]", reply.body)
     wrapped = body.get("error")
     error: dict[str, Any] = wrapped if isinstance(wrapped, dict) else body
     text = (
@@ -1502,17 +1500,17 @@ class ModelRelay:
             call.idle = refusal_status(response.status_code)
             try:
                 raw = await _error_body(response)
-                err = _in_flight_error(spec.model, response, raw)
+                refused = _in_flight_reply(response, raw)
             except BaseException:
                 await response.aclose()
                 raise
-            if err is None:
+            if refused is None:
                 return response, raw, seen, False
             # The balance is near its end: the credit watcher reads it soon.
             if attempt == 1 and self._meter.on_payment_required is not None:
                 self._meter.on_payment_required(spec.provider)
-            delay = policy.in_flight_delay(attempt, err)
-            asked = retry_after(err)
+            delay = policy.in_flight_delay(attempt, refused)
+            asked = retry_after(refused)
             left = limit - waited
             # The total wait can cut the random part on top of a ``Retry-After``.
             # It never cuts a backoff: a shorter one is a retry too soon.
@@ -1542,7 +1540,7 @@ class ModelRelay:
                 attempt,
                 waited,
             )
-            return response, _given_up(err, attempt, waited), seen, True
+            return response, _given_up(refused, attempt, waited), seen, True
 
     async def _pause(self, seconds: float, writer: ChannelWriter) -> tuple[bool, float]:
         """Wait ``seconds``. The wait ends early when the program is away or the

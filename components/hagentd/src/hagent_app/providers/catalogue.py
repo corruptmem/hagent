@@ -40,8 +40,6 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from genai_prices.data_snapshot import get_snapshot
-from pydantic_ai.profiles.anthropic import anthropic_model_profile
-from pydantic_ai.profiles.openai import openai_model_profile
 
 from hagent_app.providers.families import NOT_CHAT, chat_capable, openrouter_id, twin
 from hagent_app.providers.openrouter_prices import ListFacts
@@ -106,8 +104,18 @@ def _num(value: Decimal | None) -> float | None:
     return None if value is None else float(value)
 
 
+def load_profiles() -> None:
+    """Import the model profiles. They load all of Pydantic AI, about 2 s of CPU
+    time, so no module imports them at its top. The start of the providers calls
+    this in a thread: else the first model call would stop the event loop."""
+    import pydantic_ai.profiles.anthropic  # noqa: PLC0415
+    import pydantic_ai.profiles.openai  # noqa: F401, PLC0415
+
+
 def _openai_reasoning(model: str) -> tuple[bool | None, tuple[str, ...]]:
     """The reasoning support and efforts of an OpenAI model (profile)."""
+    from pydantic_ai.profiles.openai import openai_model_profile  # noqa: PLC0415
+
     profile = openai_model_profile(model)
     raw = profile.get("openai_reasoning_efforts") or ()
     efforts = sorted(str(e) for e in raw) if isinstance(raw, (set, frozenset)) else []
@@ -116,6 +124,10 @@ def _openai_reasoning(model: str) -> tuple[bool | None, tuple[str, ...]]:
 
 def _anthropic_reasoning(model: str) -> bool | None:
     """The reasoning support of a direct Claude model (Anthropic profile)."""
+    from pydantic_ai.profiles.anthropic import (  # noqa: PLC0415
+        anthropic_model_profile,
+    )
+
     profile = anthropic_model_profile(model)
     return None if profile is None else bool(profile.get("supports_thinking"))
 
