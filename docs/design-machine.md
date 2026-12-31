@@ -9053,7 +9053,9 @@ remote; nothing changed`. The app never shows old branches as new ones. The time
 When the connection to the remote ends in step 3, the app fetches again, and the branch of
 the remote gives the answer. When this fetch fails too, the agent reads that the result is
 not known. A stop of the app between step 3 and step 4 loses nothing: the next fetch sees
-the commit, and the stage tells the app that the agent made it.
+the commit. Directly before step 3, the app writes the commit and the address of the
+remote in its state (`sent` and `sent_to`), so it knows that the agent made this commit. A
+stage alone proves nothing: the remote perhaps never got it.
 
 **Rules for a branch.**
 
@@ -9069,7 +9071,9 @@ The switches of the remote apply to each branch: `push` off and a public remote 
 `allow_public` refuse each push (section 21.7). Directly before each push, the app asks
 the remote with no credential if it is public. The push of the automatic copy does this
 too. When the app gets no answer, it refuses the push. The stored result is only for the
-page.
+page. An export can start after this question, and the push then waits for its end. The app
+compares the count of the starts and ends of all exports before git starts, and asks the
+remote again after a change.
 
 **A change of the remote during a command.** The app counts the changes of the remote and
 of the way. A **revision** is the remote and this number. Each request of git, each fetch
@@ -9111,6 +9115,11 @@ sends the branches of the agent that the remote does not have. When the remote r
 branch, the branch stays in the store and the first contact is not complete. The origin
 gives an error until the remote takes the branch or the operator turns the push off. With
 the push off, these branches go from the store, and the machine still has them.
+
+A mark is only for the remote that got the commit from the app. So the agent does not own a
+branch of a new remote that another writer made, also not at the same commit. The marks
+stay when the operator changes back before the store moved, for example during the
+question about another history.
 
 **Who can offer code to the agent.** Each person who can push to `main` of the remote can
 offer code to the agent. The agent gets it with `git fetch`, and can merge and run it. The

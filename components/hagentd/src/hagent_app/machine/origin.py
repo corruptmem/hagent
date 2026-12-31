@@ -178,6 +178,8 @@ _NOT_SENT: Final = _CLOSED | {
     "push_secret_failed",
     "remote_changed",
 }
+# The remote answered that it did not take the push.
+_REFUSED: Final = frozenset({PUSH_REJECTED, PUSH_REFUSED})
 _BAD = ("fsck", "index-pack", "bad object", "did not send all necessary objects")
 
 type Way = Literal["copy", "origin"]
@@ -205,8 +207,11 @@ class OriginError(Exception):
 class OriginState:
     """The state of one origin (``STATE_FILE``).
 
-    - ``contact``: the remote of the last first contact. Empty: no remote. ``None``: no
-      contact yet.
+    - ``contact``: the remote of the last first contact: the marks are for it. Empty: no
+      remote. ``None``: no contact yet, or one that did not end.
+    - ``sent``: the commits that the app started to send to the remote ``sent_to``, by
+      branch. After a stop or a cut connection, only this shows whose they are: another
+      writer can have the same branch at the same commit.
     - ``fetched_at``: the last fetch that worked. ``branches``: the branches of it, and
       ``skipped``: the ones that the app does not show.
     - ``other``: ``main`` of a remote with another history, and ``other_store``:
@@ -223,6 +228,8 @@ class OriginState:
     """
 
     contact: str | None = None
+    sent: dict[str, str] | None = None
+    sent_to: str | None = None
     fetched_at: str | None = None
     branches: int = 0
     skipped: int = 0
@@ -243,6 +250,10 @@ class OriginState:
 
     def but(self, **changes: Any) -> OriginState:
         return replace(self, **changes)
+
+    def sending(self, url: str) -> dict[str, str]:
+        """``sent``, when it went to ``url``."""
+        return (self.sent or {}) if self.sent_to == url else {}
 
 
 def load_state(folder: Path) -> OriginState:
@@ -278,6 +289,11 @@ def rule(push: Push) -> str | None:
 
 def _of_program(branch: str) -> bool:
     return branch == PROGRAMS or branch.startswith(PROGRAMS + "/")
+
+
+def _taken(sent: dict[str, str], refs: _Refs) -> dict[str, str]:
+    """The part of ``sent`` that the remote has."""
+    return {b: c for b, c in sent.items() if refs.remote.get(b) == c}
 
 
 def _below(refs: dict[str, str], prefix: str) -> dict[str, str]:
@@ -498,7 +514,9 @@ class Origins:
         """A fetch that nobody waits for, when it is time for one. Raise
         ``OriginError`` only when the operator changed the remote."""
         state = await asyncio.to_thread(self.state, key)
-        if state.retry_at is not None:
+        last = self._last.get(key)
+        # A new remote does not wait for the retry of the old one.
+        if state.retry_at is not None and (last is None or last[1] == revision):
             if self._clock() < datetime.fromisoformat(state.retry_at):
                 return
             self._last.pop(key, None)
@@ -522,6 +540,8 @@ class Origins:
                 await self._main_is(key, refs.heads["main"])
             return state.but(
                 contact="",
+                sent=None,
+                sent_to=None,
                 other=None,
                 other_store=None,
                 no_main=False,
@@ -530,27 +550,41 @@ class Origins:
                 skipped=0,
             )
         await self._fetch(
-            key, revision, FIRST_SECONDS if state.contact is None else FETCH_SECONDS
+            key,
+            revision,
+            FETCH_SECONDS if state.contact == config.url else FIRST_SECONDS,
         )
         refs = await self._refs(repo)
         if state.contact != config.url:
-            if state.contact is not None:
-                # The store can move before the end of this contact. So a change back to
-                # the last remote is a first contact too.
-                state = state.but(contact=None)
-                await self._save(key, state)
             state, refs = await self._first(key, revision, state, refs)
-        elif (
-            again
-            and "main" in refs.heads
-            and "main" not in refs.remote
-            and not _beside_main(refs.remote)
-        ):
-            fault = await self._send(key, revision, [f"{refs.heads['main']}:{MAIN}"])
-            if fault is not None:
-                raise fault
-            refs = replace(refs, remote=refs.remote | {"main": refs.heads["main"]})
-        return await self._show(key, revision, state, refs)
+            # The marks are for another remote. The store can move before the end of
+            # this contact. So a change back is a first contact too.
+            await self._save(key, state.but(contact=None))
+            own = [state.sending(config.url)]
+        else:
+            own = [refs.marks, state.sending(config.url)]
+            if (
+                again
+                and "main" in refs.heads
+                and "main" not in refs.remote
+                and not _beside_main(refs.remote)
+            ):
+                main = refs.heads["main"]
+                fault = await self._send(key, revision, [f"{main}:{MAIN}"])
+                if fault is not None:
+                    raise fault
+                refs = replace(refs, remote=refs.remote | {"main": main})
+        state = await self._show(key, revision, state, refs, own)
+        return state.but(
+            contact=config.url,
+            sent=None,
+            sent_to=None,
+            other=None,
+            other_store=None,
+            accepted=None,
+            accepted_for=None,
+            accepted_url=None,
+        )
 
     async def _tidy(self, key: str) -> None:
         """Make one pack of many. A fault waits for the next hour."""
@@ -636,7 +670,8 @@ class Origins:
         """The first contact with a remote: send what it lacks, or wait for the
         operator when it has another history. The question about ``main`` comes first:
         the remote gets no branch before its answer. A refused branch stays in the
-        store: the fault ends the contact, and the next one starts with a new fetch."""
+        store: the fault ends the contact, and the next one starts with a new fetch.
+        ``sent`` of the state has the branches that the remote got from the app."""
         repo, url = self.repo(key), revision.url
         ours, theirs = refs.heads.get("main"), refs.remote.get("main")
         history = await self._history(repo, ours, theirs)
@@ -667,23 +702,28 @@ class Origins:
             for b, c in refs.marks.items()
             if b != "main" and refs.heads.get(b) == c and b not in refs.remote
         }
+        # The branches of a contact that did not end.
+        took = _taken(state.sending(url), refs)
         if send:
+            await self._save(key, state.but(sent=took | send, sent_to=url))
             specs = [f"{c}:{HEADS}{b}" for b, c in send.items()]
             fault = await self._send(key, revision, specs)
             if fault is None:
                 refs = replace(refs, remote=refs.remote | send)
+                took |= send
             elif fault.code != "push_off":
-                self._same(key, revision)
+                if fault.code in _REFUSED:
+                    # It can have some of them.
+                    with contextlib.suppress(OriginError):
+                        await self._fetch(key, revision, FETCH_SECONDS)
+                    took |= _taken(send, await self._refs(repo))
+                elif fault.code not in _NOT_SENT:
+                    took |= send
+                state = state.but(sent=took, sent_to=url)
                 await self._save(key, state.but(other=None, other_store=None))
+                self._same(key, revision)
                 raise fault
-        return state.but(
-            contact=url,
-            other=None,
-            other_store=None,
-            accepted=None,
-            accepted_for=None,
-            accepted_url=None,
-        ), refs
+        return state.but(sent=took, sent_to=url), refs
 
     async def _history(
         self, repo: Path, ours: str | None, theirs: str | None
@@ -697,9 +737,15 @@ class Origins:
         return "same" if await self.store.reached(repo, ours, theirs) else "other"
 
     async def _show(
-        self, key: str, revision: Revision, state: OriginState, refs: _Refs
+        self,
+        key: str,
+        revision: Revision,
+        state: OriginState,
+        refs: _Refs,
+        own: list[dict[str, str]],
     ) -> OriginState:
-        """Move the branches of the store to the ones of the remote."""
+        """Move the branches of the store to the ones of the remote. ``own``: the
+        commits that this remote has from the agent, by branch."""
         now = self._clock().isoformat()
         repo = self.repo(key)
         wanted = {b: c for b, c in refs.remote.items() if not _of_program(b)}
@@ -739,12 +785,9 @@ class Origins:
             (HEADS + b, ours.get(b, ZERO), wanted.get(b, ZERO))
             for b in ours.keys() | wanted.keys()
         ]
-        # A stage with the commit of the remote: the remote took a push that did not
-        # end here.
+        # A stage gives no mark: the remote perhaps never got its commit.
         marks = {
-            b: c
-            for b, c in refs.remote.items()
-            if c in {refs.marks.get(b), refs.stages.get(b)}
+            b: c for b, c in refs.remote.items() if any(o.get(b) == c for o in own)
         }
         moves += [
             (MARK + b, refs.marks.get(b, ZERO), marks.get(b, ZERO))
@@ -868,8 +911,8 @@ class Origins:
     ) -> str | None:
         """One push. ``body`` starts with the command list of ``wire.staged``. Return
         why not, or ``None``. ``revision``: the one of the start of the request. A
-        cancel or a change of the remote leaves the stage: the next fetch compares it
-        with the remote and deletes it."""
+        cancel or a change of the remote leaves the stage: the next fetch deletes it,
+        and ``sent`` of the state says if the commit of the remote is of this push."""
         try:
             await self.refresh(key, revision, PUSH_FRESH_SECONDS)
             repo = self.repo(key)
@@ -987,6 +1030,8 @@ class Origins:
                 or (old != ZERO and not await self.store.reached(repo, old, push.new))
             )
             source = "" if push.new == ZERO else push.new
+            sent = {} if push.new == ZERO else {push.branch: push.new}
+            await self._sent(key, revision, sent)
             fault = await self._send(
                 key,
                 revision,
@@ -1018,6 +1063,8 @@ class Origins:
     ) -> str | None:
         """The remote decides, also when the connection ended in a push: look at it."""
         self._last.pop(key, None)
+        if fault.code in _NOT_SENT | _REFUSED:
+            await self._sent(key, revision, {})
         if fault.code in _NOT_SENT:
             await self._drop(key, revision, push.branch)
             return fault.message
@@ -1035,6 +1082,11 @@ class Origins:
         if fault.code == PUSH_REFUSED:
             return TEXTS[PUSH_REFUSED]
         return TEXTS["remote_unreachable"]
+
+    async def _sent(self, key: str, revision: Revision, sent: dict[str, str]) -> None:
+        """Keep what the app sends now, before it starts."""
+        state = await asyncio.to_thread(self.state, key)
+        await self._save(key, state.but(sent=sent, sent_to=revision.url))
 
     async def _note(
         self,

@@ -38,6 +38,9 @@ Rules:
   remote runs inside ``holding``: it holds the write gate and the ref lock, and compares
   the ``Revision`` of the operation with the one of now. A change of the settings takes
   the same lock. The order is always the gate, then the lock.
+- **Old check.** An export can start between the public check and the push, and the push
+  then waits for its end. ``holding`` refuses a check from before a start or an end of a
+  pause (``WriteGate.generation``), and the app runs the check again.
 - A remote with other commits refuses the push (no force). The app never
   fetches, so the error stays until the operator acts.
 """
@@ -167,6 +170,10 @@ class PushDeniedError(Exception):
 
 class RemoteChangedError(Exception):
     """The operator changed the remote or the way since the start of the operation."""
+
+
+class _OldCheckError(Exception):
+    """An export came between the public check and the push."""
 
 
 class RemotePusher:
@@ -310,26 +317,33 @@ class RemotePusher:
         return Revision(self._number(key), self._remote(key))
 
     @contextlib.asynccontextmanager
-    async def holding(self, key: str, revision: Revision) -> AsyncIterator[None]:
+    async def holding(
+        self, key: str, revision: Revision, checked: int | None = None
+    ) -> AsyncIterator[None]:
         """The one door to the refs of a repository and to its remote. Inside, the
         remote is the one of ``revision`` and cannot change. No step on the network runs
-        inside. Raise ``RemoteChangedError``."""
+        inside. ``checked``: the generation of the gate before the public check of a
+        push. Raise ``RemoteChangedError`` or ``_OldCheckError``."""
         async with GIT_WRITES.write(), self._service.lock(key):
             if self.revision(key) != revision:
                 raise RemoteChangedError
+            if checked is not None and checked != GIT_WRITES.generation:
+                raise _OldCheckError
             yield
 
-    async def _transmit(
+    async def _transmit(  # noqa: PLR0913 - one push
         self,
         key: str,
         revision: Revision,
         secret: PushSecret,
+        checked: int,
         *refspecs: str,
         lease: str | None = None,
         config: Sequence[str] = (),
     ) -> None:
-        """The one start of ``git push``. The caller made each check. Raise
-        ``GitError`` with no secret in it, or ``RemoteChangedError``."""
+        """The one start of ``git push``. The caller made each check, the public one at
+        the generation ``checked``. Raise ``GitError`` with no secret in it,
+        ``RemoteChangedError`` or ``_OldCheckError``."""
         git = self._service.git(key)
         try:
             with credential(secret, self._scratch(), git.git_dir / KNOWN_HOSTS) as cred:
@@ -340,7 +354,7 @@ class RemotePusher:
                     env=cred.env,
                     config=(*self._options.config, *config),
                     protocols=self._options.protocols,
-                    guard=lambda: self.holding(key, revision),
+                    guard=lambda: self.holding(key, revision, checked),
                 )
         except (GitError, OSError) as err:
             code = getattr(err, "code", "git_failed")
@@ -429,17 +443,6 @@ class RemotePusher:
             visibility=visibility, checked_at=now, changed_at=changed, warn_at=warn
         ), True
 
-    async def _looked(
-        self, key: str, git_dir: Path, config: RemoteConfig, state: PushState
-    ) -> tuple[PushState, bool]:
-        """``_checked`` for a push that starts now: not before the end of an export."""
-        while True:
-            state, fresh = await self._checked(key, git_dir, config, state)
-            if not GIT_WRITES.paused:
-                return state, fresh
-            async with GIT_WRITES.write():
-                pass
-
     def _scratch(self) -> Path:
         return self._service.root / SCRATCH_DIR
 
@@ -479,14 +482,23 @@ class RemotePusher:
     ) -> None:
         """One push that another part asks for, with the rules of ``push``. Raise
         ``PushDeniedError``, ``GitError`` or ``RemoteChangedError``."""
-        secret = await self.permit(key, revision)
-        await self._transmit(
-            key, revision, secret, *refspecs, lease=lease, config=config
-        )
+        while True:
+            secret, checked = await self.permit(key, revision)
+            with contextlib.suppress(_OldCheckError):
+                return await self._transmit(
+                    key,
+                    revision,
+                    secret,
+                    checked,
+                    *refspecs,
+                    lease=lease,
+                    config=config,
+                )
 
-    async def permit(self, key: str, revision: Revision) -> PushSecret:
+    async def permit(self, key: str, revision: Revision) -> tuple[PushSecret, int]:
         """The secret for one push, when the rules of ``push`` allow it: the switch of
-        the operator and the public check. Raise ``PushDeniedError``."""
+        the operator and the public check. Also the generation of the gate before the
+        check, for ``holding``. Raise ``PushDeniedError``."""
         config = self._config(key)
         if self.revision(key) != revision:
             raise PushDeniedError(REMOTE_CHANGED)
@@ -505,7 +517,8 @@ class RemotePusher:
         git_dir = self._service.git(key).git_dir
         async with self._lock(key):
             state = await self._for_url(git_dir, config)
-            state, fresh = await self._looked(key, git_dir, config, state)
+            checked = GIT_WRITES.generation
+            state, fresh = await self._checked(key, git_dir, config, state)
             await self._save(git_dir, state)
         if self.revision(key) != revision:
             raise PushDeniedError(REMOTE_CHANGED)
@@ -513,7 +526,7 @@ class RemotePusher:
             raise PushDeniedError(PUBLIC_CHECK_FAILED)
         if state.visibility == "public" and not config.allow_public:
             raise PushDeniedError(PUBLIC_REMOTE)
-        return secret
+        return secret, checked
 
     async def record(self, key: str, config: RemoteConfig, commit: str) -> None:
         """Another part pushed ``commit`` as ``main`` to the remote ``config``. The
@@ -577,18 +590,27 @@ class RemotePusher:
             head = await git.head()
         if head is None or (head == state.pushed and state.error is None):
             return state
-        state, allowed = await self._may_send(key, git_dir, config, state)
-        if not allowed:
-            return state
-        now = self._clock()
-        try:
-            await self._transmit(key, revision, secret)
-        except RemoteChangedError:
-            # The change starts a new push, when there is one to make.
-            _LOG.info("%s %s: the remote changed; no push", self._label, key)
-            return state
-        except GitError as err:
-            return self._failed(key, state, str(err), now)
+        while True:
+            checked = GIT_WRITES.generation
+            state, allowed = await self._may_send(key, git_dir, config, state)
+            if not allowed:
+                return state
+            now = self._clock()
+            try:
+                # ``head`` and not the branch: a copy can move it now. The next push
+                # sends the rest.
+                await self._transmit(
+                    key, revision, secret, checked, f"{head}:{git.ref}"
+                )
+                break
+            except _OldCheckError:
+                continue
+            except RemoteChangedError:
+                # The change starts a new push, when there is one to make.
+                _LOG.info("%s %s: the remote changed; no push", self._label, key)
+                return state
+            except GitError as err:
+                return self._failed(key, state, str(err), now)
         self._cancel_retry(key)
         _LOG.info("%s %s: pushed %s to the remote", self._label, key, head[:12])
         return state.but(
@@ -605,7 +627,7 @@ class RemotePusher:
     ) -> tuple[PushState, bool]:
         """The public check directly before a push: the owner of the remote can make it
         public at each time. No result is a refusal."""
-        state, fresh = await self._looked(key, git_dir, config, state)
+        state, fresh = await self._checked(key, git_dir, config, state)
         if not fresh:
             now = self._clock()
             return self._failed(key, state, PUBLIC_CHECK_FAILED, now), False
