@@ -35,7 +35,6 @@ TALKS = (
         cast.REACTION,
         Say(ROBIN, f"run: {ROOM}; {LAST}; hagent-cli room react $r $m 👍"),
     ),
-    _talk("quiet", cast.QUIET, Say(ROBIN, "Good morning!")),
     _talk(
         "asked",
         cast.ASKED,
@@ -85,7 +84,9 @@ def test_the_talks_have_each_outcome_and_the_cost_limit_stops_the_calls() -> Non
     assert "Open it? [Yes / No]" in text
     assert "> **Parcels** (program): run: hagent-cli ha" in text
     assert '"service": "unlock"' in text.partition("[calls ")[2]
-    assert all(r.usd > 0 for r in results if r.talk.name != "quiet")
+    assert all(r.usd > 0 for r in results)
     assert spent == after
     assert all(OVER in r.problem for r in late)
+    # An agent with no model call leaves nothing in the room.
+    assert {r.ends[HEAT] for r in late} == {cast.QUIET, "-"}
     assert any("not started" in r.problem for r in late)
