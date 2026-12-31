@@ -55,10 +55,7 @@ async def live_link(
         raise LinkRefusedError("peer_not_found", msg, no_link=True)
     refusal = link_refusal(sender, receiver)
     if refusal is not None:
-        no_link = (
-            receiver.parent_agent_id is not None
-            or list_refusal(sender, receiver) is not None
-        )
+        no_link = list_refusal(sender, receiver) is not None
         raise LinkRefusedError(*refusal, no_link=no_link)
     return sender, receiver
 
@@ -66,16 +63,11 @@ async def live_link(
 def sender_refusal(sender: Agent | None) -> tuple[str, str] | None:
     """The code and message if the sender cannot send now, else ``None``.
 
-    The sender must be a live top-level agent that is on, and its current
+    The sender must be a live agent that is on, and its current
     core must turn on the ``peer`` tool group (not for a machine agent).
     """
     if sender is None:
         return "peer_not_found", "the sending agent no longer exists"
-    if sender.parent_agent_id is not None:
-        return (
-            "peer_sub_agent",
-            "a sub-agent does not talk to peer agents; use your parent",
-        )
     if not sender.enabled:
         return "peer_off", f"the sending agent {sender.name!r} is turned off"
     # A machine agent has no tool groups: its peer calls go through A2A on the
@@ -91,12 +83,10 @@ def sender_refusal(sender: Agent | None) -> tuple[str, str] | None:
 def link_refusal(sender: Agent, receiver: Agent) -> tuple[str, str] | None:
     """The code and message if the link from sender to receiver does not
     hold now, else ``None``. Both current cores must allow it, and the
-    receiver must be a top-level agent that is on."""
+    receiver must be on."""
     refusal = list_refusal(sender, receiver)
     if refusal is not None and refusal[0] == "peer_not_allowed":
         return refusal
-    if receiver.parent_agent_id is not None:
-        return "peer_not_found", f"{receiver.name!r} is a sub-agent, not a peer"
     if not receiver.enabled:
         return "peer_off", f"the agent {receiver.name!r} is turned off"
     return refusal

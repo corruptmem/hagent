@@ -1,18 +1,17 @@
 """Messages between peer agents (task-55, ADR 2026-11-24).
 
-A **peer** is another top-level agent: not a sub-agent, and not the agent
-itself. A **message** is a short text from a sender agent to a receiver
-agent. It starts a new invocation of the receiver with the source ``peer``.
-Nothing waits: the sender gets the invocation ID at once, and the receiver
-can answer with a message of its own.
+A **peer** is another agent, not the agent itself. A **message** is a short
+text from a sender agent to a receiver agent. It starts a new invocation of
+the receiver with the source ``peer``. Nothing waits: the sender gets the
+invocation ID at once, and the receiver can answer with a message of its own.
 
 The service is the one path of the ``peer`` tools. Each method takes the
 sender from the invocation, never from model arguments. A message goes out
 only when every check passes, in this order:
 
 1. The current core of the sender lists the receiver in ``peers.send_to``
-   (``peer_not_allowed``). The sender is a live top-level agent
-   (``peer_not_found``, ``peer_sub_agent``) that is on (``peer_off``), and
+   (``peer_not_allowed``). The sender is a live agent
+   (``peer_not_found``) that is on (``peer_off``), and
    its current core turns on the peer group (``tool_off``).
 2. The receiver is a live agent (``peer_not_found``) and is on
    (``peer_off``).
@@ -211,7 +210,7 @@ class PeerService:
         return await self._reader().get(agent_id)
 
     async def _sender(self, sender: Agent) -> Agent:
-        """The current state of the sender: a live top-level agent that is
+        """The current state of the sender: a live agent that is
         on, and whose current core turns on the peer group (task-55 review
         L3: the user can stop a running turn with either)."""
         current = await self._live(sender.id)

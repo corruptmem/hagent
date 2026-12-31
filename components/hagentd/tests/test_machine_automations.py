@@ -27,7 +27,6 @@ import aiohttp
 import pytest
 from aiohttp import web
 from hagent_app.agents import Agent
-from hagent_app.agents.bounds import _check_ha
 from hagent_app.agents.definition import AgentDefinition, HATools
 from hagent_app.ha.config_api import MAX_REFUSAL, HAConfigApi
 from hagent_app.ha.config_items import digest
@@ -148,25 +147,6 @@ def test_admin_has_each_right_and_names_none() -> None:
         HATools.model_validate(
             {"automations": {"run": {"entities": ["light.hall"]}}}, strict=False
         )
-
-
-def test_a_sub_agent_has_only_the_rights_of_its_parent() -> None:
-    def errors(child: Any, parent: Any) -> list[str]:
-        mine, theirs = (
-            HATools.model_validate({"automations": rights}, strict=False)
-            for rights in (child, parent)
-        )
-        return [".".join(map(str, e["loc"][3:])) for e in _check_ha(mine, theirs, "P")]
-
-    parent = {"view": True, "run": {"entities": [NIGHT]}}
-    assert errors(parent, parent) == []
-    assert errors({"run": {"entities": [NIGHT]}}, {"run": {"all": True}}) == []
-    assert errors({"run": {"all": True}}, parent) == ["run.all"]
-    child = {"propose": True, "change": True, "run": {"entities": [NIGHT, OTHER]}}
-    assert errors(child, parent) == ["propose", "change", "run.entities.1"]
-    admin = HATools(admin=True)
-    every = HATools.model_validate({"automations": child}, strict=False)
-    assert _check_ha(every, admin, "P") == []
 
 
 # ------------------------------------------------------ outside the rights

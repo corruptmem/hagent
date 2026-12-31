@@ -16,11 +16,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from hagent_app.agents.bounds import (
-    MAX_SUB_AGENTS,
-    MAX_TREE_SUB_AGENTS,
-    ancestor_errors,
-)
 from hagent_app.agents.definition import AgentDefinition, refused_merge_fields
 from hagent_app.agents.models import (
     Agent,
@@ -32,21 +27,20 @@ from hagent_app.agents.models import (
     NameConflictError,
     ResetKeep,
     StoredAgent,
-    SubAgentLimitError,
     UnsupportedAgent,
     VersionConflictError,
     VersionNotFoundError,
     VersionRecord,
 )
 from hagent_app.common.people import Person, person_fields
-from hagent_app.harness.descriptor import DESCRIPTORS, Feature, has
+from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.json_schema import SchemaRefusedError, safe_validator
 from hagent_app.json_text import has_non_finite
 from hagent_app.storage import transaction
 
 _AGENT_SELECT = """
 SELECT a.id, a.name, a.enabled, a.kind, a.current_version, a.created_at,
-       a.updated_at, a.parent_agent_id,
+       a.updated_at,
        v.definition
 FROM agents a
 JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
@@ -159,7 +153,6 @@ def _agent(row: sqlite3.Row) -> Agent | None:
         definition=definition,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        parent_agent_id=row["parent_agent_id"],
     )
 
 
@@ -230,7 +223,6 @@ def _stored(row: sqlite3.Row) -> StoredAgent:
         text=row["definition"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
-        parent_agent_id=row["parent_agent_id"],
     )
 
 
@@ -352,45 +344,12 @@ def list_versions(conn: sqlite3.Connection, agent_id: str) -> list[VersionRecord
     ]
 
 
-def ancestors(conn: sqlite3.Connection, agent_id: str) -> list[Agent]:
-    """The live ancestors of an agent, the parent first (task-51.5).
-
-    Raise ``AgentNotFoundError`` when an ancestor is deleted: a sub-agent
-    of a deleted agent has no parent to answer to.
-    """
-    found: list[Agent] = []
-    seen = {agent_id}
-    row = conn.execute(
-        "SELECT parent_agent_id FROM agents WHERE id = ?", (agent_id,)
-    ).fetchone()
-    parent_id = None if row is None else row["parent_agent_id"]
-    while parent_id is not None:
-        if parent_id in seen:
-            msg = f"the parent chain of agent {agent_id!r} has a loop"
-            raise AgentNotFoundError(msg)
-        seen.add(parent_id)
-        parent = find_agent(conn, parent_id)
-        if parent is None:
-            msg = f"the parent {parent_id!r} of agent {agent_id!r} is deleted"
-            raise AgentNotFoundError(msg)
-        found.append(parent)
-        parent_id = parent.parent_agent_id
-    return found
-
-
-def sub_agents(conn: sqlite3.Connection, parent_id: str) -> list[Agent]:
-    """The live sub-agents of an agent (its children), sorted by name."""
-    kind, args = _kind_filter()
-    rows = conn.execute(
-        _AGENT_SELECT + f" WHERE a.parent_agent_id = ? AND a.deleted_at IS NULL"
-        f" AND {kind} ORDER BY a.name COLLATE NOCASE",
-        (parent_id, *args),
-    ).fetchall()
-    return [a for a in map(_agent, rows) if a is not None]
-
-
 def descendant_ids(conn: sqlite3.Connection, agent_id: str) -> list[str]:
-    """The IDs of every sub-agent below an agent, also deleted ones."""
+    """The IDs of every row below an agent, also deleted ones.
+
+    Only old rows of the removed pipeline harness have a parent
+    (``agents.parent_agent_id``). A delete of the parent deletes them too.
+    """
     rows = conn.execute(
         "WITH RECURSIVE tree(id) AS ("
         " SELECT id FROM agents WHERE parent_agent_id = ?"
@@ -401,41 +360,6 @@ def descendant_ids(conn: sqlite3.Connection, agent_id: str) -> list[str]:
     return [r["id"] for r in rows]
 
 
-def _check_tree_size(conn: sqlite3.Connection, parent_id: str) -> None:
-    """Raise ``SubAgentLimitError`` when the parent or its tree is full."""
-    children = conn.execute(
-        "SELECT COUNT(*) FROM agents WHERE parent_agent_id = ? AND deleted_at IS NULL",
-        (parent_id,),
-    ).fetchone()[0]
-    if children >= MAX_SUB_AGENTS:
-        msg = f"an agent has at most {MAX_SUB_AGENTS} sub-agents; delete one first"
-        raise SubAgentLimitError(msg)
-    chain = ancestors(conn, parent_id)
-    top = chain[-1].id if chain else parent_id
-    live = {a.id for a in list_agents(conn)}
-    tree = [d for d in descendant_ids(conn, top) if d in live]
-    if len(tree) >= MAX_TREE_SUB_AGENTS:
-        msg = (
-            f"the tree of the top agent has {len(tree)} sub-agents; the most is "
-            f"{MAX_TREE_SUB_AGENTS}"
-        )
-        raise SubAgentLimitError(msg)
-
-
-def _check_bounds(
-    conn: sqlite3.Connection,
-    parent_id: str,
-    definition: AgentDefinition,
-) -> None:
-    """Raise ``DefinitionInvalidError`` if the core passes an ancestor's."""
-    parent = get_agent(conn, parent_id)
-    chain = [parent, *ancestors(conn, parent_id)]
-    errors = ancestor_errors(chain, definition)
-    if errors:
-        msg = "the sub-agent core passes the core of its parent"
-        raise DefinitionInvalidError(msg, errors)
-
-
 # ---------------------------------------------------------------- writes
 
 
@@ -444,10 +368,10 @@ def _check_peers(
 ) -> None:
     """Check the peer lists against the agent table (task-55).
 
-    Each ID must name an agent that is not the agent itself and not a
-    sub-agent. The ID of a deleted agent passes, so that a restore of an
-    old version still works; the peer service refuses a message to or from
-    it (``peer_not_found``), and the definition editor flags it.
+    Each ID must name an agent that is not the agent itself. The ID of a
+    deleted agent passes, so that a restore of an old version still works;
+    the peer service refuses a message to or from it (``peer_not_found``),
+    and the definition editor flags it.
     """
     errors: list[dict[str, Any]] = []
     for key in ("send_to", "accept_from"):
@@ -463,7 +387,7 @@ def _check_peers(
                 )
                 continue
             row = conn.execute(
-                "SELECT parent_agent_id FROM agents WHERE id = ?", (peer_id,)
+                "SELECT 1 FROM agents WHERE id = ?", (peer_id,)
             ).fetchone()
             if row is None:
                 errors.append(
@@ -473,14 +397,7 @@ def _check_peers(
                         "type": "peer_not_found",
                     }
                 )
-            elif row["parent_agent_id"] is not None:
-                errors.append(
-                    {
-                        "loc": loc,
-                        "msg": "a sub-agent is not a peer; only its parent talks to it",
-                        "type": "peer_sub_agent",
-                    }
-                )
+
     if errors:
         msg = "the agent definition is not valid"
         raise DefinitionInvalidError(msg, errors)
@@ -566,7 +483,6 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     *,
     change: Change = "create",
     source: tuple[str, int] | None = None,
-    parent_agent_id: str | None = None,
     person: Person | None = None,
     also: Callable[[sqlite3.Connection, str], None] | None = None,
     adopt: str | None = None,
@@ -577,42 +493,28 @@ def create_agent(  # noqa: PLR0913 - keyword-only options
     ID of the new agent: the image of a machine agent (TASK-264.2). Its
     error rolls the create back.
 
-    ``parent_agent_id`` makes a sub-agent of that live agent (task-51.5).
-    The core must stay inside the core of each ancestor
-    (``agents/bounds.py``), else ``DefinitionInvalidError``.
-
     ``adopt`` is the ID of the agent of a machine that the database does not
     know (TASK-292.8). The new agent gets this ID and is off.
     """
     agent_id, now = adopt or _new_id(), _now()
     _check_result_schema(definition)
-    if parent_agent_id is not None and not has(definition, Feature.SUB_AGENT):
-        msg = f"a {definition.kind} agent cannot be a sub-agent"
-        raise DefinitionInvalidError(
-            msg, [{"loc": ["kind"], "msg": msg, "type": "kind_not_allowed"}]
-        )
     with transaction(conn):
-        if parent_agent_id is not None:
-            _check_tree_size(conn, parent_agent_id)
         try:
             conn.execute(
                 "INSERT INTO agents (id, name, enabled, current_version, "
-                "created_at, updated_at, parent_agent_id) "
-                "VALUES (?, ?, ?, 1, ?, ?, ?)",
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, 1, ?, ?)",
                 (
                     agent_id,
                     definition.name,
                     int(adopt is None),
                     now,
                     now,
-                    parent_agent_id,
                 ),
             )
         except sqlite3.IntegrityError as err:
             raise _name_conflict(definition.name) from err
         _check_peers(conn, agent_id, definition)
-        if parent_agent_id is not None:
-            _check_bounds(conn, parent_agent_id, definition)
         _insert_version(conn, agent_id, 1, definition, change, now, source, person)
         if also is not None:
             also(conn, agent_id)
@@ -668,14 +570,6 @@ def save_version(  # noqa: PLR0913
     _check_kind(current, definition)
     _check_result_schema(definition)
     _check_peers(conn, agent_id, definition)
-    if current.parent_agent_id is not None:
-        # Every write path of a sub-agent core passes here: the API, the
-        # manage tools, restore, reset and the sub-agent tools.
-        _check_bounds(
-            conn,
-            current.parent_agent_id,
-            definition,
-        )
     # A current definition that does not load is equal to none.
     before = load_definition(current.text)
     if before is not None and definition.to_json() == before.to_json():
@@ -788,9 +682,7 @@ def copy_agent(  # noqa: PLR0913 - keyword-only options
     one remote holds the repositories of one agent, and two agents that push
     to one remote refuse each other. With
     ``base_version``, the source must be at that version: the copy then
-    holds exactly that definition. The copy of a sub-agent is a sub-agent
-    of the same parent, so it stays under the same guardrails. ``also`` is
-    the one of ``create_agent``.
+    holds exactly that definition. ``also`` is the one of ``create_agent``.
     """
     source = get_agent(conn, agent_id)
     _check_base(source, base_version)
@@ -824,7 +716,6 @@ def copy_agent(  # noqa: PLR0913 - keyword-only options
         definition,
         change="copy",
         source=(source.id, source.version),
-        parent_agent_id=source.parent_agent_id,
         person=person,
         also=write,
     )
@@ -865,7 +756,7 @@ def delete_agent(
     """Delete an agent, also one that the app cannot run.
 
     The agent row and its versions stay for history, marked as deleted.
-    The live sub-agents below the agent go too (task-51.5). Return the IDs of
+    The live rows below the agent go too (``descendant_ids``). Return the IDs of
     every deleted agent, the agent first.
     """
     with transaction(conn):

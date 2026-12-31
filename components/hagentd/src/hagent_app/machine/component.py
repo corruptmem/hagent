@@ -43,7 +43,6 @@ from aiohttp import web
 
 from hagent_app import __version__
 from hagent_app.agents import AgentReader
-from hagent_app.agents import store as agent_store
 from hagent_app.agents.definition import MachineFields
 from hagent_app.common.egress_hosts import IPNetwork, parse_entry
 from hagent_app.common.inboxes import DEFAULT_INBOX
@@ -1509,24 +1508,6 @@ class MachineComponent:
                 "code": r["code"],
             }
             for r in rows
-        ]
-
-    async def sub_agents(self, agent_id: str) -> list[dict[str, Any]]:
-        """The sub-agents of the agent with their spend of today."""
-        if self._db is None:
-            return []
-        found = await self._db.run(lambda c: agent_store.sub_agents(c, agent_id))
-        meter = None if self._providers is None else self._providers.meter
-        return [
-            {
-                "id": a.id,
-                "name": a.name,
-                "enabled": a.enabled,
-                "cost_today_usd": None
-                if meter is None
-                else float((await meter.budget_state(a.id)).spent_usd),
-            }
-            for a in found
         ]
 
     async def sensor_status(self, agent: Agent) -> str | None:

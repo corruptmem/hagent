@@ -171,25 +171,6 @@ async def test_an_agent_never_sees_another_agents_skills(h: Harness) -> None:
     assert loaded.skill.id == own.id
 
 
-async def test_sub_agents_inherit_the_skills_of_their_ancestors(h: Harness) -> None:
-    library = _library(h)
-    parent = await h.agent(name="Parent")
-    child = await h.agent(name="Child")
-    grandchild = await h.agent(name="Grandchild")
-    lineage = {child.id: [parent.id], grandchild.id: [child.id, parent.id]}
-
-    async def ancestors(agent_id: str) -> list[str]:
-        return lineage.get(agent_id, [])
-
-    library.lineage = ancestors
-    await own_skill(library, parent.id, "plan", "Parent plan.", "P.")
-    await own_skill(library, child.id, "child-notes", "Child.", "C.")
-    view = {v.skill.name: v.relation for v in await library.visible(grandchild.id)}
-    assert view == {"plan": "parent", "child-notes": "parent"}
-    # The parent does not see the skills of its sub-agents.
-    assert [v.skill.name for v in await library.visible(parent.id)] == ["plan"]
-
-
 async def test_a_shared_skill_wins(h: Harness) -> None:
     library = _library(h)
     agent = await h.agent()

@@ -17,8 +17,7 @@ class Agent:
     ``version`` is the number of the current definition version. A consumer
     that runs an invocation keeps this snapshot for the whole invocation, so
     that a change takes effect only between invocations (design section 9.6).
-    ``definition`` is the user-owned core. ``parent_agent_id`` names the
-    parent of a sub-agent (task-51.5), or is ``None``.
+    ``definition`` is the user-owned core.
     """
 
     id: str
@@ -28,7 +27,6 @@ class Agent:
     definition: AgentDefinition
     created_at: str
     updated_at: str
-    parent_agent_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +42,6 @@ class StoredAgent:
     text: str
     created_at: str
     updated_at: str
-    parent_agent_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,12 +127,6 @@ class NameConflictError(AgentError):
     """Another live agent has the same name."""
 
     code = "name_conflict"
-
-
-class SubAgentLimitError(AgentError):
-    """A parent has the most sub-agents, or its tree the most agents."""
-
-    code = "sub_agent_limit"
 
 
 class VersionConflictError(AgentError):

@@ -503,14 +503,14 @@ async def test_a_refusal_names_the_budget_and_its_numbers(
 # ------------------------------------------------------- use today (TASK-162)
 
 
-def _agent_row(conn: sqlite3.Connection, agent_id: str, parent: str | None) -> None:
+def _agent_row(conn: sqlite3.Connection, agent_id: str) -> None:
     now = datetime.now(UTC).isoformat()
     with conn:
         conn.execute(
             "INSERT INTO agents (id, name, kind, enabled, current_version,"
-            " created_at, updated_at, parent_agent_id)"
-            " VALUES (?, ?, 'machine', 1, 1, ?, ?, ?)",
-            (agent_id, agent_id, now, now, parent),
+            " created_at, updated_at)"
+            " VALUES (?, ?, 'machine', 1, 1, ?, ?)",
+            (agent_id, agent_id, now, now),
         )
 
 
@@ -523,22 +523,17 @@ async def _usage(env: ProvidersEnv, agent_id: str) -> dict[str, Any]:
     return data
 
 
-async def test_the_use_of_today_sums_the_agent_and_its_sub_agents(
+async def test_the_use_of_today_sums_the_calls_of_the_agent(
     providers_env: StartEnv,
 ) -> None:
     env = await providers_env(
         agent_daily_budget_usd=2.0, installation_daily_budget_usd=5.0
     )
-    parent, child, other = "a" * 32, "b" * 32, "c" * 32
-    rows: list[tuple[str, str | None]] = [
-        (parent, None),
-        (child, parent),
-        (other, None),
-    ]
+    agent, other = "a" * 32, "c" * 32
 
     def insert(conn: sqlite3.Connection) -> None:
-        for agent_id, up in rows:
-            _agent_row(conn, agent_id, up)
+        for agent_id in (agent, other):
+            _agent_row(conn, agent_id)
 
     await env.db.run(insert)
     meter = env.component.meter
@@ -548,11 +543,11 @@ async def test_the_use_of_today_sums_the_agent_and_its_sub_agents(
         output_tokens=2000,
         reasoning_tokens=500,
     )
-    for agent_id in (parent, child, other):
+    for agent_id in (agent, agent, other):
         async with meter.call(_spec(agent_id), usage) as call:
             call.complete(usage)
-    data = await _usage(env, parent)
-    assert data["agent_id"] == parent
+    data = await _usage(env, agent)
+    assert data["agent_id"] == agent
     assert data["day"] == meter.today()
     assert data["usage"] == {
         "model_calls": 2,
@@ -561,7 +556,7 @@ async def test_the_use_of_today_sums_the_agent_and_its_sub_agents(
         "output_tokens": 4000,
         "reasoning_tokens": 1000,
     }
-    state = await meter.budget_state(parent)
+    state = await meter.budget_state(agent)
     assert data["agent"] == {
         "spent_usd": float(state.spent_usd),
         "reserved_usd": 0.0,
@@ -591,7 +586,7 @@ async def test_the_use_of_today_leaves_out_yesterday(
     clock = Clock()
     env = await providers_env(clock=clock, agent_daily_budget_usd=2.0)
     agent_id = "a" * 32
-    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    await env.db.run(lambda c: _agent_row(c, agent_id))
     meter = env.component.meter
     usage = TokenUsage(input_tokens=1000, output_tokens=10)
     async with meter.call(_spec(agent_id), usage) as call:
@@ -610,7 +605,7 @@ async def test_the_use_of_a_deleted_agent_is_404(providers_env: StartEnv) -> Non
     agent_id = "e" * 32
 
     def insert(conn: sqlite3.Connection) -> None:
-        _agent_row(conn, agent_id, None)
+        _agent_row(conn, agent_id)
         with conn:
             conn.execute(
                 "UPDATE agents SET deleted_at = ? WHERE id = ?",
@@ -646,98 +641,48 @@ async def test_the_sources_add_up_to_the_spend_and_to_the_report(
     providers_env: StartEnv,
 ) -> None:
     """docs/api.md "Spend of an agent this week": the budget, the days and the
-    sources are sums of the same calls. A deleted sub-agent counts in all of
-    them. The Report tab reads the calls of the agent alone, so it has the
-    spend without the source "sub-agents"."""
+    sources are sums of the same calls, as is the Report tab."""
     env = await providers_env(
         clock=Clock(), agent_daily_budget_usd=5.0, installation_daily_budget_usd=9.0
     )
-    parent, child, alone = "a" * 32, "b" * 32, "c" * 32
-    gone = "d" * 32
+    agent_id, other = "a" * 32, "c" * 32
 
     def agents(conn: sqlite3.Connection) -> None:
-        for agent_id, up in (
-            (parent, None),
-            (child, parent),
-            (gone, child),
-            (alone, None),
-        ):
-            _agent_row(conn, agent_id, up)
+        for one in (agent_id, other):
+            _agent_row(conn, one)
 
     await env.db.run(agents)
     meter = env.component.meter
-    for agent_id in (parent, child, gone, alone):
-        await _call(meter, _spec(agent_id), 1_000_000)
-        await _call(meter, _spec(agent_id), 333_333)
-        await _call(meter, _spec(agent_id, "gpt-4o"), 100_000)
+    for one in (agent_id, other):
+        await _call(meter, _spec(one), 1_000_000)
+        await _call(meter, _spec(one), 333_333)
+        await _call(meter, _spec(one, "gpt-4o"), 100_000)
         embedding = CallSpec(
-            agent_id, "openai", "embedding", "text-embedding-3-small", "openai"
+            one, "openai", "embedding", "text-embedding-3-small", "openai"
         )
         await _call(meter, embedding, 1_000_000)
 
-    def delete(conn: sqlite3.Connection) -> None:
-        with conn:
-            conn.execute(
-                "UPDATE agents SET deleted_at = '2026-01-01' WHERE id = ?", (gone,)
-            )
-
-    await env.db.run(delete)
-    for agent_id in (parent, alone):
-        data = await _week(env, agent_id)
-        spent = float((await meter.budget_state(agent_id)).spent_usd)
-        assert spent > 0
-        assert data["day"] == meter.today()
-        assert len(data["days"]) == 7
-        assert data["days"][-1]["day"] == meter.today()
-        assert data["days"][-1]["cost_usd"] == spent
-        assert [d["calls"] for d in data["days"][:-1]] == [0] * 6
-        assert sum(s["cost_usd"] for s in data["sources"]) == pytest.approx(spent)
-        kinds = {(s["kind"], s["name"]): s["calls"] for s in data["sources"]}
-        below: dict[tuple[str, str | None], int] = (
-            {("sub_agents", None): 8} if agent_id == parent else {}
-        )
-        assert kinds == {
-            ("model", "openai/gpt-4o-mini"): 2,
-            ("model", "openai/gpt-4o"): 1,
-            ("embeddings", None): 1,
-            **below,
-        }
-        assert data["sub_agents"] is (agent_id == parent)
-        report = await env.db.run(
-            partial(cost, since_day=data["days"][0]["day"], agent_id=agent_id)
-        )
-        below_usd = sum(
-            s["cost_usd"] for s in data["sources"] if s["kind"] == "sub_agents"
-        )
-        assert (below_usd > 0) is (agent_id == parent)
-        assert report["total"]["cost_usd"] == pytest.approx(spent - below_usd)
-        assert [d["day"] for d in report["by_day"]] == [data["day"]]
-
-
-async def test_a_deleted_sub_agent_counts_while_the_week_has_its_spend(
-    providers_env: StartEnv,
-) -> None:
-    clock = Clock()
-    env = await providers_env(clock=clock, agent_daily_budget_usd=5.0)
-    parent, gone = "a" * 32, "b" * 32
-
-    def agents(conn: sqlite3.Connection) -> None:
-        _agent_row(conn, parent, None)
-        _agent_row(conn, gone, parent)
-
-    def delete(conn: sqlite3.Connection) -> None:
-        with conn:
-            conn.execute(
-                "UPDATE agents SET deleted_at = '2026-01-01' WHERE id = ?", (gone,)
-            )
-
-    await env.db.run(agents)
-    assert (await _week(env, parent))["sub_agents"] is True
-    await _call(env.component.meter, _spec(gone), 1_000_000)
-    await env.db.run(delete)
-    assert (await _week(env, parent))["sub_agents"] is True
-    clock.now += timedelta(days=7)
-    assert (await _week(env, parent))["sub_agents"] is False
+    data = await _week(env, agent_id)
+    spent = float((await meter.budget_state(agent_id)).spent_usd)
+    assert spent > 0
+    assert data["day"] == meter.today()
+    assert len(data["days"]) == 7
+    assert data["days"][-1]["day"] == meter.today()
+    assert data["days"][-1]["cost_usd"] == spent
+    assert [d["calls"] for d in data["days"][:-1]] == [0] * 6
+    assert sum(s["cost_usd"] for s in data["sources"]) == pytest.approx(spent)
+    kinds = {(s["kind"], s["name"]): s["calls"] for s in data["sources"]}
+    assert kinds == {
+        ("model", "openai/gpt-4o-mini"): 2,
+        ("model", "openai/gpt-4o"): 1,
+        ("embeddings", None): 1,
+    }
+    assert "sub_agents" not in data
+    report = await env.db.run(
+        partial(cost, since_day=data["days"][0]["day"], agent_id=agent_id)
+    )
+    assert report["total"]["cost_usd"] == pytest.approx(spent)
+    assert [d["day"] for d in report["by_day"]] == [data["day"]]
 
 
 async def test_the_days_of_the_week_have_the_border_of_the_budget(
@@ -750,7 +695,7 @@ async def test_the_days_of_the_week_have_the_border_of_the_budget(
     env = await providers_env(clock=clock, agent_daily_budget_usd=5.0)
     agent_id = "a" * 32
     meter = env.component.meter
-    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    await env.db.run(lambda c: _agent_row(c, agent_id))
     for day, hour, minute in ((25, 23, 59), (26, 0, 0), (31, 23, 59)):
         clock.now = datetime(2026, 10, day, hour, minute, tzinfo=zone)
         await _call(meter, _spec(agent_id), 1_000_000)
@@ -815,7 +760,7 @@ async def test_a_budget_below_the_spend_of_today_refuses_the_next_call(
     is refused until the next day or a higher budget."""
     env = await providers_env(clock=Clock(), agent_daily_budget_usd=5.0)
     agent_id = "a" * 32
-    await env.db.run(lambda c: _agent_row(c, agent_id, None))
+    await env.db.run(lambda c: _agent_row(c, agent_id))
     meter = env.component.meter
     budget: list[float] = [5.0]
 
@@ -851,12 +796,11 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
     env = await providers_env(
         agent_daily_budget_usd=2.0, installation_daily_budget_usd=5.0
     )
-    parent, child, other, gone = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+    one, two, other, gone = "a" * 32, "b" * 32, "c" * 32, "d" * 32
 
     def insert(conn: sqlite3.Connection) -> None:
-        for agent_id, up in ((parent, None), (child, parent), (other, None)):
-            _agent_row(conn, agent_id, up)
-        _agent_row(conn, gone, None)
+        for agent_id in (one, two, other, gone):
+            _agent_row(conn, agent_id)
         with conn:
             conn.execute(
                 "UPDATE agents SET deleted_at = ? WHERE id = ?",
@@ -866,7 +810,7 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
     await env.db.run(insert)
     meter = env.component.meter
     usage = TokenUsage(input_tokens=1_000_000)
-    for agent_id in (parent, child):
+    for agent_id in (one, one, two):
         async with meter.call(_spec(agent_id), usage) as call:
             call.complete(usage)
     held = await meter.reserve(_spec(other), 100_000_000_000, priced=True)
@@ -875,7 +819,7 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
     assert data["day"] == meter.today()
     assert data["resets_at"] == meter.resets_at(meter._clock()).isoformat()
     by_id = {a["agent_id"]: a for a in data["agents"]}
-    assert set(by_id) == {parent, child, other}
+    assert set(by_id) == {one, two, other}
     for agent_id, entry in by_id.items():
         state = await meter.budget_state(agent_id)
         assert entry == {
@@ -885,7 +829,7 @@ async def test_the_budgets_of_all_agents_agree_with_the_budget_check(
             "reserved_usd": float(state.reserved_usd),
             "budget_usd": 2.0,
         }
-    assert by_id[parent]["spent_usd"] == 2 * by_id[child]["spent_usd"] > 0
+    assert by_id[one]["spent_usd"] == 2 * by_id[two]["spent_usd"] > 0
     assert by_id[other]["reserved_usd"] == 0.1
     whole = await meter.budget_state("harness:machine")
     assert data["harnesses"]["machine"] == {

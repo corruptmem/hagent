@@ -1,6 +1,6 @@
 """The ``peer`` tools: messages to peer agents (task-55, ADR 2026-11-24).
 
-A **peer** is another top-level agent that the core of this agent lists in
+A **peer** is another agent that the core of this agent lists in
 ``peers.send_to``. A message is a short text. It starts an invocation of
 the receiver with the source ``peer``. Nothing waits for an answer: the
 receiver answers, if it wants to, with a message of its own.
@@ -13,7 +13,7 @@ The tools:
 
 Scope: the sender is the invocation agent, never a model argument.
 ``authorize`` runs every check of the peer service (``PeerService.check``):
-both cores allow the pair, the receiver is a live top-level agent and is
+both cores allow the pair, the receiver is a live agent and is
 on, the depth limit and the rate limit. It submits nothing. Only ``run``
 reaches ``PeerService.send``, which runs the checks again under its lock
 before the submit.

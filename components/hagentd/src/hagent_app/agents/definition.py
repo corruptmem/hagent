@@ -772,11 +772,11 @@ class OnFailure(_Model):
 class Peers(_Model):
     """Messages between peer agents (task-55, ADR 2026-11-24).
 
-    A **peer** is another top-level agent (not a sub-agent). A message goes
+    A **peer** is another agent. A message goes
     from a sender to a receiver only when the sender lists the receiver in
     ``send_to`` and the receiver lists the sender in ``accept_from``. The
     lists hold agent IDs; the agents store refuses an ID that names no
-    agent, the agent itself or a sub-agent.
+    agent or the agent itself.
 
     - ``max_depth``: the most messages in one chain. A message that an
       invocation from another source sends has depth 1. A message that a
@@ -805,9 +805,6 @@ class Guardrails(_Model):
     - ``max_model_calls``: the most model calls of handlers in one
       invocation. ``None`` (the default) sets no limit for one invocation:
       the daily budget still applies (task-52).
-    - ``sub_agent_depth``: the nesting depth of sub-agents. 0 means that
-      the agent cannot create sub-agents. A depth of 1 or more needs
-      ``budget.daily_usd``.
     - ``max_outputs``: the most managed outputs that the agent defines with
       the ``/outputs`` routes (task-64).
     - ``max_ha_changes``: the most HA service and admin changes in 60 s.
@@ -823,12 +820,11 @@ class Guardrails(_Model):
       platforms. Empty (the default) permits each key or platform.
 
     The app enforces the limits outside the agent (task-51.4,
-    ``guardrails/``). Task-51.5 enforces ``sub_agent_depth``.
+    ``guardrails/``).
     """
 
     max_chain_depth: int = Field(default=10, ge=1, le=50)
     max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
-    sub_agent_depth: int = Field(default=0, ge=0, le=3)
     max_outputs: int = Field(default=100, ge=0, le=500)
     max_ha_changes: int | None = Field(
         default=None, ge=0, le=600, exclude_if=lambda value: value is None
@@ -1132,6 +1128,8 @@ REMOVED_FIELDS = (
     # TASK-255.4: the fields that only the pipeline harness read.
     "guardrails.max_pipeline_changes_per_day",
     "guardrails.rollback",
+    # TASK-255.3: nothing makes a sub-agent in the app.
+    "guardrails.sub_agent_depth",
     "history",
     "models.summary",
     "retrieval",
@@ -1273,11 +1271,6 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
             msg = _not_a_field("machine.limits", self.kind)
-            raise ValueError(msg)
-        if self.guardrails.sub_agent_depth >= 1 and self.budget.daily_usd is None:
-            # The spend of sub-agents counts toward this budget (task-51.5):
-            # it must be a value, not the default of the settings.
-            msg = "an agent that can have sub-agents needs its own daily budget"
             raise ValueError(msg)
         skill_names = [s.name for s in self.skills]
         if len(set(skill_names)) != len(skill_names):

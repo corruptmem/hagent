@@ -763,7 +763,7 @@ async def test_invoke_errors_pass_the_router_code(env: Env) -> None:
         {"agent_id": "a", "on_timeout": "later"},
         {"agent_id": "a", "data": [1]},
         {"agent_id": "a", "source": "assist"},
-        # Only a parent agent sends this source (task-51.5).
+        # A removed source (TASK-255.3).
         {"agent_id": "a", "source": "parent"},
         {"agent_id": "a", "attachments": [{"name": "x", "mime_type": "image/png"}]},
         {
