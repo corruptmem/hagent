@@ -78,7 +78,7 @@ pre-commit hooks.
 
 ## Checks
 
-Run `mise run check` before you commit. It runs:
+The landing runs the full check, `mise run check`. It runs:
 
 - `ruff check` and `ruff format --check`: lint, static analysis (including
   security rules) and formatting.
@@ -94,6 +94,16 @@ Run `mise run check` before you commit. It runs:
 pre-commit runs ruff and ty on each commit, and eslint, prettier and tsc
 when a commit changes `components/web/`. ty is a fast type checker. Strict mypy
 runs only in `mise run check`. `docs/tooling.md` gives the reason.
+
+### When to write a test
+
+- Write one test for a new rule of the product, at the lowest layer that proves it. First look for a test that you can extend.
+- Approval, scope, secrets, budget, lost data, migrations of real data, the link and the channel always need a test.
+- Write no test for texts, labels, layout, log lines, documents, mocks, private helpers or what a type check proves.
+- Use two edge values, not a long table. Delete the tests of a removed feature.
+- A test costs at most 1 CPU second. A real process, git, HA or app start needs a reason.
+- An agent runs only the test files of its change, one time. The landing runs the full check.
+- The full check fails above the bounds in `scripts/check_bounds.json` plus 10 %. Delete first. A higher bound needs a reason in the commit.
 
 ## CHANGELOG, migrations and releases
 

@@ -65,12 +65,13 @@ run = ["uv run ruff format .", "uv run ruff check --fix ."]
 description = "Static type checking"
 run = "uv run mypy"
 
-# pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default
-# 14). Each worker gets its own folder under the base temp folder. Set
-# HAGENT_TEST_WORKERS=0 to run in one process.
+# pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default 8:
+# the start of each worker costs about 35 CPU seconds). Each worker gets its own
+# folder under the base temp folder. Set HAGENT_TEST_WORKERS=0 to run in one
+# process.
 [tasks.test]
 description = "Run tests"
-run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-14} --dist worksteal"
+run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-8} --dist worksteal"
 
 # The HA integration has its own uv project
 # (components/integration/pyproject.toml), because HA Core pins conflict with
@@ -87,7 +88,7 @@ depends = ["test-integration-ha2610", "test-integration-ha2611"]
 [tasks.test-integration-ha2610]
 hide = true
 dir = "components/integration"
-run = "uv run python -m pytest -p short_stacks -n ${HAGENT_INTEGRATION_WORKERS:-8} --dist worksteal"
+run = "uv run python -m pytest -p short_stacks -n ${HAGENT_INTEGRATION_WORKERS:-4} --dist worksteal"
 
 [tasks.test-integration-ha2611]
 hide = true
@@ -208,8 +209,13 @@ description = "Release X.Y.Z: collect docs/changes/ into CHANGELOG.md and set VE
 usage = 'arg "<version>" help="The new version, X.Y.Z"'
 run = 'uv run python scripts/release.py "$usage_version"'
 
+# scripts/check.py fails when the CPU time or the test lines grow too much.
 [tasks.check]
 description = "Run every check that CI and pre-commit run"
+run = "python3 scripts/check.py"
+
+[tasks.check-parts]
+hide = true
 depends = [
   "lint",
   "check-agent",
