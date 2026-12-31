@@ -124,7 +124,7 @@ The machine owns its copy of the agent. `/srv/agent` is a git repository with on
 commit, which names the release. The agent can change each file, and hagent never
 changes them. So a new release changes only new machines.
 `agentd/src/agent_cli/instructions.md` has the safe steps for a change of its program, and
-the skill `own-code` explains them.
+the skill `own-code` has the details.
 
 ### The two programs
 
@@ -184,12 +184,14 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
   its repairs. An invocation also obeys the deadline of its caller. An item that comes
   back after a failure starts a new turn. `--max-cost` holds for the whole session, also
   after a restart. No model call starts past it, so the cost can pass it only by the
-  calls that already run. A call that runs counts with the most that it can cost. When
+  calls that already run. A call that runs counts with the most that it can cost, at the
+  highest price of the model. After its end, its real cost counts. When
   another call then has no room, it waits for the end of the first one. A model with no
   known price gets no call when there is a cost limit. This also applies when the app
   gives `null` as the price.
 - **The cost.** The charge that OpenRouter reports counts first. Else the tokens count
-  with the highest price of the model. A charge of 0 for a model with a price also counts
+  with the price of the model for the size of the call (`price_tiers` in `GET /self`). An
+  older app gives only the highest price. A charge of 0 for a model with a price also counts
   the tokens. With a cost limit, a call with no known end, or with no number for its
   input, counts with the most that it can cost. When the process dies in a call, the
   session starts no new call until you give a higher `--max-cost`. Without a limit,
@@ -285,8 +287,11 @@ skill:
    is off until the operator switches it on.
 2. Name each file of the skill in `image/tests/test_content.py`.
 
-Do not name a skill in `instructions.md`. The program adds a line for each skill that is on
-(`metadata.py`), so the agent never hears of one that the operator switched off. A rule that
+Do not name a skill in `instructions.md` or in another skill, because the operator can
+switch it off. The program (`metadata.py`) adds a line for each skill that is on. One more
+line names the skills that are off, and tells the agent not to load or read them. This is
+no hard limit: the files stay in the machine. When the agent tries to load a skill that is
+off, the load fails, and the steps of the chat show "Did not load the skill …". A rule that
 prevents harm belongs in `instructions.md`.
 
 ### The files of the agent
