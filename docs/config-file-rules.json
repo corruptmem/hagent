@@ -340,12 +340,25 @@
   {
    "path": "packages/a.yaml",
    "old": null,
-   "new": "a: !include ../scripts.yaml\nb: !include_dir_named parts\n",
+   "new": "a: !include x.yaml\nb: !include_dir_named parts\n",
    "code": null,
    "targets": [
     "packages/parts",
-    "scripts.yaml"
+    "packages/x.yaml"
    ]
+  },
+  {
+   "path": "packages/a.yaml",
+   "old": null,
+   "new": "a: !include ../scripts.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "packages/a.yaml",
+   "old": "a: !include ../scripts.yaml\n",
+   "new": "a: !include ../scripts.yaml\nb: 1\n",
+   "code": null,
+   "targets": []
   },
   {
    "path": "packages/a.yaml",

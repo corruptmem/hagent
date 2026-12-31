@@ -97,7 +97,7 @@ async def test_a_write_starts_no_action_of_ha(
     hass.bus.async_listen("call_service", calls.append)
 
     async def passed(_self: ConfigFiles, _work: Path, _env: Any) -> Json:
-        lists = ("loaded", "unchecked", "problems", "back", "missed")
+        lists = ("asked", "loaded", "unchecked", "problems", "back", "missed")
         found: Json = {name: [] for name in lists}
         return {**found, "changed": {"logger": [""]}, "fatal": None, "known": True}
 

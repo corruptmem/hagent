@@ -199,18 +199,13 @@ def include_target(parts: tuple[str, ...], tag: str, value: str) -> tuple[str, .
     if value.startswith(("/", "~")) or "\\" in value:
         msg = f"{name}: an include must name a path below the config folder"
         raise RuleError("closed_include", msg)
-    found = list(parts[:-1])
-    for part in value.split("/"):
-        if part in {"", "."}:
-            continue
-        if part != "..":
-            found.append(part)
-        elif found:
-            found.pop()
-        else:
-            msg = f"{name}: the include leaves the config folder"
-            raise RuleError("closed_include", msg)
-    target = tuple(found)
+    names = [part for part in value.split("/") if part not in {"", "."}]
+    if ".." in names:
+        # HA opens each folder on the way. So one that is not there breaks the include,
+        # also when the next part is "..".
+        msg = f"{name}: a new include cannot use .."
+        raise RuleError("closed_include", msg)
+    target = (*parts[:-1], *names)
     if not target:
         msg = f"{name}: the include would load the whole config folder"
         raise RuleError("closed_include", msg)

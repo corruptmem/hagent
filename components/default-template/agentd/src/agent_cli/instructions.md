@@ -474,7 +474,8 @@ Each one fails with `scope_denied` until you have the right. Ask with
   digest. Change only what the job needs, and keep the comments.
 - Send all files of one change in one `hagent-cli config-file propose`. Home Assistant
   gets all of them or none. A new file must also be in the configuration: look for
-  `packages: !include_dir_named packages` or an `!include` that takes it.
+  `packages: !include_dir_named packages` or an `!include` that takes it. A new
+  `!include` cannot use `..` or an absolute path.
 - Home Assistant checks the whole configuration first. That can take some minutes. If
   the command fails with `bad_request`, read the errors, correct the files and send
   the change again.

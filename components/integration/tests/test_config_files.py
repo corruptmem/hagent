@@ -20,7 +20,9 @@ import pytest
 from custom_components.hagent import config_check, config_files, config_rules
 from custom_components.hagent.config_files import ConfigFiles
 from custom_components.hagent.config_rules import RuleError, digest
+from homeassistant import loader
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 RULES = json.loads(
     (Path(__file__).resolve().parents[3] / "docs" / "config-file-rules.json").read_text(
@@ -56,6 +58,7 @@ def make_folder(hass: HomeAssistant, root: Path) -> Path:
     }
     for name, text in texts.items():
         (root / name).write_text(text)
+    (root / "scripts.yaml").chmod(0o600)
     hass.config.config_dir = str(root)
     return root
 
@@ -67,7 +70,7 @@ def files(hass: HomeAssistant, folder: Path) -> ConfigFiles:
 
 def answer(**fields: Any) -> Json:
     """The result of a check with no problem."""
-    lists = ("loaded", "unchecked", "problems", "back", "missed")
+    lists = ("asked", "loaded", "unchecked", "problems", "back", "missed")
     found: Json = {name: [] for name in lists}
     return {**found, "changed": {}, "fatal": None, "known": True, **fields}
 
@@ -99,7 +102,9 @@ async def write(
 
 
 def tree(root: Path) -> dict[str, str]:
-    """Each file outside the folder of hagent."""
+    """Each file outside the folder of hagent. ``scripts.yaml`` stays private."""
+    scripts = root / "scripts.yaml"
+    assert not scripts.exists() or scripts.stat().st_mode & 0o777 == 0o600
     return {
         str(p.relative_to(root)): p.read_text()
         for p in sorted(root.rglob("*"))
@@ -201,11 +206,11 @@ async def test_a_folder_that_becomes_a_symlink(
     }[moment]
     real = getattr(owner, name)
 
-    def swap(*args: Any) -> Any:
+    def swap(*args: Any, **kwargs: Any) -> Any:
         if not moved.exists():
             shutil.move(folder / "packages", moved)
             (folder / "packages").symlink_to(outside)
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(owner, name, swap)
     result = await write(
@@ -326,6 +331,45 @@ async def test_a_repair_has_no_undo(
     assert (await write(files, repair, ident="operation-2", **reason))[
         "state"
     ] == "done"
+
+
+async def test_a_file_that_comes_back_stays_private(
+    files: ConfigFiles,
+    folder: Path,
+    no_check: list[Json],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An undo gives a deleted file its mode and its owner back. When it cannot, no
+    other group gets a right."""
+    path = folder / "scripts.yaml"
+
+    def refuse(*_args: Any) -> None:
+        raise PermissionError
+
+    async def delete_and_undo(number: int) -> int:
+        await write(files, edit("scripts.yaml", "{}\n", None), ident=f"delete-{number}")
+        assert not path.exists()
+        back = edit("scripts.yaml", None, "{}\n")
+        done = await write(files, back, ident=f"put-back-{number}", undo=True)
+        assert done["state"] == "done"
+        assert "owners" not in done
+        return path.stat().st_mode & 0o777
+
+    path.chmod(0o640)
+    assert await delete_and_undo(1) == 0o640
+    monkeypatch.setattr(os, "fchown", refuse)
+    owner = os.getgid()
+    for number, mode, after in ((2, 0o640, 0o600), (3, 0o644, 0o644)):
+        path.chmod(mode)
+        with pytest.MonkeyPatch.context() as patch:
+            real = config_files.Folder.look
+
+            def look(*args: Any, real: Any = real) -> Any:
+                found = real(*args)
+                return found and (found[0], (*found[1][:2], owner + 1))
+
+            patch.setattr(config_files.Folder, "look", look)
+            assert await delete_and_undo(number) == after
 
 
 # --------------------------------------------------- a stop in the middle
@@ -509,7 +553,7 @@ async def test_a_third_content_after_a_stop(hass: HomeAssistant, folder: Path) -
         "id": "operation-1",
         "boot": first.boot,
         "decision": config_files.COMMIT,
-        "files": [e.to_json() for e in edits],
+        "files": [e.to_journal() for e in edits],
         "result": {"state": "done", "restart": []},
     }
     with first._work() as work:
@@ -595,7 +639,7 @@ def read_copy(
         values.folder = str(work / "after")
         copy = read(str(work / "after/configuration.yaml"))
     for e in edits:
-        folder.bring(e.parts, e.old, e.new)
+        folder.bring(e)
     return copy, read(str(root / "configuration.yaml")), values.missed
 
 
@@ -621,6 +665,11 @@ def test_the_check_reads_the_changed_files(tmp_path: Path) -> None:
         assert copy == real
         assert "7" in str(copy)
         assert "8" in str(copy)
+    # HA cannot go through a folder that is not there, also when ".." comes next.
+    text = "x: !include {}/../rows/one.yaml\n"
+    read_copy(root, text.format("rows"))
+    with pytest.raises(HomeAssistantError, match="gone"):
+        read_copy(root, text.format("gone"))
 
 
 @pytest.mark.parametrize("kind", ["folder", "file", "parent"])
@@ -677,9 +726,17 @@ async def test_the_real_check(
     that HA does not run already."""
     found = {"all": ["homeassistant", "input_boolean", "input_number"], "custom": []}
     monkeypatch.setattr(ConfigFiles, "_loaded", lambda _self: found)
+    # HA gives the tag this value, and not the default. The check must do the same. A
+    # variable in a comment or in a file that HA does not load is of no interest.
+    monkeypatch.setenv("EXAMPLE_MIN", SECRET)
+    monkeypatch.setenv("SUPERVISOR_TOKEN", SECRET)
+    tag = '!env_var " EXAMPLE_MIN 1"'
+    number = f"input_number:\n  a:\n    name: {tag}\n    min: 1\n    max: 5\n"
+    (folder / "packages/a.yaml").write_text(number)
+    (folder / "old.yaml").write_text("a: !env_var SUPERVISOR_TOKEN\n")
     before, mark = tree(folder), custom(folder, "exampletest")
-    number = "input_number:\n  a:\n    min: !secret pw\n    max: 5\n"
-    bad = {"op": "check", "files": [edit("packages/a.yaml", None, number)]}
+    new = number.replace("min: 1", f"min: {tag}")
+    bad = {"op": "check", "files": [edit("packages/a.yaml", number, new)]}
     with pytest.raises(RuleError) as err:
         await files.handle(bad, lambda: True)
     assert err.value.code == "invalid"
@@ -706,40 +763,55 @@ async def test_the_real_check(
     assert not list((folder / ".storage/hagent_files").glob("check-*"))
 
 
-def test_the_code_that_ha_runs(files: ConfigFiles) -> None:
-    """A custom integration can have the name of one of HA. Then it is new code."""
-    files._hass.config.components.add("sensor.exampleplatform")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(sys.modules, "custom_components.examplecode.sensor", sys)
-        guard = config_check.Guard(files._loaded())
+def test_the_code_that_ha_runs(
+    files: ConfigFiles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only what is set up. A dialog of HA imports a module of an integration that a
+    person did not add yet. A custom integration can have the name of one of HA."""
+    hass = files._hass
+    hass.config.components.update({"sensor.exampleplatform", "examplecustom"})
+    monkeypatch.setitem(sys.modules, "custom_components.exampledialog", sys)
+    for name in ("exampleplatform", "examplecustom", "exampledialog"):
+        one = object.__new__(loader.Integration)
+        package = (
+            "homeassistant.components" if "platform" in name else "custom_components"
+        )
+        one.pkg_path = f"{package}.{name}"
+        hass.data[loader.DATA_INTEGRATIONS][name] = one
+    guard = config_check.Guard(files._loaded())
     for domain, built_in, closed in (
         ("exampleplatform", True, False),
         ("exampleplatform", False, True),
-        ("examplecode", False, False),
+        ("examplecustom", False, False),
+        ("exampledialog", False, True),
         ("exampleother", True, True),
     ):
-        one: Any = SimpleNamespace(domain=domain, is_built_in=built_in)
-        assert guard.closed(one) is closed, domain
+        asked: Any = SimpleNamespace(domain=domain, is_built_in=built_in)
+        assert guard.closed(asked) is closed, domain
 
 
 async def test_the_process_gets_no_token(
-    files: ConfigFiles,
-    folder: Path,
-    no_check: list[Json],
-    monkeypatch: pytest.MonkeyPatch,
+    files: ConfigFiles, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """It gets a few variables, and the ones that the configuration names."""
+    """It gets a few variables, and the ones that the tags of the configuration use."""
     for name in ("SUPERVISOR_TOKEN", "OTHER_KEY", "HEAT_NAME"):
         monkeypatch.setenv(name, SECRET)
-    (folder / "packages/env.yaml").write_text("a: !env_var HEAT_NAME x\n")
+    wanted, seen = ["HEAT_NAME", "NOT_THERE"], []
+
+    async def check(_self: ConfigFiles, work: Path, env: Mapping[str, str]) -> Json:
+        known = json.loads((work / "request.json").read_text())["known"]
+        seen.append([k for k, v in env.items() if v == SECRET])
+        return answer() if known == wanted else {"asked": wanted}
+
+    monkeypatch.setattr(ConfigFiles, "_run_check", check)
     await write(files, edit("packages/heat.yaml", HEAT, HEAT2))
-    env = no_check[0]["env"]
-    assert [k for k, v in env.items() if v == SECRET] == ["HEAT_NAME"]
+    assert seen == [[], ["HEAT_NAME"]]
     # A token never goes to the process. Then there is no check, and no change.
-    (folder / "packages/env.yaml").write_text("a: !env_var SUPERVISOR_TOKEN\n")
+    wanted = ["SUPERVISOR_TOKEN"]
     result = await write(files, edit("notes.yaml", None, "a: 1\n"), ident="operation-2")
     assert result["code"] == "invalid"
     assert SECRET not in result["message"]
+    assert seen[2:] == [[]]
 
 
 def test_the_texts_of_the_problems() -> None:

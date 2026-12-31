@@ -4334,8 +4334,8 @@ integration touches no file.
   databases and the logs.
 - Each path with `..`, and each symlink.
 
-A change cannot add an `!include` of a closed path or an `!env_var`. One that the file
-has already can stay.
+A change cannot add an `!env_var`, an `!include` of a closed path or an `!include` with
+`..`. One that the file has already can stay.
 Without this rule, a change could show a closed file in HA. `automations.yaml` is
 read-only here: the routes of section 5.17 change it.
 
@@ -4356,14 +4356,17 @@ does not run the check, and a bad file never gets into the live folder.
 code has the rights of HA: it can read each file, write each file and use the network. The
 rules below keep it small, but they do not lock the code in:
 
-- Before the approval, the check imports only integrations whose code runs in HA already.
-  It never imports a custom component that HA did not load. `unchecked` names each
+- Before the approval, the check imports only integrations that are set up in HA. It is
+  not sufficient that HA imported a module of an integration, for example for the dialog
+  that adds it. `unchecked` names each
   integration that it left out. The agent gets this list, and the card shows it.
 - After the approval and before the write, the check runs again, with each integration. So
   an approval of a change that adds an integration also starts the code of this
   integration, as a restart of HA does.
 - The process gets a small list of environment variables: the paths, the language, the time
-  zone and the variables that an `!env_var` of the configuration names. It never gets
+  zone and the variables that an `!env_var` of the configuration names. The loader of HA
+  finds these tags in the files that it loads. So the check uses the same value as HA, and
+  a file that HA does not load has no effect. The process never gets
   `SUPERVISOR_TOKEN` or `HASSIO_TOKEN`. A configuration that uses one of these tokens gets
   no change.
 - The process can use 1024 MiB of memory for its data, and 180 s.
@@ -4371,7 +4374,8 @@ rules below keep it small, but they do not lock the code in:
 **The copy.** Each step of the copy goes over an open folder and follows no symlink. So a
 folder that another program replaces with a symlink cannot lead a write out of the copy.
 The tags `!include` and `!include_dir_...` read the copy, also with an absolute path or
-with `..`. When a tag reaches a changed file in another way, for example over a symlink,
+with `..`. The check goes through each part of the path, as HA does. So a folder that is
+not there breaks the path, also when the next part is `..`. When a tag reaches a changed file in another way, for example over a symlink,
 the check cannot see the change. The change then fails with `bad_request`.
 
 - The change fails when the configuration after it has a problem that it did not have
@@ -4417,8 +4421,8 @@ the event `file_change_refused`.
 **The write.** One write runs at a time, for all agents. The integration writes all
 files or none:
 
-1. It writes a **journal** to the disk: the old and the new contents, and the decision
-   `commit`.
+1. It writes a **journal** to the disk: the old and the new contents, the mode and the
+   owner of each file, and the decision `commit`.
 2. It writes each new file next to its target, then renames it.
 3. It writes the result, then deletes the journal.
 
@@ -4436,6 +4440,12 @@ The journal is the only truth about a write that did not end:
   the others get the old one. The approval fails with `conflict`. A repair issue in HA
   names the files.
 - The app says that nothing is written only when no file has the change.
+
+**The mode and the owner.** Each file keeps its mode, its user and its group. A deleted
+file gets them back when a write fails, and at an undo. When HA has no right to set the
+owner, the file belongs to HA. Its group and all others then get only the rights that both
+had, and the log of HA has a warning. When the integration does not know the old mode at an
+undo, only HA can read the file.
 
 **No answer.** The app stores the operation before it calls HA. When no answer comes,
 the card shows `writing`. The app asks the integration for the result of this
@@ -4455,7 +4465,7 @@ check. So the integration looks at the undo before it accepts a proposal:
 
 - It refuses a change when the limits or the rules for the content would refuse the undo.
   Examples: the old contents are more than 1 MiB together, or the change removes an
-  `!env_var` that no change can add again. The agent gets the reason.
+  `!env_var` or an `!include` with `..`, which no change can add again. The agent gets the reason.
 - A **repair** is a change that removes a problem of the configuration. Its undo would bring
   the problem back, and the check would refuse it. A repair is possible, but it has no undo.
   `no_undo` gives the reason. The card shows it before the approval, and has no Undo after

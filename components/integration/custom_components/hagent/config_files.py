@@ -17,8 +17,8 @@ during a call. The rename uses the same open folder.
    both with HA in a process of its own (``config_check.py``). A problem ends the
    write here: the live folder never had the change.
 3. Compare the digests again, and that no other YAML file changed meanwhile.
-4. Write the **journal** to the disk: the old and the new contents, and the decision
-   ``commit``.
+4. Write the **journal** to the disk: the old and the new contents, the mode and the
+   owner of each file, and the decision ``commit``.
 5. Write each file next to its target and rename it.
 6. Write the result, then delete the journal.
 
@@ -53,9 +53,11 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
+
+from homeassistant.loader import IntegrationNotLoaded, async_get_loaded_integration
 
 from . import config_rules as rules
 from .config_rules import RuleError
@@ -112,9 +114,12 @@ CHECK_ENV: Final = (
 )
 # The tokens of the Supervisor. No check gets them, also not for an ``!env_var``.
 NO_ENV: Final = frozenset({"SUPERVISOR_TOKEN", "HASSIO_TOKEN"})
-_ENV_TAG: Final = re.compile(rb"!env_var\s+[\"']?([A-Za-z_][A-Za-z0-9_]*)")
+# How often the check process can ask for more variables.
+MAX_ASKED: Final = 4
 _DIR: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 type Parts = tuple[str, ...]
+# The mode, the user and the group of a file.
+type Owner = tuple[int, int, int]
 
 
 class PendingError(Exception):
@@ -128,6 +133,8 @@ class Edit:
     parts: Parts
     old: str | None
     new: str | None
+    # What the file has now, or what an undo gives it. ``None`` for a new file.
+    owner: Owner | None = None
 
     @property
     def path(self) -> str:
@@ -136,9 +143,8 @@ class Edit:
     def to_json(self) -> dict[str, Any]:
         return {"path": self.path, "old": self.old, "new": self.new}
 
-    def back(self) -> Edit:
-        """The undo of this edit."""
-        return Edit(self.parts, self.new, self.old)
+    def to_journal(self) -> dict[str, Any]:
+        return {**self.to_json(), "owner": self.owner}
 
 
 class Folder:
@@ -172,17 +178,17 @@ class Folder:
 
     def read(self, parts: Parts) -> str | None:
         """The text of the file, or ``None``. Raise ``RuleError``."""
-        found = self._read(parts)
+        found = self.look(parts)
         return None if found is None else found[0]
 
-    def _read(self, parts: Parts) -> tuple[str, os.stat_result] | None:
+    def look(self, parts: Parts) -> tuple[str, Owner] | None:
         try:
             with self.parent(parts) as folder:
                 return self._read_in(folder, parts)
         except FileNotFoundError:
             return None
 
-    def _read_in(self, folder: int, parts: Parts) -> tuple[str, os.stat_result] | None:
+    def _read_in(self, folder: int, parts: Parts) -> tuple[str, Owner] | None:
         """Read the file in its open folder."""
         try:
             # A pipe must not hold the thread.
@@ -200,30 +206,31 @@ class Folder:
             msg = f"{'/'.join(parts)} has more than {rules.MAX_FILE_BYTES} bytes"
             raise RuleError("too_large", msg)
         try:
-            return data.decode("utf-8"), info
+            owner = (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
+            return data.decode("utf-8"), owner
         except UnicodeDecodeError:
             msg = f"{'/'.join(parts)} is not UTF-8 text"
             raise RuleError("invalid", msg) from None
 
-    def bring(self, parts: Parts, old: str | None, new: str | None) -> None:
-        """Bring the file from ``old`` to ``new``, and wait for the disk. It can run
-        again after an error. Raise ``RuleError`` ``changed`` when the file has
-        another content."""
+    def bring(self, edit: Edit, *, back: bool = False) -> None:
+        """Bring the file to its new content, or ``back`` to its old one, and wait for
+        the disk. It can run again after an error. Raise ``RuleError`` ``changed`` when
+        the file has another content."""
+        new = edit.old if back else edit.new
         try:
-            with self.parent(parts, make=new is not None) as folder:
-                self._bring_in(folder, parts, old, new)
+            with self.parent(edit.parts, make=new is not None) as folder:
+                self._bring_in(folder, edit, new)
         except FileNotFoundError:
             if new is not None:
                 raise
             # There is no folder, so there is no file.
 
-    def _bring_in(
-        self, folder: int, parts: Parts, old: str | None, new: str | None
-    ) -> None:
+    def _bring_in(self, folder: int, edit: Edit, new: str | None) -> None:
+        parts = edit.parts
         found = self._read_in(folder, parts)
         text = None if found is None else found[0]
-        if text not in {old, new}:
-            raise _changed("/".join(parts))
+        if text not in {edit.old, edit.new}:
+            raise _changed(edit.path)
         if text != new and new is None:
             os.unlink(parts[-1], dir_fd=folder)
         elif text != new and new is not None:
@@ -233,7 +240,7 @@ class Folder:
                 with open(_open(name, flags, folder, 0o600), "wb") as file:
                     file.write(new.encode())
                     file.flush()
-                    _same_owner(file.fileno(), None if found is None else found[1])
+                    _own(file.fileno(), edit.owner if found is None else found[1])
                     os.fsync(file.fileno())
                 os.rename(name, parts[-1], src_dir_fd=folder, dst_dir_fd=folder)
             except BaseException:
@@ -283,16 +290,15 @@ class Folder:
 
     # ------------------------------------------------------------ the copies
 
-    def stage(self, work: int, edits: Sequence[Edit]) -> set[str]:
-        """Make the copies ``before`` and ``after`` in the open folder ``work``. Return
-        the names of the ``!env_var`` tags.
+    def stage(self, work: int, edits: Sequence[Edit]) -> None:
+        """Make the copies ``before`` and ``after`` in the open folder ``work``. It
+        reads no file of HA.
 
         A copy has real folders with links to the files. HA does not enter a linked
         folder in an ``!include_dir``, so a folder cannot be a link. A closed folder
         can. An edited file is a real file in both copies, and no part of its path is a
         link: each step goes over an open folder. So no write can leave the copy, also
         when another program puts a symlink into the config folder now."""
-        names: set[str] = set()
         for side in ("before", "after"):
             texts = {e.parts: e.old if side == "before" else e.new for e in edits}
             os.mkdir(side, 0o700, dir_fd=work)
@@ -300,7 +306,7 @@ class Folder:
             try:
                 source = os.open(self.root, _DIR)
                 try:
-                    _Copy(self.root, texts, names).fill(source, target, ())
+                    _Copy(self.root, texts).fill(source, target, ())
                 finally:
                     os.close(source)
                 os.mkdir(".storage", 0o700, dir_fd=target)
@@ -313,7 +319,6 @@ class Folder:
                     os.close(stores)
             finally:
                 os.close(target)
-        return names
 
     def marks(self) -> dict[Path, tuple[int, int, int]]:
         """The state of each file that the check can read, also of the secrets
@@ -336,12 +341,9 @@ class _Copy:
     """One copy of the config folder. ``texts`` has the content of each edited
     file."""
 
-    def __init__(
-        self, root: str, texts: Mapping[Parts, str | None], env: set[str]
-    ) -> None:
+    def __init__(self, root: str, texts: Mapping[Parts, str | None]) -> None:
         self._root = root
         self._texts = texts
-        self._env = env
         self._count = 0
 
     def fill(self, source: int | None, target: int, parts: Parts) -> None:
@@ -371,8 +373,6 @@ class _Copy:
                 self._folder(source, target, path)
             else:
                 os.symlink("/".join((self._root, *path)), name, dir_fd=target)
-                if name.endswith(rules.YAML_SUFFIXES) and source is not None:
-                    self._note(name, source)
         for name in sorted(ways):
             self._folder(source, target, (*parts, name))
         for name, text in files.items():
@@ -381,7 +381,6 @@ class _Copy:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
             with open(_open(name, flags, target), "wb") as file:
                 file.write(text.encode())
-            self._env.update(_env_names(text.encode()))
 
     def _folder(self, source: int | None, target: int, path: Parts) -> None:
         """Copy one folder. It is never a symlink."""
@@ -401,19 +400,6 @@ class _Copy:
             if inner is not None:
                 os.close(inner)
 
-    def _note(self, name: str, source: int) -> None:
-        """Note the ``!env_var`` tags of a file. HA follows a symlink here too."""
-        with contextlib.suppress(OSError):
-            flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
-            handle = os.open(name, flags, dir_fd=source)
-            with os.fdopen(handle, "rb") as file:
-                if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                    self._env.update(_env_names(file.read()))
-
-
-def _env_names(data: bytes) -> set[str]:
-    return {name.decode() for name in _ENV_TAG.findall(data)}
-
 
 def _open(name: str, flags: int, folder: int, mode: int = 0o600) -> int:
     """Open one entry of an open folder, and never a symlink."""
@@ -426,13 +412,57 @@ def _open(name: str, flags: int, folder: int, mode: int = 0o600) -> int:
         raise
 
 
-def _same_owner(handle: int, info: os.stat_result | None) -> None:
-    """Keep the mode and the owner of the file. A new one gets the mode that HA
-    uses."""
-    os.fchmod(handle, 0o644 if info is None else stat.S_IMODE(info.st_mode))
-    if info is not None:
-        with contextlib.suppress(PermissionError):
-            os.fchown(handle, info.st_uid, info.st_gid)
+def _own(handle: int, owner: Owner | None) -> None:
+    """Give the file its mode and its owner. A new one gets the mode that HA uses."""
+    if owner is None:
+        os.fchmod(handle, 0o644)
+        return
+    mode, user, group = owner
+    try:
+        os.fchown(handle, user, group)
+    except PermissionError:
+        info = os.fstat(handle)
+        if (info.st_uid, info.st_gid) != (user, group):
+            # The bits of the group stand for another group now. So the group and the
+            # others get only what both had.
+            both = (mode >> 3) & mode & 0o7
+            mode = mode & 0o700 | both << 3 | both
+            _LOGGER.warning(
+                "hagent cannot give a config file its owner %s:%s back. The file "
+                "belongs to Home Assistant now, with the mode %o",
+                user,
+                group,
+                mode,
+            )
+    os.fchmod(handle, mode)
+
+
+def _environment(names: set[str]) -> dict[str, str]:
+    """The environment of a check process. ``names`` are the variables that a tag of the
+    configuration uses. Raise ``RuleError`` for a token."""
+    if tokens := sorted(names & NO_ENV & os.environ.keys()):
+        msg = (
+            f"the configuration uses !env_var {tokens[0]}. hagent gives this token to "
+            "no check, so it cannot check a change"
+        )
+        raise RuleError("invalid", msg)
+    # The same hashes each time: the order of the problems must not change.
+    env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0"}
+    env |= {k: os.environ[k] for k in CHECK_ENV if k in os.environ}
+    # A tag must get the value that it gets in HA, or none.
+    for name in names:
+        env.pop(name, None)
+    return env | {k: os.environ[k] for k in names if k in os.environ}
+
+
+def _deleted(path: str, content: str) -> str:
+    """The name of a deleted file in ``owners`` of a result."""
+    return f"{rules.digest(content)} {path}"
+
+
+def _shown(result: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a result for the app."""
+    return {k: v for k, v in result.items() if k != "owners"}
 
 
 def _changed(path: str) -> RuleError:
@@ -565,7 +595,8 @@ class ConfigFiles:
             base, new = file.get("base"), file.get("content")
             if not isinstance(base, str | None) or not isinstance(new, str | None):
                 raise RuleError("bad_message", "base and content are texts or null")
-            old = self.folder.read(parts)
+            found = self.folder.look(parts)
+            old, owner = (None, None) if found is None else found
             if (None if old is None else rules.digest(old)) != base:
                 raise _changed("/".join(parts))
             if new == old:
@@ -577,7 +608,7 @@ class ConfigFiles:
                     if not self.folder.plain_target(target):
                         msg = f"the include of {'/'.join(target)} goes over a symlink"
                         raise RuleError("closed_include", msg)
-            edit = Edit(parts, old, new)
+            edit = Edit(parts, old, new, owner)
             if edits.setdefault(edit.path.casefold(), edit) is not edit:
                 raise RuleError("bad_message", f"{edit.path} is there two times")
         if total > rules.MAX_CHANGE_BYTES:
@@ -615,21 +646,15 @@ class ConfigFiles:
         return reason
 
     def _loaded(self) -> dict[str, list[str]]:
-        """The integrations whose code runs in this HA. ``custom`` names the ones
-        that are no part of HA."""
-        found: dict[str, set[str]] = {
-            "homeassistant.components": set(),
-            "custom_components": set(),
-        }
-        for module in tuple(sys.modules):
-            for package, names in found.items():
-                if module.startswith(f"{package}."):
-                    names.add(module.removeprefix(f"{package}.").split(".")[0])
-        parts = {p for c in self._hass.config.components for p in c.split(".")}
-        return {
-            "all": sorted(parts | found["homeassistant.components"]),
-            "custom": sorted(found["custom_components"]),
-        }
+        """The integrations that this HA has set up. ``custom`` names the ones that are
+        no part of HA. An integration is not there when HA only imported a module of
+        it, for example for the dialog that adds it."""
+        found: dict[bool, set[str]] = {True: set(), False: set()}
+        for name in {p for c in self._hass.config.components for p in c.split(".")}:
+            with contextlib.suppress(IntegrationNotLoaded):
+                one = async_get_loaded_integration(self._hass, name)
+                found[one.is_built_in].add(name)
+        return {"all": sorted(found[True]), "custom": sorted(found[False])}
 
     async def _check(self, msg: Mapping[str, Any]) -> dict[str, Any]:
         """Check a change that nobody approved yet. It writes nothing, and it runs no
@@ -742,7 +767,11 @@ class ConfigFiles:
         undo, seen = msg.get("undo") is True, msg.get("no_undo")
         marks = await self._thread(self.folder.marks)
         edits = await self._thread(self._edits, msg.get("files"))
-        broken = None if undo else await self._thread(self._way_back, edits)
+        broken = None
+        if undo:
+            edits = await self._thread(self._owned, edits)
+        else:
+            broken = await self._thread(self._way_back, edits)
         facts = await self._checked(edits, None, broken)
         if marks != await self._thread(self.folder.marks):
             text = (
@@ -758,6 +787,23 @@ class ConfigFiles:
             raise RuleError(OPTION_OFF, OPTION_OFF_TEXT)
         return edits, facts
 
+    def _owned(self, edits: list[Edit]) -> list[Edit]:
+        """An undo gives a deleted file its old mode and owner back."""
+        with self._disk, self._work() as work:
+            results = list(self._results(work).values())
+        found = []
+        for edit in edits:
+            if edit.old is None and edit.new is not None:
+                name = _deleted(edit.path, edit.new)
+                owner = next(
+                    (r["owners"][name] for r in results[::-1] if name in r["owners"]),
+                    # Nobody knows who could read the file. So only HA can now.
+                    (0o600, os.getuid(), os.getgid()),
+                )
+                edit = replace(edit, owner=tuple(owner))  # noqa: PLW2901
+            found.append(edit)
+        return found
+
     # ----------------------------------------------------------- the check
 
     async def _checked(
@@ -770,12 +816,15 @@ class ConfigFiles:
         integrations that it can load, ``None`` stands for all. ``broken`` is the
         result of ``_way_back``. Return what must load again. Raise ``RuleError``
         ``invalid``."""
-        name = f"check-{uuid.uuid4().hex}"
-        try:
-            env = await self._thread(self._copies, name, edits, loaded)
-            found = await self._run_check(Path(self.folder.root, WORK, name), env)
-        finally:
-            await asyncio.shield(self._thread(self._clean, name))
+        known: set[str] = set()
+        for _ in range(MAX_ASKED):
+            found = await self._one_check(edits, loaded, known)
+            if not found["asked"]:
+                break
+            known.update(found["asked"])
+        else:
+            msg = "the check of Home Assistant always asks for more variables"
+            raise RuleError("check_failed", msg)
         if missed := found["missed"]:
             msg = (
                 "hagent cannot check this change. A tag of the configuration reaches "
@@ -790,6 +839,18 @@ class ConfigFiles:
             broken = "an undo would bring this problem back: " + found["back"][0]
         return {**self._activation(edits, found), "no_undo": broken}
 
+    async def _one_check(
+        self, edits: list[Edit], loaded: Mapping[str, list[str]] | None, known: set[str]
+    ) -> dict[str, Any]:
+        """The result of one check process. It gets the variables of ``known``."""
+        env = _environment(known)
+        name = f"check-{uuid.uuid4().hex}"
+        try:
+            await self._thread(self._copies, name, edits, loaded, sorted(known))
+            return await self._run_check(Path(self.folder.root, WORK, name), env)
+        finally:
+            await asyncio.shield(self._thread(self._clean, name))
+
     @contextlib.contextmanager
     def _work(self) -> Iterator[int]:
         """The open folder of hagent. No part of its path is a symlink."""
@@ -797,9 +858,13 @@ class ConfigFiles:
             yield work
 
     def _copies(
-        self, name: str, edits: list[Edit], loaded: Mapping[str, list[str]] | None
-    ) -> dict[str, str]:
-        """Make the folder of one check. Return the environment of its process."""
+        self,
+        name: str,
+        edits: list[Edit],
+        loaded: Mapping[str, list[str]] | None,
+        known: list[str],
+    ) -> None:
+        """Make the folder of one check."""
         folder = f"{self.folder.root}/{WORK}/{name}"
         request = {
             "live": self.folder.root,
@@ -808,24 +873,16 @@ class ConfigFiles:
             "paths": [e.path for e in edits],
             "templates": [e.path for e in edits if e.path.endswith(".jinja")],
             "loaded": loaded,
+            "known": known,
         }
         with self._work() as work:
             os.mkdir(name, 0o700, dir_fd=work)
             stage = _open(name, _DIR, work)
             try:
-                names = self.folder.stage(stage, edits)
+                self.folder.stage(stage, edits)
                 _save(stage, "request.json", request)
             finally:
                 os.close(stage)
-        if tokens := sorted(names & NO_ENV & os.environ.keys()):
-            msg = (
-                f"the configuration uses !env_var {tokens[0]}. hagent gives this token "
-                "to no check, so it cannot check a change"
-            )
-            raise RuleError("invalid", msg)
-        env = {k: os.environ[k] for k in (*CHECK_ENV, *names) if k in os.environ}
-        # The same hashes each time: the order of the problems must not change.
-        return {**env, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0"}
 
     def _clean(self, name: str) -> None:
         with contextlib.suppress(OSError, RuleError), self._work() as work:
@@ -928,7 +985,7 @@ class ConfigFiles:
         with self._disk, self._work() as work:
             found: dict[str, Any] | None = self._results(work).get(ident)
             if found is not None:
-                return found
+                return _shown(found)
             journal = _load(work, JOURNAL)
         if journal is not None and journal["id"] == ident:
             return {"state": "pending"}
@@ -937,7 +994,7 @@ class ConfigFiles:
     def _keep(self, ident: str, result: Mapping[str, Any]) -> None:
         with self._disk, self._work() as work:
             results = self._results(work)
-            results[ident] = dict(result)
+            results[ident] = {"owners": {}, **result}
             while len(results) > MAX_RESULTS:
                 del results[next(iter(results))]
             _save(work, RESULTS, results)
@@ -964,12 +1021,18 @@ class ConfigFiles:
             for edit in edits:
                 if self.folder.read(edit.parts) != edit.old:
                     raise _changed(edit.path)
+            # An undo of the write needs them after the end of the journal.
+            owners = {
+                _deleted(e.path, e.old): e.owner
+                for e in edits
+                if e.old is not None and e.new is None
+            }
             journal = {
                 "id": ident,
                 "boot": self.boot,
                 "decision": COMMIT,
-                "files": [e.to_json() for e in edits],
-                "result": result,
+                "files": [e.to_journal() for e in edits],
+                "result": {**result, "owners": owners},
             }
             try:
                 _save(work, JOURNAL, journal)
@@ -985,7 +1048,7 @@ class ConfigFiles:
         if found is None:
             msg = "the disk refused a step"
             raise PendingError(msg)
-        return found
+        return _shown(found)
 
     def _no_commit(self, work: int, journal: Mapping[str, Any], err: OSError) -> None:
         """The journal could not be saved. Return when it is not on the disk. Else the
@@ -1018,7 +1081,7 @@ class ConfigFiles:
     def _finish(self, work: int, journal: dict[str, Any]) -> dict[str, Any]:
         """Do what the journal says, and return the result."""
         edits = [
-            Edit(tuple(f["path"].split("/")), f["old"], f["new"])
+            Edit(tuple(f["path"].split("/")), f["old"], f["new"], f["owner"])
             for f in journal["files"]
         ]
         if journal["decision"] == COMMIT:
@@ -1047,14 +1110,14 @@ class ConfigFiles:
             result["written_at_boot"] = self.boot
             _save(work, JOURNAL, {**journal, "boot": self.boot, "result": result})
         for edit in edits:
-            self.folder.bring(edit.parts, edit.old, edit.new)
+            self.folder.bring(edit)
         return result
 
     def _back(self, journal: Mapping[str, Any], edits: list[Edit]) -> dict[str, Any]:
         other = []
         for edit in reversed(edits):
             try:
-                self.folder.bring(edit.parts, edit.new, edit.old)
+                self.folder.bring(edit, back=True)
             except RuleError:
                 # Another program changed the file. Its content stays.
                 other.append(edit.path)

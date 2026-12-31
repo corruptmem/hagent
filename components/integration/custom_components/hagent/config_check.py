@@ -23,9 +23,13 @@ code can do what HA can do. Two rules keep it small:
 
 ``<bytes>`` is the most memory for data. HA gives the process few variables.
 
-**What it cannot model, it does not pass.** Each file and each folder of a tag must
-come from the copy. When a tag reaches a changed file of the live folder instead, for
-example over a symlink, its path is in ``missed``, and HA gets no change.
+**What it cannot model, it does not pass.** ``Values`` follows the path of each tag
+part by part, as the system does for HA. When a tag reaches a changed file over a
+symlink, its path is in ``missed``, and HA gets no change.
+
+**The environment.** The process gets no value of HA that it does not need. ``asked``
+names the variables that the tags of the loaded files want and that ``known`` does not
+have. The result has nothing else then, and the caller starts the program again.
 
 It installs no package (``skip_pip``). A domain whose package HA does not have
 yet is in ``unchecked`` too. It writes only the result file: it ends with
@@ -45,6 +49,7 @@ import logging
 import os
 import re
 import resource
+import stat
 import sys
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -69,6 +74,8 @@ from homeassistant.util.yaml import loader as ha_loader
 
 MAX_PROBLEMS = 20
 MAX_TEXT = 1000
+# The most symlinks of one path, as in Linux.
+MAX_FOLLOWED = 40
 # A value with fewer characters goes only as a whole word.
 SHORT_SECRET = 4
 HIDDEN = "[secret]"
@@ -78,7 +85,7 @@ _CONFIG = "configuration.yaml"
 
 
 class Guard:
-    """Imports only the integrations that the running HA has loaded."""
+    """Imports only the integrations that the running HA has set up."""
 
     def __init__(self, loaded: dict[str, list[str]] | None) -> None:
         self._all = None if loaded is None else frozenset(loaded["all"])
@@ -140,41 +147,74 @@ def _below(path: str, folder: str) -> str | None:
 class Values:
     """What the YAML tags gave: the secret values and the loaded files."""
 
-    def __init__(self, live: str, paths: Sequence[str] = ()) -> None:
+    def __init__(
+        self, live: str, paths: Sequence[str] = (), known: Sequence[str] = ()
+    ) -> None:
         self.live = live
         self.paths = paths
+        self.known = frozenset(known)
+        self.asked: set[str] = set()
         self.secrets: set[str] = set()
         self.loaded: set[str] = set()
         self.missed: set[str] = set()
         self.folder = ""
 
-    def place(self, given: str) -> str:
+    def _here(self, path: str) -> str:
+        """The place of a path of HA in this check: the copy for the config folder."""
+        rest = _below(path, self.live)
+        return path if rest is None else f"{self.folder}/{rest}".rstrip("/")
+
+    def _follow(self, wanted: str) -> tuple[str, str | None]:
+        """Follow a path of HA part by part. Raise ``OSError`` where HA gets one. Return
+        the end with no symlink in it, and the place of the path in this check when a
+        symlink is on the way."""
+        end, shown, links = Path("/"), None, 0
+        rest = wanted.split("/")
+        while rest:
+            here = Path(self._here(str(end)))
+            if not stat.S_ISDIR(here.stat().st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "Not a directory", wanted)
+            part = rest.pop(0)
+            if part in {"", "."}:
+                continue
+            if part == "..":
+                end = end.parent
+                continue
+            path = end / part
+            if not path.is_symlink():
+                end = path
+                continue
+            links += 1
+            if links > MAX_FOLLOWED:
+                raise OSError(errno.ELOOP, "Too many symlinks", wanted)
+            # A link outside the config folder can be the way to this folder.
+            inside = _below(str(end), self.live) is not None
+            if shown is None and (inside or not any(rest)):
+                shown = "/".join([str(here).rstrip("/"), part, *rest])
+            target = str(path.readlink())
+            if target.startswith("/"):
+                end = Path("/")
+            rest = [*target.split("/"), *rest]
+        return str(end), shown
+
+    def place(self, given: str, *, listing: bool = False) -> str:
         """The path in the copy for a file or a folder that HA wants to read. A path
-        outside the config folder stays. A path that reaches a changed file of the
-        live folder goes to ``missed``."""
+        outside the config folder stays. A path that reaches a changed file over a
+        symlink goes to ``missed``. So does a listing of the whole config folder: the
+        copy has links in the place of its closed folders."""
         inner = _below(given, self.folder)
         wanted = given if inner is None else f"{self.live}/{inner}"
-        path, real = os.path.normpath(wanted), os.path.realpath(wanted)
-        live = os.path.realpath(self.live)
-        rest = _below(path, self.live)
-        if rest is None:
-            rest = _below(real, live)
-        if rest is not None:
-            path = os.path.normpath(f"{self.folder}/{rest}")
-        # After a symlink, ``..`` is not the folder that the path shows.
-        astray = os.path.realpath(os.path.normpath(wanted)) != real
-        end = _below(os.path.realpath(path), live)
-        if end is not None and _below(os.path.realpath(path), self.copies) is None:
-            astray |= any(
-                end in {"", name} or name.startswith(f"{end}/") for name in self.paths
-            )
-        if astray:
+        end, shown = self._follow(wanted)
+        name = _below(end, self.live)
+        whole = listing and _below(self.live, end.rstrip("/")) is not None
+        touched = name is not None and any(
+            p == name or p.startswith(f"{name}/") for p in self.paths
+        )
+        if whole or (shown is not None and touched):
             self.missed.add(self.clean(wanted))
-        return path
-
-    @property
-    def copies(self) -> str:
-        return os.path.realpath(self.folder)
+        if shown is not None:
+            return shown
+        return wanted if name is None else self._here(end)
 
     def note(self, value: Any) -> None:
         if isinstance(value, dict):
@@ -216,11 +256,11 @@ class Values:
 
         def find_files(directory: str, pattern: str) -> Iterator[str]:
             """The files of an ``!include_dir`` tag."""
-            folder = self.place(directory)
-            if folder == self.folder:
-                # The copy has only links in the place of the closed folders, and HA
-                # does not enter a link.
-                self.missed.add(self.clean(directory))
+            try:
+                folder = self.place(directory, listing=True)
+            except OSError:
+                # HA finds no file there, and it gives no error.
+                return iter(())
             return find(folder, pattern)
 
         def secret_yaml(ldr: Any, node: Any) -> Any:
@@ -229,6 +269,11 @@ class Values:
             return value
 
         def env_yaml(ldr: Any, node: Any) -> Any:
+            # HA splits the value of the tag in the same way.
+            args = node.value.split() if isinstance(node.value, str) else []
+            if args and args[0] not in self.known:
+                self.asked.add(args[0])
+                return " ".join(args[1:])
             value = env(ldr, node)
             self.note(value)
             return value
@@ -472,9 +517,10 @@ def template_problems(folder: str, names: list[str]) -> list[str]:
 
 
 async def check(request: dict[str, Any]) -> dict[str, Any]:
+    """The result for ``config_files.py``."""
     guard = Guard(request["loaded"])
     guard.install()
-    values = Values(request["live"], request["paths"])
+    values = Values(request["live"], request["paths"], request["known"])
     values.install()
     errors = Errors()
     root = logging.getLogger()
@@ -485,6 +531,8 @@ async def check(request: dict[str, Any]) -> dict[str, Any]:
     await before.load()
     known = values.loaded
     await after.load()
+    if values.asked:
+        return {"asked": sorted(values.asked)}
     loaded = sorted(set(request["paths"]) & (known | values.loaded))
     base = {"loaded": loaded, "changed": {}, "unchecked": [], "problems": []}
     if after.fatal is not None or after.hass is None:
@@ -493,6 +541,9 @@ async def check(request: dict[str, Any]) -> dict[str, Any]:
     old = await before.problems(errors)
     guard.refused.clear()
     new = await after.problems(errors)
+    if values.asked:
+        # The check itself reads more files, for example a blueprint.
+        return {"asked": sorted(values.asked)}
     if after.failed:
         # Nobody knows what else is wrong, also when it failed before the change.
         return {**base, "fatal": new[0], "missed": sorted(values.missed)}
@@ -535,7 +586,7 @@ def limit_memory(size: int) -> None:
 
 
 async def run(request: dict[str, Any], target: Path) -> None:
-    text = json.dumps(await check(request))
+    text = json.dumps({"asked": [], **await check(request)})
     # Nothing else runs on this loop.
     target.write_text(text, encoding="utf-8")  # noqa: ASYNC240
     # The end of the loop would wait for the threads of HA and save registries.

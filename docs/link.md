@@ -1197,9 +1197,10 @@ A write has one of these states:
 - `no_undo` says why an undo of the change cannot work, or it is `null`. `check` finds it.
   `write` sends back what the person saw. When the integration finds another value then, it
   writes nothing (`undo_changed`).
-- `undo: true` marks an undo. It gets the same checks, but it needs no undo of its own.
-- `check` loads only integrations whose code runs in HA already. `unchecked` names the
-  others. `write` loads each integration.
+- `undo: true` marks an undo. It gets the same checks, but it needs no undo of its own. A
+  file that comes back gets the mode and the owner that it had before `write` deleted it.
+- `check` loads only integrations that are set up in HA. `unchecked` names the others.
+  `write` loads each integration.
 - The integration does not trust the app. It checks the option, each path, each
   content and each size again. `docs/config-file-rules.json` has the cases for both
   sides.

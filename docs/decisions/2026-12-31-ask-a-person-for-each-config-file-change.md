@@ -27,7 +27,7 @@ approves each change.
   this, or nothing.
 - HA checks the new configuration in a process of its own, on a copy of the folder. The
   live folder gets a file only after the check.
-- Before the approval, the check imports only integrations whose code runs in HA already.
+- Before the approval, the check imports only integrations that are set up in HA.
   The check of all integrations runs after the approval, before the write. The process is no
   sandbox: the code of an integration has the rights of HA there.
 - A journal on the disk is the only truth about a write that did not end. The app says that
