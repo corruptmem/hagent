@@ -58,14 +58,12 @@ warn_unreachable = true
 files = [
     "src",
     "tests",
-    "../scenes",
-    "../scenes/agent/hagent-cli",
 ]
-mypy_path = ["src", "tests", "../scenes", "../scenes/tests"]
+mypy_path = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-pythonpath = ["src", "tests", "../scenes", "../scenes/tests"]
+pythonpath = ["src", "tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

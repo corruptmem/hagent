@@ -20,7 +20,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, cast
@@ -221,6 +221,37 @@ class Playground:
             "--timeout=1",
             quiet=True,
         )
+
+
+@contextlib.contextmanager
+def reserved_ports(count: int) -> Iterator[int]:
+    """The first of ``count`` free ports in a row, for this program only.
+
+    The containers take the ports only after the build, and another program can look for
+    ports in the meantime. So a socket with the name of the first port stays open until
+    the end. It is an abstract socket of Linux: it has no file, all users see it, and
+    the kernel removes it with the process. The ports are below the ones that Linux
+    gives to connections."""
+    for first in range(18400, 28400, count):
+        with socket.socket(socket.AF_UNIX) as held:
+            try:
+                held.bind(f"\0hagent-playground-ports-{first}")
+            except OSError:  # another program has them
+                continue
+            if all(_free(port) for port in range(first, first + count)):
+                yield first
+                return
+    msg = "no free ports"
+    raise PlaygroundError(msg)
+
+
+def _free(port: int) -> bool:
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
 
 
 def run(

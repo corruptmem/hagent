@@ -8,7 +8,7 @@ a slow test (TASK-236).
 
 `mise run check-agent` runs as part of `mise run check`. It uses the Python
 3.13 project and lock file in `components/default-template/agentd`. It runs
-Ruff, strict mypy and the tests of the agent and its scenes with four workers.
+Ruff, strict mypy and the tests of the agent with four workers.
 The image build and its content test are separate tasks. See the
 [default template](../components/default-template/README.md).
 

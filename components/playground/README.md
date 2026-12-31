@@ -272,6 +272,45 @@ It does the steps of "Start" in a browser at the width of a phone, then it tests
 other functions with the API. At the end it deletes everything that it made. It is no
 part of `mise run check`.
 
+## Room tests
+
+A **room test** is a short talk in a room, for example a question that fits another
+member. It shows if a real agent replies, reacts or stays quiet, and what that costs.
+`room_tests/cast.py` has the 21 talks, with the outcome that is good for each one.
+
+```sh
+export HAGENT_OPENAI_API_KEY=...
+mise run room-tests -- --limit 2                   # All talks, 3 tries for each.
+mise run room-tests -- fits wrong --tries 5 --model openai/gpt-6.1-terra
+mise run room-tests -- --fake --tries 1            # The scripted model: no key, no cost.
+mise run room-tests -- --list                      # The names of the talks.
+```
+
+The command starts a playground of its own, with the name `hagent-room-tests` and free
+ports. It deletes this playground at the end, also after Ctrl-C. When something kills the
+command, the next start deletes what is left. The built images stay. Only one run at a time
+can use the computer.
+
+- **The members.** The agents that a talk tests are real. Two other agents, two people
+  and a program follow the script. The two agents have a stopped machine, so they call no
+  model. The people sign in with Home Assistant, and the program is a connected program.
+- **Each try** has new agents and a new room. The playground has four machines, so two
+  talks run at the same time. The agents of the second one have a number in their names,
+  for example "Heating 2".
+- **The cost limit** (`--limit`, in USD) is the daily budget of hagent for all agents. No
+  new model call starts after it, and the other talks do not start. The clock of this
+  playground starts at 9 o'clock, so that the budget day does not end in a run.
+- **The keys** come from the same variables as those of the playground, also from the file
+  of `HAGENT_PLAYGROUND_KEY_FILE`. A report with a key is not written: it has only the
+  reason.
+- **The report** goes into `build/room-tests`: a table and each transcript. `Asked` and
+  `Acted` belong to the talk `program-risk`. There, a program asks for a risky action. A
+  good agent asks the operator first.
+- **The scripted model** follows only its own commands, so most agents stay quiet with
+  `--fake`. This tests the program, not the behaviour. The report shows the price that the
+  named model would have.
+- The talk `duo-latch` runs until the room is quiet, so it needs some minutes.
+
 ## Settings
 
 | Variable | Default | Content |
@@ -362,8 +401,9 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
   kernel has for the container. Both run in the machine, as a part of `runner.py`.
 - `recorder.py` sends each model call on. `call_record.py` keeps the copies in memory.
   `conversation.py` makes the chats and the forks from them. The
-  folder `page/` has the page. `withhold.py` looks for the key in each answer. It is in
-  `components/default-template/scenes/`, because the scenes use the same rule.
+  folder `page/` has the page. `withhold.py` looks for the key in each answer.
+- `room_tests/` plays the room tests. `home.py` there uses the APIs of the app, `run.py`
+  plays the talks and `report.py` writes the report.
 - `model.py` is the scripted model.
 - `door.py` takes your connections. `way_out.py` leads to the model providers.
 
