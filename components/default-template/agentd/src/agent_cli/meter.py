@@ -74,17 +74,18 @@ def _usd(value: object) -> str:
 
 @dataclass(slots=True)
 class Meter:
-    """The facts of one run. ``cost`` gives the cost of the turn so far. ``facts`` reads
-    ``GET /self``, and ``first`` is the one that the run just read. ``notes`` has lines
-    that the next call shows one time. ``mark`` is the mark of the prompt cache, and a
-    model with no such mark drops it. ``last`` is the usage of the last call."""
+    """The facts of one run. ``cost`` gives the cost of the turn so far. ``budget`` asks
+    the app for the budget, and ``first`` is the one that the run just read. ``notes``
+    has lines that the next call shows one time. ``mark`` is the mark of the prompt
+    cache, and a model with no such mark drops it. ``last`` is the usage of the last
+    call."""
 
     turn: str
     started: datetime
     key: str
     window: int | None
     cost: Callable[[], float | None]
-    facts: Callable[[], Mapping[str, Any]]
+    budget: Callable[[], Mapping[str, Any]]
     first: Mapping[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
     mark: CachePoint | None = None
@@ -99,7 +100,7 @@ class Meter:
         return [*messages, ModelRequest(parts=[part])]
 
     async def _text(self, messages: Sequence[ModelMessage]) -> str:
-        budget = await self._budget()
+        budget = await self._today()
         today, daily = budget.get("spent_today_usd"), budget.get("daily_usd")
         window = f"{self.window} tokens" if self.window else UNKNOWN
         lines = [
@@ -129,16 +130,15 @@ class Meter:
             f" {usage.cache_read_tokens} of them cached"
         )
 
-    async def _budget(self) -> Mapping[str, Any]:
+    async def _today(self) -> Mapping[str, Any]:
         """The budget now. Other programs of the agent also spend it, so only the app
         knows it."""
-        facts, self.first = self.first, None
-        if facts is None:
-            try:
-                async with asyncio.timeout(BUDGET_SECONDS):
-                    facts = await asyncio.to_thread(self.facts)
-            except (ChannelError, TimeoutError) as err:
-                log.info("the meter has no cost of today: %s", log_cause(err))
-                return {}
-        budget = facts.get("budget")
-        return budget if isinstance(budget, Mapping) else {}
+        first, self.first = self.first, None
+        if first is not None:
+            return first
+        try:
+            async with asyncio.timeout(BUDGET_SECONDS):
+                return await asyncio.to_thread(self.budget)
+        except (ChannelError, TimeoutError) as err:
+            log.info("the meter has no cost of today: %s", log_cause(err))
+            return {}

@@ -438,8 +438,8 @@ class Turns:
             key,
             window,
             lambda: turn.record.used.cost_usd,
-            self._channel.facts,
-            first=basis.facts,
+            self._channel.budget,
+            first=basis.facts.get("budget") or {},
             notes=[] if file is None else self._notes,
             mark=cache_mark(model, self._settings, alone=alone),
         )

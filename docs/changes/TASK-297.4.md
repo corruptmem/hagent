@@ -1,4 +1,4 @@
 - Default agent: each model call ends with a meter. It shows the time, the cost of today and of the turn, the size of the context and the cached tokens. So the agent knows what its work costs. The meter is not in the history, and it does not end the prompt cache (TASK-297.4).
 - Default agent: it can shorten its own context while it works. It changes the file `context.json` of its session, and the next model call uses the change. A bad change does nothing, and the agent reads why. `agent-cli context` lists the parts of the context with their size and checks the file (TASK-297.4).
 - Default agent: the limit of the chat history follows the model. It is 60,000 tokens, or half of the context window if that is less. You can still choose a fixed limit (TASK-297.4).
-- Channel: `GET /self` gives the context window of each allowed model as `context_window` (TASK-297.4).
+- Channel: `GET /self` gives the context window of each allowed model as `context_window`, and `GET /self?only=budget` gives only the budget, which is fast (TASK-297.4).

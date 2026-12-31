@@ -494,6 +494,9 @@ async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
         "day_ends": "2026-12-10T00:00:00+00:00",
         "spent": False,
     }
+    # The meter of the default agent asks for the budget alone before each model call.
+    status, only = await _get(sock, "/self?only=budget")
+    assert (status, only) == (200, {"agent_id": agent.id, "budget": facts["budget"]})
     assert facts["ha"] == {"level": "control", "entities": 2}
     status, scope = await _get(sock, "/self/scope")
     assert status == 200

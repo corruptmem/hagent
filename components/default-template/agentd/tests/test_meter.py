@@ -42,8 +42,8 @@ def _fields(text: str) -> dict[str, str]:
     return dict(line.split(": ", 1) for line in lines[1:-1])
 
 
-def _meter(**facts: Any) -> Meter:
-    return Meter("12", START, "openai/x", None, lambda: None, lambda: facts)
+def _meter(**budget: Any) -> Meter:
+    return Meter("12", START, "openai/x", None, lambda: None, lambda: budget)
 
 
 def _text(messages: list[ModelMessage]) -> str:
@@ -71,8 +71,7 @@ async def test_a_value_that_nobody_knows_is_unknown() -> None:
 
 async def test_the_meter_has_each_value() -> None:
     """AC 1."""
-    budget = {"spent_today_usd": 0.12344, "daily_usd": 0.5}
-    meter = _meter(budget=budget)
+    meter = _meter(spent_today_usd=0.12344, daily_usd=0.5)
     meter.window, meter.cost = 400_000, lambda: 0.01
     meter.notes.append("context edit: used")
     usage = RequestUsage(input_tokens=30_000, cache_read_tokens=28_000)
@@ -104,14 +103,14 @@ async def test_an_app_that_does_not_answer_gives_no_cost(
 ) -> None:
     monkeypatch.setattr(meters, "BUDGET_SECONDS", 0.05)
 
-    def facts() -> dict[str, Any]:
+    def budget() -> dict[str, Any]:
         if slow:
             time.sleep(0.3)
-            return {"budget": {"spent_today_usd": 1, "daily_usd": 1}}
+            return {"spent_today_usd": 1, "daily_usd": 1}
         raise ChannelUnavailableError("unavailable", "no")
 
     meter = _meter()
-    meter.facts = facts
+    meter.budget = budget
     async with asyncio.timeout(0.25):
         found = _fields(_text(await meter.add([])))
     assert found["cost today"] == "unknown of unknown USD"

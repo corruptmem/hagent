@@ -1621,6 +1621,9 @@ entity and answers with the field `warning` with the code `integration_too_old`.
 `GET /self` returns facts about the agent. It shows no secret. The
 budget shows the daily budget, the spend of today and the end of the
 budget day from the meter (TASK-210.4).
+`GET /self?only=budget` returns only `agent_id` and `budget` (TASK-297.4). It is fast,
+so a program can ask before each model call. An older app ignores `only` and returns all
+facts.
 
 ```json
 {

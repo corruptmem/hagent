@@ -275,6 +275,13 @@ class Channel:
             raise ChannelUnavailableError("unavailable", "GET /self gave no object")
         return data
 
+    def budget(self) -> Mapping[str, Any]:
+        """The budget now: ``daily_usd`` and ``spent_today_usd``. An older app sends all
+        facts, which can take a second."""
+        data = self.call("GET", "/self", params={"only": "budget"})
+        budget = data.get("budget") if isinstance(data, dict) else None
+        return budget if isinstance(budget, Mapping) else {}
+
     # ---------------------------------------------------------- messages
 
     def _message(self, body: Mapping[str, Any]) -> Message:
