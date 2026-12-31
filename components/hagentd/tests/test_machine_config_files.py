@@ -548,10 +548,66 @@ async def test_a_lost_answer(env: Env, lose: str, state: str) -> None:
     assert len(env.files.ops("write")) == 1
     if lose == "after":
         # HA started again after the write, so the change is active.
-        changes._boot = None
-        await changes.settle()
         assert (await _get(env, agent, asked))["change"]["active"] is True
     assert boot.boot == "boot-1"
+
+
+async def test_a_lost_answer_of_an_undo(env: Env) -> None:
+    """HA started again after the undo, so the old content is active."""
+    agent = await _agent(env)
+    _, asked = await _ask(env, agent)
+    _, decided = await _approve(env, agent, asked)
+    env.files.lose = "after"
+    assert (await _undo(env, agent, decided))[0] == 503
+    changes = env.machine.config_files
+    assert changes is not None
+    env.files.state = LinkState(True, True, True, "boot-2")
+    assert await changes.settle() == 1
+    ended = await _get(env, agent, asked)
+    assert (ended["state"], ended["change"]["active"]) == ("revoked", True)
+
+
+async def test_a_late_result_of_this_start_is_not_active(env: Env) -> None:
+    """HA ended a cut write at its start: it read the files before that."""
+    agent = await _agent(env)
+    _, asked = await _ask(env, agent)
+    env.files.lose = "after"
+    await _approve(env, agent, asked)
+    changes = env.machine.config_files
+    assert changes is not None
+    env.files.state = LinkState(True, True, True, "boot-2")
+    for result in env.files.results.values():
+        result["written_at_boot"] = "boot-2"
+    assert await changes.settle() == 1
+    assert (await _get(env, agent, asked))["change"]["active"] is False
+
+
+async def test_a_write_with_no_known_end(env: Env) -> None:
+    """The disk of HA refuses a step after the files changed. Nobody may say that
+    nothing is written, and no other write starts."""
+    agent = await _agent(env)
+    _, asked = await _ask(env, agent)
+    _, other = await _ask(env, agent, file("new.yaml", None, "a: 1\n"))
+    env.files.pending = True
+    status, found = await _approve(env, agent, asked)
+    assert (status, found["error"]["code"]) == (503, "ha_unavailable")
+    changes = env.machine.config_files
+    assert changes is not None
+    assert await changes.settle() == 0
+    waiting = await _get(env, agent, asked)
+    assert (waiting["state"], waiting["change"]["writing"]) == ("open", True)
+    assert waiting["change"]["problem"] is None
+    assert (await _approve(env, agent, other))[0] == 409
+    # A person cannot end the wait either: HA answers, and the journal is open.
+    env.clock.shift = RELEASE_AFTER + timedelta(seconds=1)
+    body = {"operation": waiting["change"]["operation"]}
+    path = f"/requests/{asked['id']}/release"
+    status, found = await env.manage(agent, "POST", path, body)
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    env.files.pending = False
+    assert await changes.settle() == 1
+    assert (await _get(env, agent, asked))["state"] == "approved"
+    assert len(env.files.ops("write")) == 1
 
 
 async def test_a_person_ends_the_wait(env: Env) -> None:
@@ -653,6 +709,60 @@ async def test_undo(env: Env) -> None:
     (wake,) = await _wakes(env, agent)
     assert wake["event"] == "file_change_undone"
     assert (await _undo(env, agent, done))[0] == 409
+
+
+async def test_a_change_with_no_undo(env: Env) -> None:
+    """A repair. The approval names this state too: when it changes, a person decides
+    again."""
+    agent = await _agent(env)
+    env.files.no_undo = "an undo would bring this problem back: a"
+    _, asked = await _ask(env, agent)
+    assert asked["change"]["no_undo"] == env.files.no_undo
+    env.files.no_undo = "an undo would bring this problem back: b"
+    status, found = await _approve(env, agent, asked)
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    assert env.files.files[PATH] == HEAT
+    # The agent can do nothing about it, so it hears nothing.
+    assert await _wakes(env, agent) == []
+    again = await _get(env, agent, asked)
+    assert (again["state"], again["change"]["no_undo"]) == ("open", env.files.no_undo)
+    # The approval of before does not count.
+    assert (await _approve(env, agent, asked))[0] == 409
+    assert len(env.files.ops("write")) == 1
+    status, decided = await _approve(env, agent, again)
+    assert (status, decided["state"]) == (200, "approved")
+    status, found = await _undo(env, agent, decided)
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    assert "has no undo" in found["error"]["message"]
+    assert len(env.files.ops("write")) == 2
+
+
+async def test_the_app_checks_the_way_back_too(env: Env) -> None:
+    agent = await _agent(env)
+    big = "#" + "x" * 400_000
+    for name in ("a.yaml", "b.yaml", "c.yaml"):
+        env.files.files[name] = big
+    env.files.files["env.yaml"] = tag = "a: !env_var EXAMPLE x\n"
+    many = [file(name, big, None) for name in ("a.yaml", "b.yaml", "c.yaml")]
+    for files, code in ((many, "too_large"), ([file("env.yaml", tag, None)], None)):
+        status, found = await _ask(env, agent, *files)
+        assert status in {400, 413}
+        assert "undo" in found["error"]["message"]
+        assert code in {None, found["error"]["code"]}
+    assert await env.db("SELECT * FROM machine_requests") == []
+
+
+async def test_the_card_finds_a_file_with_a_strange_name(env: Env) -> None:
+    """The path is the one of the change. Only the name shows each character."""
+    agent = await _agent(env)
+    path = "packages/a\u00a0b.yaml"
+    env.files.files[path] = ""
+    _, asked = await _ask(env, agent, file(path, "", None))
+    _, content = await env.manage(agent, "GET", f"/requests/{asked['id']}/content")
+    row = content["files"][0]
+    assert row["path"] == asked["change"]["files"][0]["path"] == path
+    assert row["name"] == "packages/a[U+00A0]b.yaml"
+    assert row["diff"] == []
 
 
 async def test_no_undo_over_a_later_edit(env: Env) -> None:

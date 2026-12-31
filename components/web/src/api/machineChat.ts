@@ -485,8 +485,8 @@ export interface ChangedFile {
   path: string;
   action: "add" | "edit" | "delete";
   /** The digests of the content before and after. Null is no file. */
-  old: string | null;
-  new: string | null;
+  base: string | null;
+  digest: string | null;
   /** True for a file that HA writes itself, for example `scripts.yaml`. */
   ha_writes: boolean;
 }
@@ -504,8 +504,11 @@ export interface FileChange {
   restart: string[];
   /** The files that the configuration does not use. */
   unused: string[];
-  /** The integrations that HA could not check: their package is not there. */
+  /** The integrations that the check left out. Before the write: HA does not run
+   * them yet, or their package is not there. After the write: only the package. */
   unchecked: string[];
+  /** Why an undo of the change cannot work, or null. The digest covers it. */
+  no_undo: string | null;
   /** Null before the write. False while a reload or a restart is necessary. */
   active: boolean | null;
   /** Why the last approval or undo wrote nothing. */
@@ -543,7 +546,8 @@ export interface FileLine {
 /** What the operator sees of a change of config files. */
 export interface FileContent {
   digest: string;
-  files: { path: string; diff: FileLine[] }[];
+  /** `path` is the one of `ChangedFile`. `name` shows each hidden character. */
+  files: { path: string; name: string; diff: FileLine[] }[];
 }
 
 /** A request whose approval writes something into HA. */

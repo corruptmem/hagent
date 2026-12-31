@@ -50,6 +50,7 @@ const NEEDS = {
   restart: [],
   unused: [],
   unchecked: [],
+  no_undo: null,
   active: null,
   problem: null,
   writing: false,
@@ -71,22 +72,22 @@ const CHANGE: FileChangeRequest = {
       {
         path: "packages/frost_mqtt.yaml",
         action: "add",
-        old: null,
-        new: digest(1),
+        base: null,
+        digest: digest(1),
         ha_writes: false,
       },
       {
         path: "packages/heating.yaml",
         action: "edit",
-        old: digest(1),
-        new: digest(2),
+        base: digest(1),
+        digest: digest(2),
         ha_writes: false,
       },
       {
         path: "scripts.yaml",
         action: "edit",
-        old: digest(3),
-        new: digest(4),
+        base: digest(3),
+        digest: digest(4),
         ha_writes: true,
       },
     ],
@@ -101,6 +102,7 @@ const CONTENT: FileContent = {
   files: [
     {
       path: "packages/frost_mqtt.yaml",
+      name: "packages/frost_mqtt.yaml",
       diff: [
         line("+", "mqtt:"),
         line("+", "  sensor:"),
@@ -111,6 +113,7 @@ const CONTENT: FileContent = {
     },
     {
       path: "packages/heating.yaml",
+      name: "packages/heating.yaml",
       diff: [
         line("@", "3 equal lines"),
         line(" ", "input_boolean:"),
@@ -130,6 +133,7 @@ const CONTENT: FileContent = {
     },
     {
       path: "scripts.yaml",
+      name: "scripts.yaml",
       diff: [
         line("@", "88 equal lines"),
         line("+", "frost_warning:"),
@@ -164,8 +168,8 @@ const DONE: FileChangeRequest = {
       {
         path: "packages/heating.yaml",
         action: "edit",
-        old: digest(2),
-        new: digest(6),
+        base: digest(2),
+        digest: digest(6),
         ha_writes: false,
       },
     ],
@@ -187,13 +191,16 @@ const FAILED: FileChangeRequest = {
       {
         path: "packages/heating.yaml",
         action: "edit",
-        old: digest(6),
-        new: digest(8),
+        base: digest(6),
+        digest: digest(8),
         ha_writes: false,
       },
     ],
     digest: digest(9),
     reload: ["template.reload"],
+    unchecked: ["frost_guard"],
+    no_undo:
+      "an undo would bring this problem back: Invalid config for 'template' at packages/heating.yaml, line 14",
     problem: {
       code: "conflict",
       message:
@@ -211,6 +218,7 @@ const small = (n: number): FileContent => ({
   files: [
     {
       path: "packages/heating.yaml",
+      name: "packages/heating.yaml",
       diff: [
         line("@", "12 equal lines"),
         line("-", "        | float(10) < 3"),

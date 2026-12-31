@@ -33,6 +33,10 @@ class FakeConfigFiles:
             "unused": [],
             "unchecked": [],
         }
+        # Why the undo of a change cannot work, as the checks find it now.
+        self.no_undo: str | None = None
+        # The journal of HA is open: a disk refuses a step after the write.
+        self.pending = False
         # The next check or write finds this error.
         self.invalid: str | None = None
         # The answer of the next write does not come: before or after the work.
@@ -67,13 +71,17 @@ class FakeConfigFiles:
                 raise FileError("not_found", "there is no such file")
             return {"path": fields["path"], "content": text, "digest": digest(text)}
         if op == "status":
-            return self.results.get(fields["operation"], {"state": "unknown"})
+            found = self.results.get(fields["operation"], {"state": "unknown"})
+            if self.pending and found["state"] != "unknown":
+                found = {"state": "pending"}
+            return {**found, "boot": self.state.boot}
         if self.gate is not None:
             await self.gate.wait()
         if op == "check":
             self._compare(fields["files"])
             return {
                 **self.needs,
+                "no_undo": self.no_undo,
                 "files": [
                     {"path": f["path"], "old": self.files.get(f["path"])}
                     for f in fields["files"]
@@ -82,10 +90,10 @@ class FakeConfigFiles:
         assert op == "write"
         if self.lose == "before":
             raise FileError("unavailable", "no answer", unsure=True)
-        found = self.results[fields["operation"]] = self._write(fields["files"])
+        found = self.results[fields["operation"]] = self._write(fields)
         if self.lose == "after":
             raise FileError("unavailable", "no answer", unsure=True)
-        return found
+        return {"state": "pending"} if self.pending else found
 
     def _compare(self, files: list[dict[str, Any]]) -> None:
         for file in files:
@@ -95,11 +103,19 @@ class FakeConfigFiles:
         if self.invalid is not None:
             raise FileError("invalid", self.invalid)
 
-    def _write(self, files: list[dict[str, Any]]) -> dict[str, Any]:
+    def _write(self, fields: Mapping[str, Any]) -> dict[str, Any]:
+        files = fields["files"]
         try:
             self._compare(files)
         except FileError as err:
             return {"state": "refused", "code": err.code, "message": err.message}
+        if not fields["undo"] and fields["no_undo"] != self.no_undo:
+            found = {
+                "state": "refused",
+                "code": "undo_changed",
+                "message": "look again",
+            }
+            return {**found, "no_undo": self.no_undo}
         for file in files:
             if file["content"] is None:
                 del self.files[file["path"]]

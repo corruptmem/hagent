@@ -77,11 +77,13 @@ CODES: Final[Mapping[str, str]] = {
     "check_failed": "upstream_error",
     "closed_include": "bad_request",
     "closed_path": "scope_denied",
+    "cut": "conflict",
     "failed": "upstream_error",
     "invalid": "bad_request",
     "not_found": "not_found",
     "option_off": "ha_unavailable",
     "too_large": "too_large",
+    "undo_changed": "conflict",
     "unavailable": "ha_unavailable",
 }
 
@@ -428,11 +430,15 @@ def file_diff(old: str | None, new: str | None) -> list[dict[str, Any]]:
     ]
 
 
-def change_digest(files: Iterable[tuple[str, str | None, str | None]]) -> str:
+def change_digest(
+    files: Iterable[tuple[str, str | None, str | None]], no_undo: str | None = None
+) -> str:
     """One digest for a change: over the path, the old digest and the new digest
-    of each file. An approval names it."""
+    of each file, and over the reason why it has no undo. An approval names it."""
     rows = "\n".join(
         f"{len(path.encode())}:{path} {old or '-'} {new or '-'}"
         for path, old, new in sorted(files, key=lambda f: f[0])
     )
-    return hashlib.sha256(rows.encode()).hexdigest()
+    if no_undo is not None:
+        rows += f"\nno undo: {no_undo}"
+    return hashlib.sha256(rows.encode(errors="replace")).hexdigest()

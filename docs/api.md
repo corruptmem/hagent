@@ -1882,7 +1882,7 @@ permission:
   true for an undo. `target` is the entity that has the ID in HA now, or `null`. `right_off` is true when
   the agent could not send this change now: an approval still works. `grant` is `null`.
 - `file_change`: a change of config files of HA (TASK-300). The field `change` is
-  `{"files", "digest", "reload", "restart", "unused", "unchecked", "active", "problem",
+  `{"files", "digest", "reload", "restart", "unused", "unchecked", "no_undo", "active", "problem",
   "writing", "operation", "undoing", "right_off", "link_problem"}`. Each of `files` is
   `{"path", "action", "base", "digest", "ha_writes"}`. `action` is `add`, `edit` or
   `delete`. `base` and `digest` are the digests of the old and the new content, or `null`
@@ -1890,7 +1890,10 @@ permission:
   file that HA writes itself. `reload` lists the reload actions that make the change
   active, and `restart` the integrations that need a restart of HA. `unused` lists the
   files that the configuration does not use. `unchecked` lists the integrations that
-  HA could not check. `active` is `null` before the write, and false while a reload or
+  HA did not check: before the write, the ones that HA does not run yet, and always the
+  ones with no package. `no_undo` is `null`, or the reason why an undo cannot work. The
+  digest of the change covers it. When it changes after the approval, the approval fails
+  with `conflict`, and the request has a new digest. `active` is `null` before the write, and false while a reload or
   a restart is necessary. `problem` is `null`, or `{"code", "message", "at", "undo"}`: why
   the last approval or undo wrote nothing. `link_problem` is `null`, or the text that
   says why no write can work now, for example the option of HA that is off. The other
@@ -2090,10 +2093,12 @@ For `file_change`:
 
 ```json
 {"digest": "<digest>",
- "files": [{"path": "packages/heating.yaml",
+ "files": [{"path": "packages/heating.yaml", "name": "packages/heating.yaml",
             "diff": [{"mark": "+", "text": "  password: x", "warnings": ["secret"]}]}]}
 ```
 
+- `path` is the path in the field `change` of the request. Match the two files with it.
+  Show `name`: a hidden character of the path shows there as its number.
 - `mark` and `text` are as above. A line end that is not a plain one shows, and a last
   line with no line end has the mark `[U+: no line end]`.
 - `warnings` lists `secret` (the line looks like a secret), `uses_secret` (it uses a value

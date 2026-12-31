@@ -31,6 +31,7 @@ from hagent_app.ha.client import HACommandError, HAError
 from hagent_app.ha.config_files import FileError, file_diff
 from hagent_app.ha.config_items import visible
 from hagent_app.machine.config_files import (
+    ENDED,
     ConfigFileChanges,
     Content,
     UnsureError,
@@ -95,7 +96,12 @@ class FileDecisions:
             return {
                 "digest": change.digest,
                 "files": [
-                    {"path": visible(path), "diff": file_diff(old, new)}
+                    # The card finds the file by its path, and shows the name.
+                    {
+                        "path": path,
+                        "name": visible(path),
+                        "diff": file_diff(old, new),
+                    }
                     for path, old, new in contents
                 ],
             }
@@ -181,6 +187,9 @@ class FileDecisions:
             with transaction(conn):
                 row = row_of(conn)
                 not_writing(row)
+                if undo and (reason := _change(row).no_undo) is not None:
+                    msg = f"this change has no undo: {reason}"
+                    raise RequestError("conflict", msg)
                 contents = contents_of(conn, row)
                 other = conn.execute(
                     "SELECT id FROM machine_requests WHERE kind = 'file_change'"
@@ -249,7 +258,12 @@ class FileDecisions:
                 try:
                     answer = await self._c.parts.link.ask_files(
                         "write",
-                        {"operation": change.operation, "files": files},
+                        {
+                            "operation": change.operation,
+                            "files": files,
+                            "undo": undo,
+                            "no_undo": change.no_undo,
+                        },
                         WRITE_SECONDS,
                     )
                 except FileError as err:
@@ -257,7 +271,7 @@ class FileDecisions:
                         raise UnsureError from None
                     await self._c.refused(row, change, err)
                     raise refusal(err) from None
-                return await self._c.finish(row, change, answer)
+                return await self._c.finish(row, change, _sure(answer))
         except UnsureError:
             self._c.parts.messages.card_changed(agent.id, "request_posted")
             raise
@@ -291,7 +305,10 @@ class FileDecisions:
                 # HA gives no answer. That is why the person ends the wait.
                 ended = None
             if ended is False:
-                msg = "Home Assistant works on this change now; wait for it"
+                msg = (
+                    "Home Assistant did not end this change yet. Wait for it, and look "
+                    "at its log if this stays: its disk can refuse a step"
+                )
                 raise RequestError("conflict", msg)
             if ended is None:
                 await requests.db.run(lambda c: stop_operation(c, row, change))
@@ -348,6 +365,13 @@ class FileDecisions:
             await requests.db.run(run)
         self._c.parts.messages.card_changed(agent.id, "request_posted")
         return await requests.db.run(lambda c: request_json(find(c, agent.id, ident)))
+
+
+def _sure(answer: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Raise ``UnsureError`` when HA answers, but does not know the end either."""
+    if answer.get("state") not in ENDED:
+        raise UnsureError
+    return answer
 
 
 def _stop_unended(

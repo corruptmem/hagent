@@ -35,6 +35,7 @@ const CONTENT: FileContent = {
   files: [
     {
       path: "packages/heating.yaml",
+      name: "packages/heating.yaml",
       diff: [
         { mark: "@", text: "12 equal lines", warnings: [] },
         { mark: "-", text: "  name: Heat", warnings: [] },
@@ -44,6 +45,7 @@ const CONTENT: FileContent = {
     },
     {
       path: "scripts.yaml",
+      name: "scripts.yaml",
       diff: [
         { mark: "+", text: "- action: shell_command.x", warnings: ["runs"] },
       ],
@@ -67,15 +69,15 @@ function change(
         {
           path: "packages/heating.yaml",
           action: "edit",
-          old: "a",
-          new: "b",
+          base: "a",
+          digest: "b",
           ha_writes: false,
         },
         {
           path: "scripts.yaml",
           action: "edit",
-          old: "a",
-          new: "b",
+          base: "a",
+          digest: "b",
           ha_writes: true,
         },
       ],
@@ -84,6 +86,7 @@ function change(
       restart: ["mqtt"],
       unused: [],
       unchecked: [],
+      no_undo: null,
       active: null,
       problem: null,
       writing: false,
@@ -291,6 +294,54 @@ describe("a change of config files (TASK-300)", () => {
     });
     expect(posts(calls)[0]?.body).toEqual({ action: "restart", confirm: true });
     expect(await view.findByText(/restarts now/)).toBeVisible();
+  });
+
+  it("shows the action of a file with a hidden character in its name", async () => {
+    const path = "packages/a\u00a0b.yaml";
+    const name = "packages/a[U+00A0]b.yaml";
+    app(
+      change({
+        files: [
+          { path, action: "delete", base: "a", digest: null, ha_writes: false },
+        ],
+      }),
+      (call) =>
+        call.path.endsWith("/content")
+          ? {
+              status: 200,
+              // An empty file has no lines, so only the action says what happens.
+              body: { digest: DIGEST, files: [{ path, name, diff: [] }] },
+            }
+          : undefined,
+    );
+    const view = await card();
+    const heading = await view.findByRole("heading", { name: /a\[U\+00A0\]b/ });
+    expect(heading).toHaveTextContent(/delete/i);
+  });
+
+  it("says before the approval that a change has no undo, and why", async () => {
+    app(change({ no_undo: "an undo would bring this problem back: x" }));
+    const view = await card();
+    expect(view.getByText("This change has no Undo:")).toBeVisible();
+    expect(view.getByText(/bring this problem back: x/)).toBeVisible();
+    expect(
+      await view.findByRole("button", { name: "Approve and write" }),
+    ).toBeEnabled();
+  });
+
+  it("offers no undo for such a change after the write", async () => {
+    app(approved({ active: true, no_undo: "a reason" }));
+    const view = await card();
+    expect(view.getByText(/files are active/)).toBeVisible();
+    expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("names what nobody checked, before and after the write", async () => {
+    app(change({ unchecked: ["exampletest"] }));
+    const view = await card();
+    expect(view.getByText(/Not checked yet: exampletest/)).toHaveTextContent(
+      "After your approval, a full check runs before the write",
+    );
   });
 
   it("undoes the change", async () => {

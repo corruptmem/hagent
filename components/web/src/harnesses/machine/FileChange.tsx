@@ -114,7 +114,7 @@ function Content({
         return (
           <section key={file.path} className="agent-card-file">
             <h4>
-              <span>{file.path}</span>{" "}
+              <span>{file.name}</span>{" "}
               {facts ? <small>{ACTION[facts.action]}</small> : null}
             </h4>
             {facts?.ha_writes ? (
@@ -126,7 +126,7 @@ function Content({
             <pre
               className="diff agent-card-diff"
               role="region"
-              aria-label={`Difference in ${file.path}`}
+              aria-label={`Difference in ${file.name}`}
               // The keyboard must scroll a long difference.
               tabIndex={0}
             >
@@ -163,11 +163,23 @@ function Needs({ change }: { change: FileChange }) {
       ) : null}
       {unchecked.length ? (
         <li>
-          Home Assistant could not check: {unchecked.join(", ")}. A package is
-          not installed. Home Assistant installs it at the next start.
+          {change.active === null
+            ? `Not checked yet: ${unchecked.join(", ")}. Home Assistant does not run it now. After your approval, a full check runs before the write. It starts the code of this integration.`
+            : `Home Assistant could not check: ${unchecked.join(", ")}. A package is not installed. Home Assistant installs it at the next start.`}
         </li>
       ) : null}
     </ul>
+  );
+}
+
+/** Before the approval: a change that nobody can take back with Undo. */
+function NoUndo({ change }: { change: FileChange }) {
+  if (change.no_undo === null) return null;
+  return (
+    <div className="warning-box agent-card-problem">
+      <p>This change has no Undo:</p>
+      <p>{change.no_undo}</p>
+    </div>
   );
 }
 
@@ -200,7 +212,11 @@ export function FileDetails(props: Props) {
         {open && content.isPending ? <Loading inline /> : null}
         <ErrorMessage error={content.error} />
         {content.data ? <Content content={content.data} files={files} /> : null}
-        <p>Undo works only while the files are as this change left them.</p>
+        {props.request.change.no_undo === null ? (
+          <p>Undo works only while the files are as this change left them.</p>
+        ) : (
+          <NoUndo change={props.request.change} />
+        )}
       </div>
     </details>
   );
@@ -336,6 +352,7 @@ export function OpenFileChange({ agentId, request }: Props) {
           <Content content={content.data} files={change.files} />
         ) : null}
         <Needs change={change} />
+        <NoUndo change={change} />
         <p>
           Home Assistant checks the configuration before it writes. The write
           reloads nothing.

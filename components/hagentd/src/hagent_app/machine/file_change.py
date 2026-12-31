@@ -8,8 +8,10 @@ Terms:
 
 - **Base**: the digest of a file when the agent sent the change, or ``None`` for
   a new file. The old content is also what an undo puts back.
-- **Digest** of the change: one digest over each path, each base and each new
-  digest (``change_digest``). The approval names it.
+- **No undo**: why an undo of the change cannot work, or ``None``. A repair of a
+  broken file has none, because an undo passes the same checks as a change.
+- **Digest** of the change: one digest over each path, each base, each new digest and
+  **no undo** (``change_digest``). The approval names it.
 - **Started**: the pending operation (``operations.py``). The app has at most
   one for all agents (the index ``machine_requests_file_operation``).
 - **Needs**: the actions that make the content active in HA (``reload``), and the
@@ -75,6 +77,7 @@ class FileChange:
     active: bool | None = None
     boot: str | None = None
     problem: Mapping[str, Any] | None = None
+    no_undo: str | None = None
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Self:
@@ -85,6 +88,7 @@ class FileChange:
             active=data.get("active"),
             boot=data.get("boot"),
             problem=data.get("problem"),
+            no_undo=data.get("no_undo"),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -95,11 +99,13 @@ class FileChange:
             "active": self.active,
             "boot": self.boot,
             "problem": self.problem,
+            "no_undo": self.no_undo,
         }
 
     @property
     def digest(self) -> str:
-        return change_digest((f.path, f.base, f.digest) for f in self.files)
+        files = ((f.path, f.base, f.digest) for f in self.files)
+        return change_digest(files, self.no_undo)
 
     @property
     def operation(self) -> str | None:
@@ -120,6 +126,7 @@ class FileChange:
             ],
             "digest": self.digest,
             **self.needs,
+            "no_undo": self.no_undo,
             "active": self.active,
             "problem": self.problem,
             "writing": self.started is not None,
@@ -129,7 +136,7 @@ class FileChange:
 
     def same(self, other: FileChange) -> bool:
         """True if both bring the same files to the same content."""
-        return self.digest == other.digest
+        return set(self.files) == set(other.files)
 
     def with_started(self, started: Mapping[str, Any] | None) -> Self:
         return replace(self, started=started)
@@ -138,6 +145,11 @@ class FileChange:
         """The change after a write or an undo."""
         idle = not needs["reload"] and not needs["restart"]
         return replace(self, needs=needs, boot=boot, active=idle, problem=None)
+
+    def with_undo_state(self, no_undo: object) -> Self:
+        """The change after a check that found another state of the undo. The digest
+        changes, so an approval of before does not count."""
+        return replace(self, no_undo=no_undo if isinstance(no_undo, str) else None)
 
     def reloaded(self) -> Self:
         """The change after the reload actions."""

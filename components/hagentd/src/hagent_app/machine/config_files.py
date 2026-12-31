@@ -79,6 +79,9 @@ _LOG = logging.getLogger(__name__)
 # The integration stops its check after 180 s. Another check can run first.
 CHECK_SECONDS: Final = 240.0
 STATUS_SECONDS: Final = 10.0
+# The states of an operation with a known end. ``cut``: another program changed a file
+# during the write, and the others have their old content.
+ENDED: Final = frozenset({"done", "refused", "cut"})
 UNDONE_EVENT: Final = "file_change_undone"
 REFUSED_EVENT: Final = "file_change_refused"
 _FIELDS: Final = frozenset({"files", "reason", "inbox"})
@@ -89,7 +92,7 @@ _NO_RIGHT: Final = (
 )
 # The refusals that the agent can do something about. It gets an item then.
 _FOR_AGENT: Final = frozenset(
-    {"changed", "closed_include", "closed_path", "invalid", "too_large"}
+    {"changed", "closed_include", "closed_path", "cut", "invalid", "too_large"}
 )
 
 # A file with its content before and after.
@@ -175,6 +178,7 @@ def checked_contents(files: list[dict[str, Any]], answer: Any) -> list[Content]:
     rows = answer if isinstance(answer, list) else []
     old = {r.get("path"): r.get("old") for r in rows if isinstance(r, Mapping)}
     found = []
+    total = 0
     for file in files:
         path, base, new = file["path"], file["base"], file["content"]
         before = old.get(path)
@@ -183,8 +187,28 @@ def checked_contents(files: list[dict[str, Any]], answer: Any) -> list[Content]:
             raise FileError("changed", msg)
         if new is not None:
             check_content(parse_path(path, write=True), new, before)
+        if before is not None:
+            total += len(before.encode())
+            _way_back(path, before, new)
         found.append((path, before, new))
+    if total > MAX_CHANGE_BYTES:
+        msg = (
+            f"an undo of this change would write {total} bytes; the limit is "
+            f"{MAX_CHANGE_BYTES}. Send some smaller changes"
+        )
+        raise FileError("too_large", msg)
     return found
+
+
+def _way_back(path: str, before: str, new: str | None) -> None:
+    """Raise ``FileError`` when the rules would refuse the undo of the file. A broken
+    old content is no error here: ``no_undo`` of the integration tells it."""
+    try:
+        check_content(parse_path(path, write=True), before, new)
+    except FileError as err:
+        if err.code != "invalid":
+            msg = f"an undo could not put the old content of {path} back: {err.message}"
+            raise FileError(err.code, msg) from None
 
 
 def store_contents(
@@ -306,7 +330,9 @@ class ConfigFileChanges:
                 )
             except FileError as err:
                 raise refusal(err) from None
-            change = FileChange(change.files, needs_of(answer))
+            change = FileChange(change.files, needs_of(answer)).with_undo_state(
+                answer.get("no_undo")
+            )
             now = requests.now()
 
             def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], str | None]:
@@ -356,6 +382,10 @@ class ConfigFileChanges:
             written = change.written(
                 needs_of(answer), boot if isinstance(boot, str) else None
             )
+            now = answer.get("boot") or self.parts.link.files_state().boot
+            if written.boot is not None and now not in {None, written.boot}:
+                # HA started again after the write, and before this answer.
+                written = written.restarted()
             if change.undoing:
                 return await self._undone(row, written)
             return await self._done(row, written)
@@ -366,6 +396,8 @@ class ConfigFileChanges:
             if isinstance(message, str)
             else "Home Assistant wrote nothing and gave no reason",
         )
+        if err.code == "undo_changed":
+            change = change.with_undo_state(answer.get("no_undo"))
         if err.code == "changed" and change.undoing:
             msg = (
                 f"{err.message}. The files are not as this change left them, so hagent "
@@ -531,14 +563,15 @@ class ConfigFileChanges:
         except FileError as err:
             raise refusal(err) from None
         state = answer.get("state")
-        if state == "running":
-            return False
-        if state not in {"done", "refused"}:
+        if state == "unknown":
             # The integration records an operation before it starts, so this one never
             # started.
             msg = "Home Assistant did not get the change, so it wrote nothing"
             await self.refused(row, change, FileError("failed", msg))
             return True
+        if state not in ENDED:
+            # It runs, or the disk of HA refuses a step and nobody knows the end.
+            return False
         try:
             await self.finish(row, change, answer)
         except RequestError:

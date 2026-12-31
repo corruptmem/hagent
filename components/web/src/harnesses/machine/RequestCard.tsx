@@ -432,6 +432,12 @@ export function RequestCard({
 /** True when the operator can undo the decision. A denial opens the
  * request again, so it needs time before the expiry. */
 function undoable(request: HarnessRequest): boolean {
+  if (
+    request.kind === "file_change" &&
+    request.state === "approved" &&
+    request.change.no_undo !== null
+  )
+    return false;
   if (request.state === "approved" || request.state === "partially_approved")
     return true;
   return (
