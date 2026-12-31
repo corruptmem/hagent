@@ -103,7 +103,7 @@ runs only in `mise run check`. `docs/tooling.md` gives the reason.
 - Use two edge values, not a long table. Delete the tests of a removed feature.
 - A test costs at most 1 CPU second. A real process, git, HA or app start needs a reason.
 - An agent runs only the test files of its change, one time. The landing runs the full check.
-- The full check fails above the bounds in `scripts/check_bounds.json` plus 10 %. Delete first. A higher bound needs a reason in the commit.
+- The full check fails when the test lines are above the bound in `scripts/check_bounds.json` plus 10 %. Delete first. A higher bound needs a reason in the commit.
 
 ## CHANGELOG, migrations and releases
 

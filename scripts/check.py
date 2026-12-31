@@ -1,9 +1,9 @@
-"""Run the full check, then compare its cost with ``check_bounds.json``.
+"""Run the full check, then compare the number of test lines with its bound.
 
-The check fails when its CPU time or the number of test lines is more than 10 %
-above the stored value. To accept the growth is a decision: change the value in
-``check_bounds.json`` in the same commit, and say why in its message. The first
-run in a new worktree has no caches of mypy and cargo and costs about 500 s more.
+The check fails when the test lines are more than 10 % above the value in
+``check_bounds.json``. To accept the growth is a decision: change the value in
+the same commit, and say why in its message. The CPU time is information only,
+because the load of the machine and cold caches move it.
 """
 
 from __future__ import annotations
@@ -36,16 +36,11 @@ def main() -> int:
     parts = ["mise", "run", "check-parts"]
     code = subprocess.run(parts, cwd=ROOT, check=False).returncode  # noqa: S603
     used = resource.getrusage(resource.RUSAGE_CHILDREN)
-    found = {
-        "cpu_seconds": round(used.ru_utime + used.ru_stime),
-        "test_lines": test_lines(),
-    }
-    for name, bound in json.loads(BOUNDS.read_text()).items():
-        over = found[name] > bound * 1.1
-        print(f"{name}: {found[name]}, stored {bound}{' - TOO HIGH' if over else ''}")
-        if over:
-            code = code or 1
-    return code
+    print(f"CPU time: {used.ru_utime + used.ru_stime:.0f} s (information only)")
+    lines, bound = test_lines(), json.loads(BOUNDS.read_text())["test_lines"]
+    over = lines > bound * 1.1
+    print(f"test lines: {lines}, stored {bound}{' - TOO HIGH' if over else ''}")
+    return code or int(over)
 
 
 if __name__ == "__main__":
