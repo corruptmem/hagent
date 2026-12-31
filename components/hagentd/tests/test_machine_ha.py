@@ -925,3 +925,13 @@ async def test_control_limit_is_shared_across_the_channel(
     assert (await env.h.call(other, "ha.call_service", call)).ok
     now += 1
     assert (await env.call("POST", path, target))[0] == 200
+
+
+async def test_level_none_refuses_reads(env: Env) -> None:
+    await env.rescope({"level": "none"})
+    history = (
+        "/ha/api/history/period/2026-12-09T00:00:00Z?filter_entity_id=light.kitchen"
+    )
+    for path in ("/ha/api/states", history):
+        status, body, _ = await env.call("GET", path)
+        assert (status, body["code"]) == (403, "scope_denied"), path

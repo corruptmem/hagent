@@ -23,6 +23,7 @@ from helpers.agents import definition
 from helpers.home import (
     DEV_BEDROOM,
     DEV_KITCHEN,
+    DEV_THERMO,
     ENTITIES,
     SERVICES,
     snapshot,
@@ -753,3 +754,24 @@ def test_control_keeps_out_of_scope_for_calls_that_change_ha() -> None:
     assert _read_denied(scope, "weather.any_target", target=WEATHER) == (
         "not_allowlisted"
     )
+
+
+def test_registry_target_without_domain_entities_is_denied() -> None:
+    scope = _control({"all": True}, services=["light.turn_on"])
+    code = _denied(scope, "light.turn_on", target={"device_id": DEV_THERMO})
+    assert code == "invalid_target"
+
+
+def test_denial_does_not_name_hidden_entities() -> None:
+    with pytest.raises(ScopeDeniedError) as info:
+        _call(_control(KITCHEN), "light.turn_on", target={"area_id": "lounge"})
+    assert "light.lounge" not in info.value.message
+    assert "2 entities" in info.value.message
+    # With no control scope: only the entity outside the read scope.
+    with pytest.raises(ScopeDeniedError) as info:
+        _read_call(
+            _read(["weather.home"]),
+            "weather.get_forecasts",
+            target={"entity_id": ["weather.home", "weather.other"]},
+        )
+    assert info.value.message == "outside the scope: weather.other"

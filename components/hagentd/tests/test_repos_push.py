@@ -33,12 +33,16 @@ from hagent_app.repos.push import (
     RemotePusher,
 )
 from hagent_app.repos.remote import (
+    PUSH_FILE,
     PushSecret,
+    PushState,
     RemoteConfig,
     RemoteUrlError,
     check_url,
     credential,
+    load_state,
     redact,
+    store_state,
 )
 from helpers.wait import wait_until
 
@@ -698,3 +702,22 @@ def test_redact_removes_the_token_and_each_key_line() -> None:
     assert TOKEN not in redact(text, PushSecret("token", TOKEN))
     assert "b3BlbnNzaC1rZXktdjEAAAAAkeyline" not in redact(text, PushSecret("key", KEY))
     assert redact(text, None) == text
+
+
+def test_the_folder_goes_on_an_error(tmp_path: Path) -> None:
+    scratch = tmp_path / "s"
+    with (
+        pytest.raises(RuntimeError),
+        credential(PushSecret("token", TOKEN), scratch, tmp_path / "k"),
+    ):
+        raise RuntimeError
+    assert list(scratch.iterdir()) == []
+
+
+def test_the_state_file_is_app_private(tmp_path: Path) -> None:
+    store_state(tmp_path, PushState(url="https://example.invalid/o/r.git"))
+    path = tmp_path / PUSH_FILE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert load_state(tmp_path).url == "https://example.invalid/o/r.git"
+    path.write_text("not json")
+    assert load_state(tmp_path).url is None

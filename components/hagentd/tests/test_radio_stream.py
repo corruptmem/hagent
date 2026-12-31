@@ -529,3 +529,25 @@ async def test_a_scope_change_during_the_connect_ends_the_stream(
             assert body["error"]["code"] == "scope_denied"
         assert env.streams.open_count(agent.id) == 0
         assert feed.batch_listeners == []
+
+
+async def test_a_busy_stream_checks_the_scope_again(tmp_path: Path) -> None:
+    """B-1: queued records also trigger a due scope check."""
+    feed = FakeFeed()
+    limits = LIVE_LIMITS
+    async with stream_env(tmp_path, feed, limits) as env:
+        agent = await env.agent(radio=True)
+        async with channel(env, agent) as client:
+            sse = await opened(client, "/radio/stream", env, agent)
+            (stream,) = env.streams._agents[agent.id].streams
+            step = 0.6 * limits.heartbeat
+            stream.checked -= step
+            feed.commit([(KITCHEN, record(PHONE, -60, 0.0))])
+            assert (await sse.next())["event"] == "record"
+            # A write must preserve the age of the previous scope check.
+            await env.set_radio(agent, radio=False)
+            stream.checked -= step
+            feed.commit([(KITCHEN, record(PHONE, -60, 1.0))])
+            event = await sse.next()
+            assert event["event"] == "error"
+            assert event["data"]["error"]["code"] == "scope_denied"
