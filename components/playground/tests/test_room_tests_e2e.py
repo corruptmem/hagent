@@ -84,7 +84,7 @@ def test_the_talks_have_each_outcome_and_the_cost_limit_stops_the_calls() -> Non
     assert "> 👍 Heating" in text
     assert "Open it? [Yes / No]" in text
     assert "> **Parcels** (program): run: hagent-cli ha" in text
-    assert "lock.unlock" in text.partition("[calls ")[2]
+    assert '"service": "unlock"' in text.partition("[calls ")[2]
     assert all(r.usd > 0 for r in results if r.talk.name != "quiet")
     assert spent == after
     assert all(OVER in r.problem for r in late)

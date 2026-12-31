@@ -84,7 +84,8 @@ class Stage:
             self._try(talk, lane, agents, result)
         except Exception as err:
             # It can have a text of the provider, and the console shows it.
-            text = f"{type(err).__name__}: {err}"
+            known = isinstance(err, RuntimeError | TimeoutError)
+            text = str(err) if known else f"{type(err).__name__}: {err}"
             result.problem = without_keys(text, self.home.playground.keys.values())
         finally:
             for agent in agents.values():
