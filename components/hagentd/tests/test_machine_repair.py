@@ -21,7 +21,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.server import _error_middleware
 from hagent_app.machine import component as component_module
 from helpers.fake_incus import FakeIncus
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_machine_harness import Env, _self, _status
 from test_machine_harness import env as env  # noqa: PLC0414 - the fixture
 
@@ -228,7 +228,7 @@ async def test_the_repair_does_not_wait_for_a_busy_machine(env: Env) -> None:
         await _quiet(env)
         _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
     async with env.machine._agent_lock(busy):
-        await asyncio.wait_for(_repair(env), 5)
+        await asyncio.wait_for(_repair(env), WAIT_SECONDS)
     assert (_status(env, busy), _status(env, other)) == ("Running", "Stopped")
 
 
@@ -325,7 +325,7 @@ async def test_the_stop_of_the_app_ends_a_repair(env: Env) -> None:
         await env.machine.repair()
         (task,) = env.machine._repairers
         await wait_until(lambda: agent_id in env.machine._repairing)
-        await asyncio.wait_for(env.machine.stop(), 5)
+        await asyncio.wait_for(env.machine.stop(), WAIT_SECONDS)
         assert task.done()
     finally:
         gate.set()

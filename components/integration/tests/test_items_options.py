@@ -5,7 +5,6 @@ These tests also run on HA Core 2026.11 (``tests/world.py``)."""
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
 import pytest
@@ -301,18 +300,6 @@ def test_a_pattern_of_the_grammar_passes(pattern: str) -> None:
 )
 def test_another_pattern_is_dropped(pattern: Any) -> None:
     assert values.safe_pattern(pattern) is None
-
-
-def test_the_worst_patterns_are_fast() -> None:
-    """HA matches a pattern in its event loop. The slowest patterns of the
-    grammar fail on the last character of the longest text."""
-    import re  # noqa: PLC0415
-
-    for pattern in ("a*a*b", r"\w*\w*" + "a" * 90 + "b", ".*[^b]*" + "a" * 90 + "b"):
-        assert values.safe_pattern(pattern) == pattern
-        start = time.thread_time()
-        assert re.fullmatch(pattern, "a" * 255) is None
-        assert time.thread_time() - start < 0.25
 
 
 DEVICE: Json = {

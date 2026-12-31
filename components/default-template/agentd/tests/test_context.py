@@ -841,7 +841,7 @@ async def test_a_stop_waits_for_the_write_of_the_context(
 
     def slow(self: History, *args: Any, **more: Any) -> None:
         start.set()
-        assert go.wait(5)
+        assert go.wait(60)
         show(self, *args, **more)
 
     monkeypatch.setattr(History, "show", slow)
@@ -849,7 +849,7 @@ async def test_a_stop_waits_for_the_write_of_the_context(
     item = fake.put("message", {"text": "Hi"})
     turns = main_turns(settings, fake.channel(), FakeModel(lambda *_: "Done.").make)
     task = asyncio.create_task(turns.chat(_read(fake, item), reply=True))
-    assert await asyncio.to_thread(start.wait, 5)
+    assert await asyncio.to_thread(start.wait, 60)
     turns.stops[item] = "operator"
     task.cancel()
     await asyncio.wait((task,), timeout=0.2)

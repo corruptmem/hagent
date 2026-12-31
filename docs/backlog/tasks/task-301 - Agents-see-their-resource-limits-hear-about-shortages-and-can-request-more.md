@@ -4,6 +4,7 @@ title: 'Agents see their resource limits, hear about shortages, and can request 
 status: In Progress
 assignee: []
 created_date: '2026-12-31 14:56'
+updated_date: '2026-12-31 15:04'
 labels: []
 dependencies: []
 priority: high
@@ -28,3 +29,9 @@ An agent does not know its real limits. When the kernel ends a process of it bec
 - [ ] #8 The operator also sees memory kills on the page of the agent
 - [ ] #9 The default agent knows from its instructions or a skill what to do with these messages. A warning alone costs no endless model turns
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Plan approved on 2026-12-31. The numbers come from the metrics and the config of Incus and from the qgroup, never from the machine for a decision. Kills: one transaction for record and inbox item; a kill just before a crash can be missing and then comes as not confirmed. Warnings at 90 percent, armed again below 80. Request kind limits, one or more totals; an approval goes at most to the machine setting. An approval writes only the approved fields to Incus, and other limits set by hand stay. Undo never goes below the use. TASK-300 lands first, because both rebuild the table of the requests.
+<!-- SECTION:PLAN:END -->

@@ -311,7 +311,7 @@ async def test_each_way_out_of_a_call_frees_its_room(
     meter = MeteredModel(answer, KEY, CHEAP, spending, Used(), max_requests=5)
     ask: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Hi")])]
     calls = [meter.request(ask, None, ModelRequestParameters()) for _ in range(2)]
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(60):
         first, _ = await asyncio.gather(*calls, return_exceptions=True)
     assert isinstance(first, RuntimeError)
     assert session.facts["pending"] == {}
@@ -543,19 +543,22 @@ async def test_a_repair_of_a_result_counts_as_a_request(settings: Settings) -> N
     assert (end["type"], end["destination"]) == ("turn_failed", "caller")
 
 
-@pytest.mark.parametrize(("own", "caller"), [(1, 60), (60, 1), (None, 1)])
+@pytest.mark.parametrize(("own", "caller"), [(1, 600), (600, 1), (None, 1)])
 async def test_the_earlier_deadline_of_an_invocation_counts(
     settings: Settings, own: int | None, caller: int
 ) -> None:
     fake = FakeChannel()
     limited = replace(settings, invocation_seconds=own)
-    model = FakeModel(lambda *_: {"shell": {"command": "sleep 30"}})
+    model = FakeModel(lambda *_: {"shell": {"command": "sleep 600"}})
     item = fake.put("invocation", {"text": "Wait"}, deadline=_in(caller))
     turns = main_turns(limited, fake.channel(), model.make)
-    start = time.monotonic()
+    task = asyncio.create_task(turns.invocation(_read(fake, item)))
+    # Only a guard: with the later deadline, the turn takes 600 s.
+    done, _ = await asyncio.wait({task}, timeout=60)
+    task.cancel()
+    assert done
     with pytest.raises(TimeoutError):
-        await turns.invocation(_read(fake, item))
-    assert time.monotonic() - start < 15
+        task.result()
 
 
 async def test_the_repairs_share_one_deadline(settings: Settings) -> None:

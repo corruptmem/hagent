@@ -23,6 +23,7 @@ import pytest
 from hagent_app.skills import fetch
 from hagent_app.skills.fetch import GIT_MEMORY_BYTES, FetchError, GitFetcher
 from helpers.git_bombs import delta_bomb, tree_bomb
+from helpers.wait import polls
 
 # The check must end long before the old code gets far.
 LIMIT_SECONDS = 30
@@ -95,7 +96,7 @@ async def test_a_cancel_kills_git(tmp_path: Path) -> None:
             ["sh", "-c", script], {"PATH": os.environ["PATH"]}, repo=None
         )
     )
-    for _ in range(500):
+    for _ in polls():
         if pid_file.exists() and pid_file.read_text().strip():
             break
         await asyncio.sleep(0.01)

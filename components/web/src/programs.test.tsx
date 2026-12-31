@@ -86,6 +86,9 @@ describe("Settings > Connected programs", () => {
       ),
     ).toBeVisible();
     expect(screen.getByText("claude mcp login hagent")).toBeVisible();
+    expect(
+      screen.getByText(`${window.location.origin}/llms.txt`),
+    ).toBeVisible();
 
     state.programs = [program({ name: "New program" })];
     act(() => {
@@ -104,6 +107,7 @@ describe("Settings > Connected programs", () => {
     expect(await screen.findByText(/^The login is off\./)).toBeVisible();
     expect(screen.queryByRole("button", { name: "New token" })).toBeNull();
     expect(screen.queryByText(/claude mcp add/)).toBeNull();
+    expect(screen.queryByText(/llms\.txt/)).toBeNull();
   });
 
   it("disconnects only after a confirmation, and keeps the focus", async () => {

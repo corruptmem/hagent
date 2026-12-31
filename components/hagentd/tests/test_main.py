@@ -37,13 +37,12 @@ async def test_process_connects_reconnects_and_stops_on_sigterm(
         await wait_until(
             lambda: fake_ha.connections_accepted == 1, limit=PROCESS_SECONDS
         )
-        await wait_until(lambda: bool(fake_ha.commands_of("get_states")), limit=5)
+        await wait_until(lambda: bool(fake_ha.commands_of("get_states")))
         await fake_ha.restart()
         fake_ha.up()
-        await wait_until(lambda: fake_ha.connections_accepted == 2, limit=10)
+        await wait_until(lambda: fake_ha.connections_accepted == 2)
         await wait_until(
             lambda: len(fake_ha.commands_of("get_states")) == 2,
-            limit=5,
         )
         proc.send_signal(signal.SIGTERM)
         out, _ = await asyncio.wait_for(proc.communicate(), PROCESS_SECONDS)

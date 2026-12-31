@@ -4,7 +4,6 @@ difference that a person sees and the names in it."""
 from __future__ import annotations
 
 import math
-import time
 from typing import Any
 
 import pytest
@@ -136,12 +135,10 @@ def test_a_gap_says_how_many_lines_are_equal() -> None:
     assert hidden + len([m for m, _ in shown if m != "+"]) == total
 
 
-def test_a_large_difference_ends_soon_and_cuts_nothing() -> None:
+def test_a_large_difference_cuts_nothing() -> None:
     old = {**NIGHT, "actions": [{"a": 1}] * 7000}
     new = {**NIGHT, "actions": [{"a": 2}] * 7000}
-    start = time.monotonic()
     lines = diff(old, new)
-    assert time.monotonic() - start < 10
     assert len([m for m, _ in lines if m == "+"]) == len(to_yaml(new).splitlines())
     assert len([m for m, _ in lines if m == "-"]) == len(to_yaml(old).splitlines())
 

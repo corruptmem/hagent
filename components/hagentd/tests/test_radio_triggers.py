@@ -38,7 +38,7 @@ from helpers.fake_ha import FakeHA
 from helpers.home import populate
 from helpers.jump_clock import jump_clock
 from helpers.scheduling import keep_limits, set_limits
-from helpers.wait import wait_until
+from helpers.wait import polls, wait_until
 from test_scheduler import FakeRouter
 
 IDENTITY = "phone_a"
@@ -258,7 +258,7 @@ async def test_a_trigger_after_the_scope_goes_is_denied(
         async def recorded() -> list[dict[str, Any]]:
             return await env.db.run(lambda c: sched_store.list_events(c, agent.id))
 
-        for _ in range(200):
+        for _ in polls():
             if await recorded():
                 break
             await asyncio.sleep(0.02)

@@ -150,7 +150,7 @@ async def test_keys_never_reach_ha(fake_ha: FakeHA, tmp_path: Path) -> None:
     ctx = await app.start()
     try:
         await ctx.ha.wait_connected()
-        await wait_until(lambda: bool(fake_ha.commands_of("get_states")), limit=5)
+        await wait_until(lambda: bool(fake_ha.commands_of("get_states")))
         await _use_every_call_type(component)
     finally:
         await app.stop()

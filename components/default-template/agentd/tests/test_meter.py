@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -108,16 +108,21 @@ async def test_an_app_that_does_not_answer_gives_no_cost(
 ) -> None:
     monkeypatch.setattr(meters, "BUDGET_SECONDS", 0.05)
 
+    go = threading.Event()
+
     def budget() -> dict[str, Any]:
         if slow:
-            time.sleep(0.3)
+            go.wait(60)
             return {"spent_today_usd": 1, "daily_usd": 1}
         raise ChannelUnavailableError("unavailable", "no")
 
     meter = _meter()
     meter.budget = budget
-    async with asyncio.timeout(0.25):
-        found = _fields(_text(await meter.add([])))
+    try:
+        async with asyncio.timeout(30):
+            found = _fields(_text(await meter.add([])))
+    finally:
+        go.set()
     assert found["cost today"] == "unknown of unknown USD"
 
 

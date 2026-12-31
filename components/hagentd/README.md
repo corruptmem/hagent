@@ -765,11 +765,6 @@ docstrings of `reader.py` give the arguments. The link calls
 connection closes. The minute rows and the device times trail
 the raw records by up to one minute (`store.AGGREGATE_SECONDS`).
 
-The load test `tests/test_radio_load.py` runs only with
-`HAGENT_RADIO_LOAD_TEST=1`. It takes about 22 minutes and needs about 4 GB
-of disk. Its part `test_write_rate_at_the_live_rate` measures the disk
-writes in the steady state (a store full to its long window).
-
 ## How to add a migration
 
 A migration file has the name `<version>_<name>.sql`. The version of a new

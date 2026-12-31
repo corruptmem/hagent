@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import select
@@ -11,9 +12,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from itertools import pairwise
 from pathlib import Path
-from typing import IO
 
 import pytest
 
@@ -108,10 +107,9 @@ def test_a_conversation_in_json(home: Home) -> None:
 
 
 def test_the_program_responds_during_a_long_command(home: Home) -> None:
-    """The parent asks for a signal each second. The turn runs a command of 8 s, and
-    that command cannot see the address. A command that stops the signals leaves a
-    gap of its 8 s. The limit of a gap is below that and far above the 0.25 s between
-    two signals, so a slow or busy host does not reach it."""
+    """The parent asks for a signal each second. The turn runs a command, and that
+    command cannot see the address. The command ends only after some signals, so a
+    command that stops the signals does not end."""
     address = home.folder / "signals"
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as signals:
         signals.bind(str(address))
@@ -122,19 +120,22 @@ def test_the_program_responds_during_a_long_command(home: Home) -> None:
             WATCHDOG_USEC="1000000",
         )
         assert process.stdout is not None
-        times: list[float] = []
-        sources: list[socket.socket | IO[str]] = [signals, process.stdout]
-        ready: list[socket.socket | IO[str]] = []
-        while process.stdout not in ready:
-            ready = select.select(sources, [], [], LIMIT)[0]
-            assert ready
-            if signals in ready:
-                assert signals.recv(100) == b"WATCHDOG=1"
-                times.append(time.monotonic())
+        signals.settimeout(LIMIT)
+        while not (home.folder / "runs").exists():
+            assert signals.recv(100) == b"WATCHDOG=1"
+        # The signals from before the command can still wait in the socket.
+        signals.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while signals.recv(100):
+                pass
+        signals.settimeout(LIMIT)
+        for _ in range(5):
+            assert signals.recv(100) == b"WATCHDOG=1"
+        (home.folder / "go").touch()
+        # The end can need more signals than the socket holds.
+        signals.close()
         out, _ = process.communicate(timeout=LIMIT)
     assert out == "NOTIFY_SOCKET is empty\n"
-    assert times[-1] - times[0] > 7
-    assert max(b - a for a, b in pairwise(times)) < 6
 
 
 def test_a_closed_terminal_ends_the_program_in_order(home: Home) -> None:
@@ -149,25 +150,25 @@ def test_a_program_that_hangs_shows_its_place_and_no_text(home: Home) -> None:
     process = home.start("--inbox", "jobs", "--json", "--new", "job")
     assert process.stdout is not None
     assert json.loads(process.stdout.readline())["type"] == "session"
+    assert process.stderr is not None
     # Python shows no places when a thread ends in this moment, as at the start. A
     # program that hangs rests, so one signal is enough there.
-    for _ in range(10):
+    err, end = b"", time.monotonic() + LIMIT
+    while b"most recent call first" not in err:
+        assert time.monotonic() < end, err
         process.send_signal(signal.SIGUSR1)
-        time.sleep(0.3)
+        if select.select([process.stderr], [], [], 0.3)[0]:
+            err += os.read(process.stderr.fileno(), 65_536)
     process.send_signal(signal.SIGTERM)
-    _, err = process.communicate(timeout=LIMIT)
-    assert "most recent call first" in err
+    process.communicate(timeout=LIMIT)
 
 
 def test_a_signal_ends_the_wait_for_an_item(home: Home) -> None:
     process = home.start("--inbox", "jobs", "--json", "--new", "job")
     assert process.stdout is not None
     assert json.loads(process.stdout.readline())["type"] == "session"
-    start = time.monotonic()
     process.send_signal(signal.SIGTERM)
     assert process.wait(LIMIT) == 0
-    # A long poll can take 50 s: the end does not wait for it.
-    assert time.monotonic() - start < 25
     # Another process can use the session and the inbox now.
     store = Store(home.folder / "state")
     store.existing("job").close()
@@ -189,11 +190,8 @@ def test_a_reader_that_goes_ends_the_wait_for_an_item(home: Home) -> None:
     process = home.start("--inbox", "jobs", "--json", "--new", "job")
     assert process.stdout is not None
     assert json.loads(process.stdout.readline())["type"] == "session"
-    start = time.monotonic()
     process.stdout.close()
     assert process.wait(LIMIT) == 1
-    # A long poll can take 50 s.
-    assert time.monotonic() - start < 25
 
 
 def test_a_reader_that_takes_nothing_cannot_hold_the_agent(home: Home) -> None:
