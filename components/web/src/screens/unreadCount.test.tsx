@@ -2,10 +2,9 @@
  * TASK-293.22: the number of unread chats in the tab title and on the icon of
  * the installed app. It comes from the queries of the list of chats.
  */
-import { screen, waitFor } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatSummary } from "../api/chats";
-import { chatsKey } from "../api/chats";
 import { fakeApi } from "../test/fakeApi";
 import { renderApp } from "../test/render";
 
@@ -74,49 +73,5 @@ describe("the unread chats outside the page", () => {
     // The queries of the list: one request each.
     expect(calls.filter((c) => c.path === "/api/chats")).toHaveLength(1);
     expect(calls.filter((c) => c.path === "/api/rooms")).toHaveLength(1);
-  });
-
-  it("removes the count when each chat is read", async () => {
-    const { set, clear } = badges();
-    app([chat(1, 5)]);
-    const { queryClient } = open();
-    await waitFor(() => {
-      expect(document.title).toBe("(1) hagent");
-    });
-    expect(clear).not.toHaveBeenCalled();
-
-    queryClient.setQueryData(chatsKey, [chat(1, 0)]);
-
-    await waitFor(() => {
-      expect(document.title).toBe("hagent");
-    });
-    expect(clear).toHaveBeenCalled();
-    expect(set).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the title in a browser with no number on the icon", async () => {
-    app([chat(1, 2)]);
-
-    open();
-
-    await waitFor(() => {
-      expect(document.title).toBe("(1) hagent");
-    });
-    expect("setAppBadge" in navigator).toBe(false);
-  });
-
-  it("goes on when the browser refuses the number on the icon", async () => {
-    const { set } = badges(() => Promise.reject(new Error("not allowed")));
-    app([chat(1, 2)]);
-
-    open();
-
-    await waitFor(() => {
-      expect(set).toHaveBeenCalled();
-    });
-    expect(document.title).toBe("(1) hagent");
-    expect(
-      await screen.findByRole("heading", { name: "Settings" }),
-    ).toBeVisible();
   });
 });

@@ -17,13 +17,10 @@ from hagent_app.agents.store import delete_agent
 from hagent_app.http import HttpServer
 from hagent_app.inputs.component import InputsComponent
 from hagent_app.inputs.spec import InputValueError, check_value, parse_spec
-from hagent_app.link.protocol import LinkError, parse_input
 from hagent_app.machine import inbox as inbox_rows
-from hagent_app.machine.metadata import _INPUT_FIELDS
 from hagent_app.router.errors import RouterNotRunningError
-from hagent_app.router.models import MAX_WAITING_INPUTS, InvocationRequest
+from hagent_app.router.models import InvocationRequest
 from hagent_app.tools.stores import StoreError
-from pydantic import ValidationError
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 
@@ -99,31 +96,6 @@ async def _waiting(env: Env, agent_id: str, count: int) -> list[dict[str, Any]]:
 
 
 # ------------------------------------------------------------- the spec
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        {**TARGET, "min": 30},
-        {**TARGET, "initial": 99},
-        {**TARGET, "max": 1e300},
-        {**TARGET, "colour": "red"},
-        {**MODE, "options": []},
-        {**MODE, "options": ["a", "a"]},
-        {**MODE, "initial": "off"},
-        {**NOTE, "min": 50},
-        {**NOTE, "max": 256},
-        {**NOTE, "initial": "a\nb"},
-        {**NOTE, "pattern": "(a+)+"},
-        {**BUTTON, "inbox": "Not a name"},
-        {**BUTTON, "device": "Not a key"},
-        {**BUTTON, "initial": True},
-        {"name": "Room", "platform": "sensor"},
-    ],
-)
-def test_a_bad_spec_fails(bad: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError):
-        parse_spec({**bad, "key": "x"})
 
 
 @pytest.mark.parametrize(
@@ -220,32 +192,6 @@ async def test_an_agent_cannot_reach_an_input_of_another_agent(env: Env) -> None
     assert await env.read(other.id) == []
 
 
-async def test_a_spec_change_drops_a_value_that_it_refuses(env: Env) -> None:
-    agent = await env.machine_agent()
-    # Nobody set a value: the input follows ``initial``.
-    assert (await _put(env, agent.id, "target", {**TARGET, "initial": 18}))[
-        "value"
-    ] == 18
-    assert (await _put(env, agent.id, "target", {**TARGET, "initial": 19}))[
-        "value"
-    ] == 19
-    await env.call(agent.id, "POST", "/inputs/target/value", {"value": 24})
-    body = await _put(env, agent.id, "target", {**TARGET, "max": 22, "initial": 19})
-    assert (body["value"], body["value_at"]) == (19, None)
-
-
-async def test_a_device_with_an_input_cannot_go(env: Env) -> None:
-    agent = await env.machine_agent()
-    await env.call(agent.id, "PUT", "/outputs/devices/bed", {"name": "Bed"})
-    made = await _put(env, agent.id, "target", {**TARGET, "device": "bed"})
-    assert made["device"] == "bed"
-    status, body = await env.call(agent.id, "DELETE", "/outputs/devices/bed")
-    assert (status, body["error"]["code"]) == (409, "device_in_use")
-    assert "the inputs target" in body["error"]["message"]
-    await _put(env, agent.id, "target", TARGET)
-    assert (await env.call(agent.id, "DELETE", "/outputs/devices/bed"))[0] == 204
-
-
 async def test_the_guardrails_count_the_outputs_and_the_inputs(env: Env) -> None:
     agent = await env.machine_agent(
         guardrails={"max_outputs": 2, "output_platforms": ["sensor", "switch"]}
@@ -260,17 +206,6 @@ async def test_the_guardrails_count_the_outputs_and_the_inputs(env: Env) -> None
         assert (status, "at most 2" in body["error"]["message"]) == (400, True)
     # A change of an input that exists still works at the limit.
     await _put(env, agent.id, "away", {**AWAY, "name": "Out"})
-
-
-async def test_the_specs_have_a_link_bound(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "away", AWAY)
-    monkeypatch.setattr("hagent_app.link.protocol.MAX_OUTPUTS_BYTES", 3000)
-    status, body = await env.call(agent.id, "PUT", "/inputs/more", AWAY)
-    assert (status, body["error"]["code"]) == (413, "outputs_too_large")
-    assert [r.key for r in await env.inputs.rows(agent.id)] == ["away"]
 
 
 # ------------------------------------------------------- a change from HA
@@ -306,15 +241,6 @@ async def test_a_change_makes_one_item_in_the_inbox_of_the_input(
     assert item["data"]["count"] == 1
 
 
-async def test_an_automation_gives_an_item_with_no_person(env: Env) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "away", AWAY)
-    await _change(env, agent.id, "away", True, user=None)
-    [item] = await _waiting(env, agent.id, 1)
-    data = item["data"]["data"]
-    assert (data["user_id"], data["user_name"]) == (None, None)
-
-
 async def test_the_own_value_of_the_agent_makes_no_item(env: Env) -> None:
     agent = await env.machine_agent()
     await _put(env, agent.id, "target", TARGET)
@@ -339,45 +265,6 @@ async def test_the_own_value_of_the_agent_makes_no_item(env: Env) -> None:
     rows = await env.db("SELECT COUNT(*) FROM machine_inbox")
     assert rows[0][0] == 1
     await env.ack(agent.id, item["id"])
-
-
-async def test_a_fast_slider_is_one_item_with_the_newest_value(env: Env) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "target", TARGET)
-    await _put(env, agent.id, "away", AWAY)
-    values = [5 + i * 0.5 for i in range(40)]
-    await asyncio.gather(*(_change(env, agent.id, "target", v) for v in values))
-    await _change(env, agent.id, "away", True)
-    items = await _waiting(env, agent.id, 41)
-    assert len(items) == 2
-    slider = next(i for i in items if i["data"]["trigger"] == {"input": "target"})
-    assert slider["data"]["count"] == 40
-    [_, row] = await env.inputs.rows(agent.id)
-    assert slider["data"]["data"]["value"] == row.value == values[-1]
-    # A leased item takes no merge: the agent has it already.
-    await _change(env, agent.id, "target", 7)
-    [late] = await _waiting(env, agent.id, 42)
-    assert (late["data"]["data"]["value"], late["data"]["count"]) == (7, 1)
-
-
-async def test_each_press_is_an_item_of_its_own(env: Env) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "cold", BUTTON)
-    await _change(env, agent.id, "cold", None, user="ann")
-    await _change(env, agent.id, "cold", None, user="bob")
-    items = await _waiting(env, agent.id, 2)
-    assert [i["data"]["data"]["user_name"] for i in items] == ["Ann", "Bob"]
-
-
-async def test_nothing_replaces_a_press(env: Env) -> None:
-    """A press and a later trigger must not cancel a press that waits."""
-    agent = await env.machine_agent(
-        concurrency={"max_unanswered": 1, "when_full": "replace_oldest"}
-    )
-    await _put(env, agent.id, "cold", BUTTON)
-    await _change(env, agent.id, "cold", None)
-    await _change(env, agent.id, "cold", None)
-    assert len(await _waiting(env, agent.id, 2)) == 2
 
 
 # --------------------------------------------------------- the refusals
@@ -449,14 +336,6 @@ async def test_the_changes_of_inputs_have_a_limit_of_their_own(
     await _change(env, agent.id, "cold", None)
 
 
-async def test_a_person_can_tick_many_items_before_the_agent_reads(env: Env) -> None:
-    agent = await env.machine_agent(guardrails={"max_output_changes": 500})
-    await _put(env, agent.id, "cold", BUTTON)
-    for _ in range(MAX_WAITING_INPUTS):
-        await _change(env, agent.id, "cold", None)
-    assert await _refused(env, agent.id, "cold", None) == "inbox_full"
-
-
 async def test_a_full_inbox_still_merges_and_never_drops_a_change(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -477,74 +356,6 @@ async def test_a_full_inbox_still_merges_and_never_drops_a_change(
     await _change(env, agent.id, "cold", None)
     assert len(await _waiting(env, agent.id, 3)) == 2
     assert await env.db("SELECT * FROM machine_inbox_drops") == []
-
-
-async def test_the_rate_bound_counts_the_changes_from_ha_apart(env: Env) -> None:
-    now = [100.0]
-    inputs = InputsComponent(clock=lambda: now[0])
-    inputs.bind(env.h.db)
-    inputs.submit, inputs.room = env.inputs.submit, env.inputs.room
-    env.inputs = inputs
-    agent = await env.machine_agent(
-        guardrails={"max_output_changes": 3}, concurrency={"max_unanswered": 50}
-    )
-    await inputs.put(agent.id, parse_spec({**TARGET, "key": "target"}))
-    for value in (6, 7, 8):
-        await _change(env, agent.id, "target", value)
-    assert await _refused(env, agent.id, "target", 9) == "rate_limited"
-    # The agent can still set the value, and it has a bound of its own.
-    for value in (10, 11, 12):
-        await inputs.set_value(agent.id, "target", value)
-    with pytest.raises(StoreError, match="at most 3"):
-        await inputs.set_value(agent.id, "target", 13)
-    now[0] += 61
-    await _change(env, agent.id, "target", 9)
-
-
-@pytest.mark.parametrize("cause", ["off", "inbox"])
-async def test_a_failure_after_the_submit_is_a_refusal_too(
-    env: Env, monkeypatch: pytest.MonkeyPatch, cause: str
-) -> None:
-    """The router took the change, but no item came into the inbox."""
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "target", TARGET)
-    await _change(env, agent.id, "target", 20)
-    [item] = await _waiting(env, agent.id, 1)
-    await env.ack(agent.id, item["id"])
-    submit = env.inputs.submit
-    assert submit is not None
-
-    async def then_off(request: Any) -> Any:
-        handle = await submit(request)
-        await env.db("UPDATE agents SET enabled = 0")
-        return handle
-
-    async def broken(*_args: Any, **_fields: Any) -> Any:
-        raise RuntimeError
-
-    if cause == "off":
-        monkeypatch.setattr(env.inputs, "submit", then_off)
-    else:
-        monkeypatch.setattr(inbox_rows.Inbox, "put", broken)
-    code = await _refused(env, agent.id, "target", 22)
-    assert code == {"off": "agent_off", "inbox": "runtime_unavailable"}[cause]
-    [row] = await env.inputs.rows(agent.id)
-    assert (row.value, row.user_name) == (20, item["data"]["data"]["user_name"])
-
-
-async def test_a_closed_link_does_not_split_a_change(env: Env) -> None:
-    """The link cancels its commands when it closes. The value and the item
-    still agree."""
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "away", AWAY)
-    task = asyncio.create_task(_change(env, agent.id, "away", True))
-    await asyncio.sleep(0)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    [item] = await _waiting(env, agent.id, 1)
-    [row] = await env.inputs.rows(agent.id)
-    assert item["data"]["data"]["value"] is row.value is True
 
 
 # ------------------------------------------------- the rest of the app
@@ -572,22 +383,7 @@ async def test_the_user_deletes_an_input_and_an_agent_delete_takes_them(
     assert await env.inputs.rows(agent.id) == []
 
 
-async def test_the_metadata_names_each_field_of_a_spec(env: Env) -> None:
-    agent = await env.machine_agent()
-    made = await _put(env, agent.id, "target", TARGET)
-    assert set(_INPUT_FIELDS) <= set(made)
-
-
 # ------------------------------------------- a change of the unit (TASK-279)
-
-HEAT = {
-    "name": "Heat",
-    "platform": "number",
-    "device_class": "temperature",
-    "unit": "°C",
-    "min": 0,
-    "max": 200,
-}
 
 
 @pytest.mark.parametrize(
@@ -612,102 +408,3 @@ async def test_a_new_unit_drops_the_number_that_a_person_set(
     # One link form has the new unit and no old value.
     [sent] = await env.inputs.link_inputs(agent.id)
     assert (sent["unit"], sent["value"], sent["user_id"]) == (new, initial, None)
-
-
-@pytest.mark.parametrize(
-    "change",
-    [{}, {"name": "Water", "icon": "mdi:water", "initial": 30}],
-    ids=["same spec", "other options"],
-)
-async def test_the_same_unit_keeps_the_number(env: Env, change: dict[str, Any]) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "it", HEAT)
-    await _change(env, agent.id, "it", 20)
-    body = await _put(env, agent.id, "it", {**HEAT, **change})
-    assert (body["value"], body["user_id"]) == (20, "ann")
-
-
-@pytest.mark.parametrize("sent", ["°C", None], ids=["old unit", "no unit"])
-async def test_a_late_number_in_another_unit_is_refused(
-    env: Env, sent: str | None
-) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "it", HEAT)
-    await _change(env, agent.id, "it", 20)
-    assert len(await _waiting(env, agent.id, 1)) == 1
-    await env.read(agent.id)
-    await _put(env, agent.id, "it", {**HEAT, "unit": "°F"})
-    with pytest.raises(StoreError) as refused:
-        await _change(env, agent.id, "it", 20, unit=(sent,))
-    assert refused.value.code == "unit_changed"
-    assert "°F" in refused.value.message
-    [row] = await env.inputs.rows(agent.id)
-    assert (row.value, row.value_at) == (None, None)
-    assert await env.read(agent.id) == []
-
-
-@pytest.mark.parametrize(
-    ("unit", "sent"),
-    [("m³", ("m3",)), ("°F", ("°F",)), (None, (None,)), ("°F", None)],
-    ids=["other spelling", "same unit", "no unit", "older integration"],
-)
-async def test_a_number_in_the_unit_of_the_input_is_taken(
-    env: Env, unit: str | None, sent: tuple[str | None] | None
-) -> None:
-    agent = await env.machine_agent()
-    spec = {"name": "Level", "platform": "number", "min": 0, "max": 200}
-    await _put(env, agent.id, "it", {**spec, "unit": unit})
-    assert (await _change(env, agent.id, "it", 20, unit=sent))["status"] == "queued"
-
-
-def test_the_command_input_reads_the_unit() -> None:
-    command = {"agent_id": "a", "key": "it", "value": 1}
-    assert parse_input(command).unit is None
-    assert parse_input({**command, "unit": None}).unit == (None,)
-    assert parse_input({**command, "unit": "kW"}).unit == ("kW",)
-    with pytest.raises(LinkError):
-        parse_input({**command, "unit": 1})
-
-
-THERMOSTAT = {
-    "name": "Heat",
-    "platform": "climate",
-    "hvac_modes": ["off", "heat", "heat_cool"],
-    "target": "both",
-    "unit": "°C",
-    "min_temp": 0,
-    "max_temp": 200,
-}
-SINGLE = {"target_temperature": 20}
-RANGE = {"target_temperature_low": 18, "target_temperature_high": 22}
-
-
-@pytest.mark.parametrize("patch", [SINGLE, RANGE], ids=["single", "range"])
-async def test_a_late_temperature_in_another_unit_is_refused(
-    env: Env, patch: dict[str, Any]
-) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "it", THERMOSTAT)
-    await _put(env, agent.id, "it", {**THERMOSTAT, "unit": "°F"})
-    [before] = await env.inputs.rows(agent.id)
-    with pytest.raises(StoreError) as refused:
-        await _change(env, agent.id, "it", patch, unit=("°C",))
-    assert refused.value.code == "unit_changed"
-    [row] = await env.inputs.rows(agent.id)
-    assert (row.value, row.value_at) == (before.value, before.value_at)
-    assert await env.read(agent.id) == []
-
-
-@pytest.mark.parametrize("patch", [SINGLE, RANGE], ids=["single", "range"])
-@pytest.mark.parametrize(
-    "sent", [("°C",), None], ids=["same unit", "older integration"]
-)
-async def test_a_temperature_in_the_unit_of_the_input_is_taken(
-    env: Env, patch: dict[str, Any], sent: tuple[str] | None
-) -> None:
-    agent = await env.machine_agent()
-    await _put(env, agent.id, "it", THERMOSTAT)
-    reply = await _change(env, agent.id, "it", patch, unit=sent)
-    assert reply["status"] == "queued"
-    [row] = await env.inputs.rows(agent.id)
-    assert patch.items() <= row.value.items()

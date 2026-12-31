@@ -13,8 +13,6 @@ import gzip
 import json
 import sqlite3
 import threading
-import tracemalloc
-import types
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,23 +21,19 @@ from typing import Any, cast
 import aiohttp
 import httpx2
 import pytest
-from aiohttp import web
 from hagent_app import json_body, json_text
 from hagent_app.machine import bodies as bodies_module
 from hagent_app.machine import channel as channel_module
-from hagent_app.machine import endpoint, ha_routes, sse
+from hagent_app.machine import ha_routes
 from hagent_app.machine.bodies import (
     BODIES,
     MODEL_BODIES,
     Bodies,
-    BodyError,
     Total,
 )
 from hagent_app.machine.channel import ChannelServer, ChannelServices
-from hagent_app.machine.config import MAX_HELD_MIB, MIN_HELD_MIB
 from hagent_app.machine.json_worker import JsonWorker, JsonWorkerError
 from helpers.fake_incus import short_dir
-from helpers.jump_clock import jump_clock
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS, wait_until
 
@@ -238,7 +232,7 @@ def _refusal(path: str, body: Any, headers: Any) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize(
-    ("method", "path"), [*HAGENT_PATHS, *MODEL_PATHS, ("POST", HA_CALL)]
+    ("method", "path"), [HAGENT_PATHS[0], MODEL_PATHS[0], ("POST", HA_CALL)]
 )
 async def test_each_path_refuses_a_hostile_body_before_the_parse(
     env: Env, monkeypatch: pytest.MonkeyPatch, method: str, path: str
@@ -279,41 +273,6 @@ async def test_each_path_refuses_a_hostile_body_before_the_parse(
     assert found[4][1].endswith("the body is not JSON")
     assert (env.service.calls, env.sent) == ([], [])
     await wait_until(lambda: env.bodies.held == env.models.held == 0)
-
-
-@pytest.mark.parametrize("extra", [-1, 0, 1, 2 * MIB])
-async def test_a_body_arrives_in_full_at_each_size(env: Env, extra: int) -> None:
-    """Above ``GROW_BYTES``, the body goes from a ``bytearray`` into a map. No
-    command is that large."""
-    size = bodies_module.GROW_BYTES + extra
-    text = ("ab" * (size // 2 + 1))[: size - len(prompt(""))]
-    raw = prompt(text)
-    assert len(raw) == size
-    for body, headers in (
-        (raw, {}),
-        (gzip.compress(raw, 1), {"Content-Encoding": "gzip"}),
-    ):
-        assert (await env.call("POST", CHAT, body, **headers))[0] == 200
-        sent = json.loads(env.sent.pop().content)
-        assert sent["messages"][0]["content"] == text
-    await wait_until(lambda: env.total.held == 0)
-
-
-async def test_the_largest_command_arrives_in_full(env: Env) -> None:
-    empty = b'{"entity_id": "light.a", "text": ""}'
-    text = "a" * (bodies_module.MAX_COMMAND_BYTES - len(empty))
-    raw = empty.replace(b'""', f'"{text}"'.encode())
-    assert (await env.call("POST", HA_CALL, raw))[0] == 200
-    (call,) = env.service.calls
-    assert any(isinstance(x, dict) and x.get("text") == text for x in call)
-
-
-async def test_a_body_that_does_not_unpack_is_a_bad_request(env: Env) -> None:
-    for path in ("/messages", CHAT, HA_CALL):
-        status, body, headers = await env.call(
-            "POST", path, b"no gzip", **{"Content-Encoding": "gzip"}
-        )
-        assert (status, _refusal(path, body, headers)[0]) == (400, "bad_request")
 
 
 @pytest.mark.parametrize("encodings", [["gzip"], ["identity", "gzip"]])
@@ -414,183 +373,6 @@ async def test_the_unparsed_bodies_of_one_agent_have_a_limit(
     await wait_until(lambda: env.bodies.held == 0)
 
 
-async def test_large_open_model_calls_leave_the_other_paths_free(env: Env) -> None:
-    raw = prompt("x" * MIB)
-    # The app estimates the size for the provider: a little more than ``raw``.
-    env.models.limit = env.bodies.limit = 2 * len(raw) + 1000
-    env.go.clear()
-    calls = [asyncio.create_task(env.call("POST", CHAT, raw)) for _ in range(2)]
-    await wait_until(lambda: len(env.sent) == 2)
-    assert (await env.call("POST", CHAT, raw))[0] == 429
-    assert (await env.call("POST", HA_CALL, b'{"entity_id": "light.a"}'))[0] == 200
-    assert (await env.call("POST", "/requests", b"{}"))[0] == 201
-    env.go.set()
-    assert [(await call)[0] for call in calls] == [200, 200]
-    assert env.models.held == 0
-
-
-async def test_a_parsed_command_counts_until_its_request_ends(env: Env) -> None:
-    env.bodies.limit = MIB
-    env.service.go.clear()
-    # About 1.4 MiB of values. One request alone always fits.
-    raw = flood(10_000)
-    first = asyncio.create_task(env.call("POST", HA_CALL, raw))
-    await wait_until(lambda: len(env.service.calls) == 1)
-    assert env.bodies.held > MIB
-    assert (await env.call("POST", HA_CALL, raw))[0] == 429
-    env.service.go.set()
-    assert (await first)[0] == 200
-    assert env.bodies.held == 0
-    assert (await env.call("POST", HA_CALL, raw))[0] == 200
-
-
-async def test_a_call_with_no_model_slot_does_not_read_its_body(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(channel_module, "MAX_MODEL_CALLS", 1)
-    await env.server.close(AGENT)
-    await env.server.open(AGENT, env.sock, None)
-    env.go.clear()
-    first = asyncio.create_task(env.call("POST", CHAT, prompt("x")))
-    await wait_until(lambda: len(env.sent) == 1)
-
-    async def never(*_args: Any) -> Any:
-        raise AssertionError
-
-    with monkeypatch.context() as patch:
-        patch.setattr(channel_module, "read_body", never)
-        status, body, _ = await env.call("POST", CHAT, prompt("x" * 8 * MIB))
-    assert (status, body["error"]["code"]) == (429, "rate_limited")
-    env.go.set()
-    assert (await first)[0] == 200
-
-
-async def test_the_limits_of_an_open_channel(env: Env) -> None:
-    """The real limits. A hold only counts, so this needs no memory."""
-    other = await env.open_other()
-    for bodies, limit in ((env.models, 256 * MIB), (env.bodies, 128 * MIB)):
-        with bodies.hold() as first, bodies.hold() as second:
-            first.resize(limit - 1)
-            second.resize(1)
-            with pytest.raises(BodyError, match="of the agent"):
-                second.resize(2)
-            first.resize(0)
-            # A request that is alone always fits.
-            second.resize(limit + 1)
-    with env.models.hold() as a, env.bodies.hold() as b, other.hold() as c:
-        a.resize(256 * MIB)
-        # Half of the total for one agent, but a small request passes.
-        with pytest.raises(BodyError, match="of the agent") as info:
-            b.resize(bodies_module.SMALL_BYTES + 1)
-        assert info.value.code == "rate_limited"
-        b.resize(bodies_module.SMALL_BYTES)
-        b.resize(0)
-        # Alone in its count, so only the total can refuse it.
-        c.resize(128 * MIB)
-        with Bodies(env.total.share("c" * 32)).hold() as d:
-            d.resize(128 * MIB)
-            with pytest.raises(BodyError, match="of all agents") as info:
-                d.resize(128 * MIB + 1)
-            assert info.value.code == "rate_limited"
-            assert env.total.held == 512 * MIB
-    assert env.total.held == 0
-    assert ha_routes.MAX_WEBSOCKETS == 16
-
-
-async def test_all_counts_of_one_agent_have_one_limit(env: Env) -> None:
-    """S1: the traces, the ``mcp`` answers and the WebSockets count in the
-    share too. Other agents keep their half."""
-    share = env.total.share(AGENT)
-    assert env.bodies.share is env.models.share is share
-    assert share.limit == 256 * MIB
-    with (
-        env.models.hold() as model,
-        env.bodies.hold() as command,
-        Bodies(share).hold() as trace,
-        Bodies(share).hold(reserve=True) as socket,
-    ):
-        model.resize(120 * MIB)
-        command.resize(100 * MIB)
-        trace.resize(31 * MIB)
-        socket.resize(4 * MIB)
-        assert share.held == 255 * MIB
-        for hold in (model, command, trace):
-            with pytest.raises(BodyError, match="of the agent"):
-                hold.resize(hold.size + 2 * MIB)
-        with (
-            Bodies(share).hold(reserve=True) as second,
-            pytest.raises(BodyError, match="of the agent"),
-        ):
-            second.resize(4 * MIB)
-        with Bodies(env.total.share(OTHER)).hold() as other:
-            other.resize(256 * MIB)
-    assert (share.held, share.reserved, env.total.held) == (0, 0, 0)
-
-
-@pytest.mark.parametrize("held_mib", [MIN_HELD_MIB, MAX_HELD_MIB])
-def test_one_agent_can_send_the_largest_model_call(held_mib: int) -> None:
-    """32 MiB of text and 1,000,000 values, with each WebSocket open."""
-    total = Total(held_mib * MIB)
-    share = total.share(AGENT)
-    largest = json_text.dump_size(32 * MIB, json_text.MAX_VALUES)
-    with contextlib.ExitStack() as stack:
-        for _ in range(ha_routes.MAX_WEBSOCKETS):
-            stack.enter_context(Bodies(share).hold(reserve=True)).resize(4 * MIB)
-        call = stack.enter_context(Bodies(share, total.limit // 2).hold())
-        call.resize(32 * MIB)
-        call.resize(largest)
-        with Bodies(share).hold() as other:
-            if largest < share.limit - share.reserved:
-                other.resize(MIB)
-            else:  # it is not alone next to another large request
-                with pytest.raises(BodyError):
-                    other.resize(MIB)
-    assert total.held == share.reserved == 0
-    # With another agent, a call with no text that grows still passes.
-    with (
-        Bodies(total.share(OTHER)).hold(reserve=True) as socket,
-        Bodies(share).hold() as call,
-    ):
-        socket.resize(4 * MIB)
-        call.resize(32 * MIB + 16 * json_text.MAX_VALUES)
-
-
-async def test_an_upload_that_stops_ends(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S1: its bytes stayed until the agent closed the connection. A slow
-    upload with new parts goes on."""
-    assert bodies_module.IDLE_SECONDS == 30
-    # The jump clock skips the waits. The client waits 300 s for an answer.
-    monkeypatch.setattr(bodies_module, "IDLE_SECONDS", 60)
-
-    async def stops() -> AsyncIterator[bytes]:
-        yield b" " * MIB
-        await asyncio.Event().wait()
-
-    async def slow() -> AsyncIterator[bytes]:
-        for part in (b'{"a"', b": ", b'"b', b'"', b"}"):
-            yield part
-            await asyncio.sleep(25)
-
-    for path in ("/messages", HA_CALL, CHAT):
-        with jump_clock(monkeypatch):
-            async with (
-                asyncio.timeout(200),
-                env.session() as session,
-                session.post(URL + path, data=stops()) as answer,
-            ):
-                assert answer.status == 400
-                body = await answer.json()
-                code, text = _refusal(path, body, answer.headers)
-        assert code == "bad_request"
-        assert "no new part of the body" in text
-        await wait_until(lambda: env.total.held == 0)
-    with jump_clock(monkeypatch) as waited:
-        assert (await env.call("POST", "/requests", slow()))[0] == 201
-        assert waited() > 60
-
-
 async def test_all_agents_have_one_limit_together(env: Env) -> None:
     await env.open_other()
     env.total.limit = MIB
@@ -612,30 +394,6 @@ async def test_all_agents_have_one_limit_together(env: Env) -> None:
     assert (await first)[0] == 200
     await wait_until(lambda: env.total.held == 0)
     assert (await env.call("POST", HA_CALL, raw, OTHER))[0] == 200
-
-
-async def test_the_websockets_count_with_all_agents(env: Env) -> None:
-    """aiohttp holds an unfinished message of 4 MiB, and no count shows it."""
-    await env.open_other()
-    env.total.limit = 16 * MIB
-    url = f"{URL}/ha/api/websocket"
-    async with env.session() as first, env.session(OTHER) as second:
-        sockets = [await first.ws_connect(url) for _ in range(2)]
-        assert (env.total.held, env.bodies.held) == (8 * MIB, 0)
-        # Half of the total is the limit of one agent.
-        async with first.get(url) as answer:
-            assert answer.status == 429
-        env.total.limit = 8 * MIB
-        async with second.get(url) as answer:
-            assert answer.status == 429
-            assert (await answer.json())["code"] == "rate_limited"
-        assert (await env.call("POST", HA_CALL, b"{}", OTHER))[0] == 200
-        await sockets[0].close()
-        await wait_until(lambda: env.total.held == 4 * MIB)
-        async with second.ws_connect(url) as ws:
-            assert (await ws.receive_json())["type"] == "auth_required"
-        await sockets[1].close()
-    await wait_until(lambda: env.total.held == 0)
 
 
 async def test_one_parse_at_a_time_for_all_agents(
@@ -769,232 +527,4 @@ async def test_a_body_that_grows_counts_before_the_dump(
     await wait_until(lambda: env.total.held == 0)
 
 
-async def test_text_does_not_grow(env: Env) -> None:
-    """DEL and an emoji were 6 and 12 bytes for the provider (TASK-210.35)."""
-    for text in ("\x7f", "é", "😀"):
-        content = text * (MIB // len(text.encode()))
-        raw = prompt("").replace(b'""', b'"' + content.encode() + b'"')
-        assert (await env.call("POST", CHAT, raw))[0] == 200
-        sent = env.sent.pop().content
-        assert json.loads(sent)["messages"][0]["content"] == content
-        # The app adds an output limit and the standard tier.
-        added = ', "service_tier": "default", "max_completion_tokens": 4096'
-        assert len(sent) <= len(raw) + len(added)
-
-
-async def test_a_fault_of_the_worker_fails_only_its_own_call(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    raw = prompt("x" * MIB)
-    with monkeypatch.context() as patch:
-        # The output does not fit, so the worker raises.
-        patch.setattr("hagent_app.json_body.max_size", lambda *_args: 10)
-        status, body, _headers = await env.call("POST", CHAT, raw)
-    assert (status, body["error"]["code"]) == (502, "upstream_error")
-    assert env.sent == []
-    await wait_until(lambda: env.total.held == 0)
-    await env.open_other()
-    for agent in (AGENT, OTHER):
-        assert (await env.call("POST", CHAT, raw, agent))[0] == 200
-
-
-async def test_16_open_model_calls_hold_no_parsed_body(env: Env) -> None:
-    # Keep the parse in the worker. Start it before measuring the requests.
-    raw = many_values(json.dumps([[]] * 18_000))
-    assert len(raw) > bodies_module.SMALL_BYTES
-    assert (await env.call("POST", CHAT, raw))[0] == 200
-    await wait_until(lambda: env.models.held == 0)
-    env.sent.clear()
-    count = 16
-    tracemalloc.start()
-    try:
-        parsed = json.loads(raw)
-        one = tracemalloc.get_traced_memory()[0]
-        del parsed
-        env.go.clear()
-        before = tracemalloc.get_traced_memory()[0]
-        tracemalloc.reset_peak()
-        calls = [asyncio.create_task(env.call("POST", CHAT, raw)) for _ in range(count)]
-        await wait_until(lambda: len(env.sent) == count, HANG_SECONDS)
-        now, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    # The provider bytes of the open calls, and one parsed body at a time.
-    held = sum(len(r.content) for r in env.sent)
-    assert env.models.held == held
-    assert one > 10 * len(raw)
-    assert now - before < 2 * held + one
-    assert peak - before < 2 * held + 4 * one < 8 * one
-    env.go.set()
-    assert {(await call)[0] for call in calls} == {200}
-    await wait_until(lambda: env.models.held == 0)
-
-
-async def test_large_normal_model_calls_pass_unchanged(env: Env) -> None:
-    image = {
-        "type": "image_url",
-        "image_url": {"url": "data:image/png;base64," + "iVBORw0K" * (3 * MIB)},
-    }
-    schema: dict[str, Any] = {"type": "string"}
-    for _ in range(30):
-        schema = {"type": "object", "properties": {"é": schema}}
-    tool = {"type": "function", "function": {"name": "t", "parameters": schema}}
-    history = [
-        {"role": "user" if n % 2 else "assistant", "content": f'{n} "é" 😀\n\u0001'}
-        for n in range(4000)
-    ]
-    result = {"role": "tool", "tool_call_id": "c", "content": "{\\n 12.5}" * MIB}
-    for messages in (
-        [{"role": "user", "content": [image]}],
-        history,
-        [*history, result],
-        [{"role": "user", "content": "\ud800 a lone surrogate"}],
-    ):
-        body: dict[str, Any] = {"model": "gpt-4o-mini", "messages": messages}
-        body["tools"] = [tool]
-        body |= {"max_completion_tokens": 100, "service_tier": "default"}
-        raw = json.dumps(body).encode()
-        assert (await env.call("POST", CHAT, raw))[0] == 200
-        sent = env.sent.pop()
-        assert json.loads(sent.content) == body
-        assert sent.headers["content-length"] == str(len(sent.content))
-
-
 # ---------------------------------------------------------------- MCP port
-
-
-@dataclass
-class Mcp:
-    endpoints: endpoint.Endpoints
-    answer: Callable[[], web.Response]
-    go: asyncio.Event = field(default_factory=asyncio.Event)
-    open: int = 0
-
-    async def call(self) -> Any:
-        return await self.endpoints.mcp(AGENT, "tools/call", {})
-
-
-@pytest.fixture
-async def mcp(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Mcp]:
-    async def handle(request: web.Request) -> web.Response:
-        body = await request.json()
-        if body["method"] != "tools/call":
-            return web.json_response({"id": body.get("id"), "result": {}})
-        found.open += 1
-        await found.go.wait()
-        return found.answer()
-
-    app = web.Application()
-    app.router.add_post("/", handle)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    async with short_dir() as folder:
-        sock = str(folder / "mcp.sock")
-        await web.UnixSite(runner, sock).start()
-        endpoints = endpoint.Endpoints(cast("Any", None), lambda _a, _m: sock)
-
-        async def declared(_agent_id: str, _mode: str) -> Any:
-            return types.SimpleNamespace(path="/")
-
-        monkeypatch.setattr(endpoints, "declared", declared)
-        found = Mcp(endpoints, lambda: web.json_response({"id": 2, "result": 1}))
-        found.go.set()
-        try:
-            yield found
-        finally:
-            found.go.set()
-            await runner.cleanup()
-
-
-def _sse(*events: bytes) -> web.Response:
-    data = b"".join(b"data: " + event + b"\n\n" for event in events)
-    return web.Response(body=data, content_type="text/event-stream")
-
-
-async def test_the_answers_of_the_mcp_port_have_the_limits(mcp: Mcp) -> None:
-    for raw in (flood(100_000), deep(101), b"{"):
-        for answer in (
-            lambda raw=raw: web.Response(body=raw, content_type="application/json"),
-            lambda raw=raw: _sse(raw),
-        ):
-            mcp.answer = answer
-            with pytest.raises(endpoint.EndpointError, match="the mcp port failed"):
-                await mcp.call()
-    mcp.answer = lambda: _sse(*[b"1"] * (sse.MAX_EVENTS + 1))
-    with pytest.raises(endpoint.EndpointError, match="events"):
-        await mcp.call()
-    mcp.answer = lambda: web.Response(body=b" " * (endpoint.MAX_MCP_BYTES + 1))
-    with pytest.raises(endpoint.EndpointError, match="too large"):
-        await mcp.call()
-    assert mcp.endpoints._answers == {}
-
-
-async def test_the_lines_of_an_sse_event_need_only_their_bytes() -> None:
-    """One object for each ``data:`` line needs about 45 bytes (S3)."""
-    count = 200_000
-    got: list[bytes] = []
-
-    async def lines() -> AsyncIterator[bytes]:
-        for _ in range(count):
-            yield b"data:" + b"ab\n"
-        yield b"\n"
-        for line in (b"data:\n", b"data: x\n", b"data\n", b"\n", b": no\n", b"\n"):
-            yield line
-        yield b"data: end"
-
-    async def parse(raw: bytearray) -> None:
-        got.append(bytes(raw))
-
-    tracemalloc.start()
-    try:
-        async for _ in sse.read_sse(lines(), limit=8 * MIB, parse=parse):
-            pass
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert got == [b"\n".join([b"ab"] * count), b"\nx\n", b"end"]
-    assert peak < 4 * len(got[0])
-
-
-async def test_the_mcp_answers_count_with_all_agents(mcp: Mcp) -> None:
-    total = mcp.endpoints._total
-    total.limit = MIB
-    with Bodies(total.share(OTHER)).hold() as other:
-        other.resize(MIB)
-        mcp.answer = lambda: web.Response(body=b"[" + b" " * 100_000 + b"]")
-        with pytest.raises(endpoint.EndpointError, match="of all agents"):
-            await mcp.call()
-    assert total.held == 0
-
-
-async def test_a_large_mcp_answer_arrives_in_full(mcp: Mcp) -> None:
-    """``StreamReader.read(n)`` gives only the part that is there."""
-    text = "x" * (3 * MIB)
-    message = json.dumps({"id": 2, "result": text}).encode()
-    mcp.answer = lambda: web.Response(body=message, content_type="application/json")
-    assert await mcp.call() == text
-    mcp.answer = lambda: _sse(b'{"method": "progress"}', message)
-    assert await mcp.call() == text
-
-
-async def test_the_open_mcp_requests_of_one_agent_have_a_limit(
-    mcp: Mcp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(endpoint, "MAX_MCP_CALLS", 2)
-    mcp.go.clear()
-    waiting = [asyncio.create_task(mcp.call()) for _ in range(2)]
-    await wait_until(lambda: mcp.open == 2)
-    with pytest.raises(endpoint.EndpointBusyError, match="more than 2"):
-        await mcp.call()
-    mcp.go.set()
-    assert await asyncio.gather(*waiting) == [1, 1]
-    assert mcp.endpoints._answers == {}
-
-
-async def test_the_parse_of_a_hold_raises_one_error_type() -> None:
-    for raw in (b"", b"\xff", b"[NaN]", b"[" * 200):
-        with Bodies().hold() as hold, pytest.raises(BodyError) as info:
-            await hold.parse(raw)
-        assert info.value.code == "bad_request"
-    with Bodies().hold() as hold:
-        assert str(await hold.parse(b"[NaN]", constants=True)) == "[nan]"

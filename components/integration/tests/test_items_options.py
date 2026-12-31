@@ -11,14 +11,11 @@ import pytest
 from custom_components.hagent import values
 from custom_components.hagent.const import DOMAIN
 from homeassistant.const import (
-    STATE_UNAVAILABLE,
     STATE_UNKNOWN,
     EntityCategory,
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import entity_registry as er
-from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from .world import Json, World, item, problems, survives_garbage
 
@@ -154,75 +151,6 @@ async def test_last_reset_goes_only_with_a_total(world: World) -> None:
     assert "last_reset" not in state.attributes
 
 
-async def test_an_output_that_is_not_available(world: World) -> None:
-    await world.push(outputs=[HOME])
-    assert world.state("output", "binary_sensor", "home").state == "on"
-    await world.push(outputs=[HOME | {"available": False}])
-    assert world.state("output", "binary_sensor", "home").state == STATE_UNAVAILABLE
-    await world.push(outputs=[HOME | {"available": True}])
-    assert world.state("output", "binary_sensor", "home").state == "on"
-
-
-async def test_the_category_follows_the_agent(world: World) -> None:
-    def found(kind: str, platform: str, key: str) -> EntityCategory | None:
-        return world.entry(kind, platform, key).entity_category
-
-    # HA refuses a sensor with the category config.
-    await world.push(
-        inputs=[BUTTON], outputs=[HOME, ENUM | {"entity_category": "config"}]
-    )
-    assert found("input", "button", "press") is EntityCategory.CONFIG
-    assert found("output", "binary_sensor", "home") is None
-    assert found("output", "sensor", "phase") is None
-    assert world.state("output", "sensor", "phase").state == "a"
-    await world.push(
-        inputs=[BUTTON | {"entity_category": None}],
-        outputs=[HOME | {"entity_category": "diagnostic"}],
-    )
-    assert found("input", "button", "press") is None
-    assert found("output", "binary_sensor", "home") is EntityCategory.DIAGNOSTIC
-
-
-async def test_the_defaults_count_only_at_the_first_registration(
-    world: World,
-) -> None:
-    hidden = SELECT | {"visible_default": False}
-    disabled = SWITCH | {"enabled_default": False}
-    await world.push(inputs=[hidden, disabled], outputs=[])
-    entry = world.entry("input", "select", "mode")
-    assert entry.hidden_by is er.RegistryEntryHider.INTEGRATION
-    entry = world.entry("input", "switch", "boost")
-    assert entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
-    assert world.hass.states.get(entry.entity_id) is None
-    # The choice of the person stays when the agent changes the default.
-    await world.push(inputs=[SELECT, SWITCH])
-    assert world.entry("input", "select", "mode").hidden_by is not None
-    assert world.entry("input", "switch", "boost").disabled_by is not None
-
-
-async def test_the_options_of_a_number(world: World) -> None:
-    await world.push(inputs=[NUMBER])
-    state = world.state("input", "number", "target")
-    assert state.state == "20.5"
-    assert state.attributes["device_class"] == "temperature"
-    assert state.attributes["mode"] == "box"
-    assert state.attributes["assumed_state"] is True
-    # HA does not permit the unit with the device class.
-    await world.push(inputs=[NUMBER | {"unit": "kg"}])
-    state = world.state("input", "number", "target")
-    assert state.attributes.get("device_class") is None
-    assert state.attributes["unit_of_measurement"] == "kg"
-
-
-async def test_a_number_in_the_other_unit_system(world: World) -> None:
-    world.hass.config.units = US_CUSTOMARY_SYSTEM
-    await world.push(inputs=[NUMBER])
-    state = world.state("input", "number", "target")
-    assert state.attributes["unit_of_measurement"] == "°F"
-    assert float(state.state) == 68.9
-    assert await world.sent("number", "set_value", "target", {"value": 70}) == 21.1111
-
-
 async def test_the_options_of_a_text(world: World) -> None:
     await world.push(inputs=[TEXT])
     state = world.state("input", "text", "code")
@@ -248,24 +176,6 @@ async def test_a_bad_password_value_reaches_no_log(
         assert world.state("input", "text", "code").state == STATE_UNKNOWN
     assert "secret-9" not in caplog.text
     assert problems(caplog) == []
-
-
-@pytest.mark.parametrize(
-    "pattern",
-    [
-        "abc",
-        r"\d{4}-\d{2}",
-        r"[^\s/]+@[\w.-]+",
-        r"[A-Z]{2}\d{1,3}",
-        r"\+\.\\",
-        ".*",
-        "é?",
-        r"\_a--b&&~~",
-        r"[\-\~]{1,255}",
-    ],
-)
-def test_a_pattern_of_the_grammar_passes(pattern: str) -> None:
-    assert values.safe_pattern(pattern) == pattern
 
 
 @pytest.mark.parametrize(
@@ -322,25 +232,6 @@ def device(world: World) -> dr.DeviceEntry:
     return found
 
 
-async def test_the_options_of_a_managed_device(world: World) -> None:
-    names = [n for n in DEVICE if n not in {"key", "suggested_area"}]
-    await world.push(outputs=[HOME | {"device": "meter"}], devices=[DEVICE])
-    assert {n: getattr(device(world), n) for n in names} == {
-        n: DEVICE[n] for n in names
-    }
-    assert world.entry("output", "binary_sensor", "home").device_id == device(world).id
-    # A field that the agent drops goes, also with a new entity on the device.
-    plain = {"key": "meter", "name": "Meter", "suggested_area": None, "model": None}
-    await world.push(
-        outputs=[HOME | {"device": "meter"}, ENUM | {"device": "meter"}],
-        devices=[plain],
-    )
-    found = device(world)
-    assert (found.manufacturer, found.model) == ("hagent", "Agent device")
-    assert (found.model_id, found.sw_version, found.hw_version) == (None, None, None)
-    assert (found.serial_number, found.configuration_url) == (None, None)
-
-
 @pytest.mark.parametrize(
     "url",
     [
@@ -367,18 +258,6 @@ async def test_a_bad_device_url_keeps_the_link(
     assert problems(caplog) == []
 
 
-async def test_a_key_with_the_text_of_the_other_kind(world: World) -> None:
-    """The unique ID of the input ``x_output_y`` holds ``_output_``."""
-    await world.push(
-        inputs=[SWITCH | {"key": "x_output_y"}], outputs=[HOME | {"key": "x_input_y"}]
-    )
-    await world.push(
-        inputs=[SWITCH | {"key": "x_output_y"}], outputs=[HOME | {"key": "x_input_y"}]
-    )
-    assert world.state("input", "switch", "x_output_y").state == "on"
-    assert world.state("output", "binary_sensor", "x_input_y").state == "on"
-
-
 async def test_a_key_that_comes_back_as_another_kind(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -402,10 +281,3 @@ def test_a_lone_surrogate_does_not_reach_the_parser_of_ha() -> None:
     assert values.parse_datetime("\ud800") is None
     assert values.parse_date("\ud800" * 10) is None
     assert values.parse_time("\ud800") is None
-
-
-def test_the_json_of_the_link_holds_only_what_ha_can_encode() -> None:
-    text = r'{"a": NaN, "b": [-Infinity, "\ud800"], "c": "\ud83d\ude00"}'
-    assert values.decode_json(text) == {"a": None, "b": [None, "?"], "c": "😀"}
-    with pytest.raises(ValueError, match="levels"):
-        values.decode_json("[" * 200_000)

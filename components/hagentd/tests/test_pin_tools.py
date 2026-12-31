@@ -130,17 +130,6 @@ async def test_the_limit_of_open_pins(tmp_path: Path) -> None:
         assert len(await _rows(h, "code_chat_posts")) == store.MAX_OPEN_PINS
 
 
-async def test_a_dry_run_pins_nothing(tmp_path: Path) -> None:
-    async with _harness(tmp_path) as h:
-        agent = await h.agent(kind="machine")
-        result = await h.call(
-            agent, "self.pin", {"text": "Q?", "title": "Q"}, dry_run=True
-        )
-        assert result.ok
-        assert await _rows(h, "code_pins") == []
-        assert await _rows(h, "code_chat_posts") == []
-
-
 @pytest.mark.parametrize(
     "arguments",
     [

@@ -95,7 +95,6 @@ To test the build with the app, run `npm run build`. The app serves
   definition field (`showsField`). It never compares the
   kind of an agent with a kind name. Only the components in the folder of
   one harness (`src/harnesses/<kind>/`) know their kind.
-  `src/kindChecks.test.ts` fails on a kind check outside these folders.
 - Each harness registers its UI parts in its folder (`index.ts`,
   `registerHarnessUi`). Today a part is the creation screen
   (`/agents/new/<kind>`). `/agents/new` opens the screen of the main part
@@ -147,12 +146,8 @@ To test the build with the app, run `npm run build`. The app serves
   field or a form section shows in a toggletip (`Toggletip`), not on the
   screen. A hidden copy keeps the description of the control for a screen
   reader. A row of the definition view shows its help text as a tooltip.
-- `src/help.test.tsx` fails when a definition field (`defaults.json`) or a
-  setting (`settings-names.json`) has no help text, or when a settings
-  control does not name its help text in `aria-describedby`. A Python test
-  keeps both fixtures equal to the app. A new field or setting therefore
-  needs an entry in `src/help.ts`. Show it with `HelpText`, and give the
-  control `aria-describedby={helpId(path)}`.
+- A new definition field or setting needs an entry in `src/help.ts`. Show it
+  with `HelpText`, and give the control `aria-describedby={helpId(path)}`.
 - An explanation (`Explain`) and a toggletip (`Toggletip`) are a button
   named "About <name>" and a status region. The text opens below the
   button with a fixed position, so a scroll container does not cut it.
@@ -343,17 +338,16 @@ the HA frontend.
 
 ### Files
 
-| File                         | Content                                                                                                                   |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `src/theme/fonts.css`        | The faces of the bundled fonts (see the paragraph on fonts above).                                                        |
-| `src/theme/tokens.css`       | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
-| `src/theme/scheme.ts`        | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
-| `src/styles.css`             | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
-| `src/theme/motion.css`       | The motion: hover and press feedback and the enter animations (see "Motion"). It loads after `styles.css`.                |
-| `src/theme/motion.ts`        | The screen fade after a change of the path.                                                                               |
-| `src/components/ui/`         | The shared components. Import them from `src/components/ui` (`index.ts`).                                                 |
-| `src/theme/contrast.test.ts` | Checks the WCAG 2.2 AA contrast of the token pairs in both schemes.                                                       |
-| `harness/`                   | The screenshot harness: the UI against a fake API with synthetic data (see `harness/README.md`).                          |
+| File                   | Content                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `src/theme/fonts.css`  | The faces of the bundled fonts (see the paragraph on fonts above).                                                        |
+| `src/theme/tokens.css` | The design tokens (`--hg-*`): literal values for the light scheme (`:root`) and the dark scheme (`[data-scheme="dark"]`). |
+| `src/theme/scheme.ts`  | Selects the scheme. `main.tsx` calls `startTheme(window)` before the first render.                                        |
+| `src/styles.css`       | The component styles. They take colour, type, spacing, radius, elevation and motion only from `--hg-*` tokens.            |
+| `src/theme/motion.css` | The motion: hover and press feedback and the enter animations (see "Motion"). It loads after `styles.css`.                |
+| `src/theme/motion.ts`  | The screen fade after a change of the path.                                                                               |
+| `src/components/ui/`   | The shared components. Import them from `src/components/ui` (`index.ts`).                                                 |
+| `harness/`             | The screenshot harness: the UI against a fake API with synthetic data (see `harness/README.md`).                          |
 
 ### Scheme
 
@@ -367,7 +361,7 @@ the HA frontend.
 
 The **logo** is the `Logo` component: a white house with two eyes on
 violet, in the same colours in both schemes. `public/favicon.svg` is the
-same drawing for the browser tab. `Logo.test.tsx` fails when the two differ.
+same drawing for the browser tab. Change both together.
 
 The UI bundles two variable fonts from the npm packages
 `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
@@ -406,9 +400,9 @@ unexpected layout movement.
 | Motion    | `--hg-duration-fast`, `--hg-duration`, `--hg-easing`. `prefers-reduced-motion` sets each duration to 0. See "Motion".                           |
 | Size      | `--hg-control-height` (36), `--hg-control-height-s` (28), `--hg-nav-width`, `--hg-content-max-width`, `--hg-form-max-width`                     |
 
-A new text colour needs a pair in `contrast.test.ts`. The test fails when
-a pair is below 4.5:1 (text) or 3:1 (a control, a chart bar, the focus
-ring).
+A new text colour needs a contrast of 4.5:1 or more with its background. A
+control, a chart bar and the focus ring need 3:1 (WCAG 2.2 AA). Check both
+schemes.
 
 ### Motion
 

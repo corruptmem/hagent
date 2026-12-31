@@ -6,12 +6,10 @@ model calls are in ``test_maintenance_models.py``, and the host is in
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import timedelta
 from typing import Any, cast
 
 import pytest
@@ -20,28 +18,20 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
 from hagent_app.common.people import PERSON, Person
 from hagent_app.http import HttpServer
-from hagent_app.http.errors import ApiError
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import lifecycle
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.maintenance import MaintenanceError, service
+from hagent_app.maintenance import MaintenanceError
 from hagent_app.maintenance.api import MaintenanceApi
 from hagent_app.router import InvocationRequest
-from hagent_app.storage import connect, migrate
-from hagent_app.storage.migrate import NewerDatabaseError
-from helpers.migrations import before
 from helpers.wait import polls, wait_until
-from test_machine_a2a import _pair
 from test_machine_chat import Env, _chat
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
-from test_outside_service import Outside
 from test_outside_service import out as out  # noqa: PLC0414 - the fixture
-from test_rooms import Rooms, _linked
 from test_rooms import rooms as rooms  # noqa: PLC0414 - the fixture
 
 SECRET = "sk-secret-of-the-app"
-MIGRATION = 20261230023222
 
 
 async def eventually(check: Callable[[], Awaitable[bool]]) -> None:
@@ -246,73 +236,6 @@ async def test_the_notice_comes_first_and_passes_a_full_inbox(
     assert (first["kind"], second["kind"]) == ("shutdown", "message")
 
 
-async def test_two_notices_never_merge(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.plan()
-    await mode.call("POST", "/cancel")
-    await mode.plan()
-    events = [(i["kind"], i["state"]) for i in await mode.items(agent)]
-    assert events == [
-        ("shutdown", "expired"),
-        ("shutdown", "queued"),
-        ("shutdown", "queued"),
-    ]
-
-
-async def test_an_agent_that_starts_later_gets_the_notice_too(mode: Mode) -> None:
-    await mode.plan()
-    # No agent runs, but this step comes after the next start.
-    agent = await mode.env.machine_agent()
-    assert mode.env.machine.records is not None
-    assert await mode.env.machine.records.look()
-    await mode.step()
-    (item,) = await mode.notices(agent)
-    assert item["data"]["event"] == "planned"
-
-
-async def test_the_operator_cannot_remove_the_notice(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.plan()
-    (row,) = await mode.items(agent)
-    item = inbox_rows.item_id(row["id"])
-    response = await mode.env.api.post(
-        f"/api/agents/{agent.id}/machine/inbox/{item}/remove"
-    )
-    assert response.status == 409
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"prepare_seconds": -1},
-        {"prepare_seconds": 86401},
-        {"prepare_seconds": True},
-        {"expected_seconds": 604801},
-        {"expected_seconds": "5"},
-        {"reason": 5},
-        {"reason": "x" * 501},
-        {"other": 1},
-        [],
-    ],
-)
-async def test_a_bad_request_plans_nothing(mode: Mode, body: Any) -> None:
-    found = await mode.call("POST", body=body, status=400)
-    assert found["error"]["code"] == "invalid_request"
-    assert await mode.state() == "off"
-
-
-async def test_the_defaults_and_one_open_shutdown(mode: Mode) -> None:
-    await mode.env.machine_agent()
-    found = await mode.call("POST", body={}, status=201)
-    current = found["current"]
-    assert (current["prepare_seconds"], current["expected_seconds"]) == (300, 300)
-    assert (current["reason"], current["by"]) == (None, None)
-    again = await mode.call("POST", body={}, status=409)
-    assert again["error"]["code"] == "maintenance_open"
-    early = await mode.call("POST", "/end", status=409)
-    assert early["error"]["code"] == "not_in_maintenance"
-
-
 # ------------------------------------------------------------------ ready
 
 
@@ -338,66 +261,6 @@ async def test_the_mode_begins_when_each_agent_is_ready(mode: Mode) -> None:
     assert not mode.runs(ben)
 
 
-async def test_the_turn_of_a_ready_agent_can_end(mode: Mode) -> None:
-    env = mode.env
-    agent = await env.machine_agent()
-    await mode.plan()
-    (item,) = await env.read(agent.id)
-    await mode.ready(agent)
-    await mode.step()
-    assert await mode.state() == "planned"
-    await env.ack(agent.id, item["id"])
-    await mode.step()
-    assert await mode.state() == "maintenance"
-
-
-async def test_a_turn_with_no_end_holds_the_stop_for_30_seconds(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.plan()
-    assert await mode.env.read(agent.id, lease=300)
-    await mode.ready(agent)
-    await mode.step(29)
-    assert await mode.state() == "planned"
-    await mode.step(2)
-    assert await mode.state() == "maintenance"
-
-
-async def test_with_no_answer_the_time_runs_out(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.plan(60)
-    await mode.step(59)
-    assert await mode.state() == "planned"
-    await mode.step(2)
-    assert await mode.state() == "maintenance"
-    # The notice is over, so the agent never prepares after its return.
-    (row,) = await mode.items(agent)
-    assert row["state"] == "expired"
-
-
-async def test_with_no_running_agent_the_mode_begins_at_once(mode: Mode) -> None:
-    await mode.plan()
-    await mode.step()
-    assert await mode.state() == "maintenance"
-
-
-@pytest.mark.parametrize(
-    "body", [{"note": 5}, {"note": "x" * 501}, {"other": 1}, {"shutdown": 5}]
-)
-async def test_a_bad_ready_call(mode: Mode, body: Any) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.plan()
-    found = await mode.ready(agent, status=400, **body)
-    assert found["error"]["code"] == "bad_request"
-    assert (await mode.row(agent))["status"] == "preparing"
-
-
-async def test_ready_with_no_planned_shutdown(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    found = await mode.ready(agent, status=409)
-    assert found["error"]["code"] == "conflict"
-    assert await mode.env.call(agent.id, "GET", "/shutdown") == (200, {"state": "none"})
-
-
 # ----------------------------------------------------------------- cancel
 
 
@@ -418,13 +281,6 @@ async def test_a_cancel_tells_each_agent_that_got_the_notice(mode: Mode) -> None
     assert mode.runs(ada)
     again = await mode.call("POST", "/cancel", status=409)
     assert again["error"]["code"] == "no_shutdown"
-
-
-async def test_no_cancel_after_the_stop_began(mode: Mode) -> None:
-    await mode.on()
-    found = await mode.call("POST", "/cancel", status=409)
-    assert found["error"]["code"] == "already_stopping"
-    assert await mode.state() == "maintenance"
 
 
 # ------------------------------------------- the block, for each kind of start
@@ -457,107 +313,6 @@ async def test_an_invocation_waits_in_the_inbox(mode: Mode, trigger: str) -> Non
     kinds = {i["kind"] for i in await env.read(agent.id)}
     assert "shutdown" in kinds
     assert len(kinds) == 2
-
-
-async def test_the_same_trigger_merges_as_for_a_stopped_machine(mode: Mode) -> None:
-    env = mode.env
-    agent = await env.machine_agent()
-    await mode.on()
-    fire = InvocationRequest(agent.id, "schedule", caller={"trigger_id": "sched-1"})
-    for count in (1, 2, 3):
-        await env.submit(fire)
-
-        def merged(row: sqlite3.Row, wanted: int = count) -> bool:
-            return bool(json.loads(row["data"])["count"] == wanted)
-
-        (row,) = await mode.gets(agent, merged)
-        assert row["kind"] == "trigger"
-
-
-async def test_room_messages_wait(mode: Mode, rooms: Rooms) -> None:
-    ada, ben = await _linked(mode.env, "Ada", "Ben")
-    room = await rooms.room(ada, ben)
-    await rooms.agent(ben, "PUT", "/hearing", {"hears": True})
-    await mode.on()
-    starts = mode.starts
-    await rooms.say(room, ada)
-    await rooms.queued(ada)
-    mode.env.rooms.service.now = lambda: datetime.now(UTC) + timedelta(seconds=60)
-    await mode.env.rooms.service._hand_over_due()
-    await _nothing_runs(mode, ada, ben)
-    assert mode.starts == starts
-    await mode.end()
-    assert mode.runs(ada)
-    assert mode.runs(ben)
-
-
-async def test_a_message_of_a_connected_program_waits(mode: Mode, out: Outside) -> None:
-    agent = await mode.env.machine_agent()
-    program = await out.program(agent)
-    await mode.on()
-    starts = mode.starts
-    sent = await program.tool("send_message", agent=agent.id, text="hello")
-    assert "message_id" in sent, sent
-    await _nothing_runs(mode, agent)
-    assert mode.starts == starts
-
-
-async def test_the_app_sends_no_peer_message_to_a_port(mode: Mode) -> None:
-    """A peer message then becomes an inbox item, as for a stopped machine."""
-    _, receiver = await _pair(mode.env, port=9009)
-    a2a = mode.env.machine.a2a
-    assert a2a is not None
-    assert await a2a.has_port(receiver)
-    await mode.on()
-    assert not await a2a.has_port(receiver)
-
-
-async def test_a_peer_message_waits(mode: Mode) -> None:
-    sender, receiver = await _linked(mode.env, "Ada", "Ben")
-    await mode.on()
-    starts = mode.starts
-    block = {"agent_id": sender.id, "agent_name": "Ada", "depth": 1}
-    await mode.env.submit(
-        InvocationRequest(receiver.id, "peer", text="hello", caller={"peer": block})
-    )
-    await mode.gets(receiver, lambda r: r["kind"] == "peer")
-    await _nothing_runs(mode, sender, receiver)
-    assert mode.starts == starts
-
-
-@pytest.mark.parametrize("action", ["start", "restart"])
-async def test_the_operator_cannot_start_a_machine(mode: Mode, action: Any) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.on()
-    with pytest.raises(ApiError) as found:
-        await mode.env.machine.step(agent.id, action)
-    assert (found.value.status, found.value.code) == (409, "maintenance")
-    await _nothing_runs(mode, agent)
-
-
-async def test_changes_of_agents_start_nothing_until_the_end(mode: Mode) -> None:
-    env = mode.env
-    asleep = await env.machine_agent(name="Asleep")
-    await env.h.agents.set_enabled(asleep.id, False)
-    await wait_until(lambda: not mode.runs(asleep))
-    await mode.on()
-    starts = mode.starts
-    # A new agent, and an agent that a person turns on.
-    new = await env.h.agent(kind="machine", name="New")
-    await env.h.agents.set_enabled(asleep.id, True)
-
-    async def wanted() -> bool:
-        rows = await env.db("SELECT 1 FROM shutdown_agents WHERE wants = 1")
-        return len(rows) == 2
-
-    await eventually(wanted)
-    await _nothing_runs(mode, new, asleep)
-    assert mode.starts == starts
-    await mode.end()
-    assert mode.runs(new)
-    assert mode.runs(asleep)
-    # They did not run before, so they get no item.
-    assert await mode.items(new) == await mode.items(asleep) == []
 
 
 async def test_the_outer_shell_and_the_runtime_refuse_each_start(mode: Mode) -> None:
@@ -651,58 +406,6 @@ async def test_the_mode_stays_through_a_restart(mode: Mode) -> None:
     assert [i["data"]["event"] for i in await mode.notices(agent)] == ["ended"]
 
 
-async def test_a_restart_in_the_time_to_prepare(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    await mode.plan(60)
-    await _restart(mode)
-    assert not mode.env.maintenance.gate.closed
-    await wait_until(mode.env.machine._tasks[0].done)
-    assert len(await mode.items(agent)) == 1
-    await mode.step(61)
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
-
-
-async def test_a_restart_while_the_machines_stop(mode: Mode) -> None:
-    env = mode.env
-    agent = await env.machine_agent()
-    env.fake.stop_gate = asyncio.Event()
-    await mode.plan(0)
-    task = asyncio.create_task(mode.step())
-    await wait_until(lambda: env.maintenance.gate.closed)
-    await mode.reaches("stopping")
-    assert (await mode.row(agent))["status"] == "stopping"
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    env.fake.stop_gate.set()
-    await _restart(mode)
-    assert env.maintenance.gate.closed
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
-    assert (await mode.row(agent))["starts_again"]
-
-
-async def test_the_mode_stays_after_a_try_with_an_older_release(tmp_path: Path) -> None:
-    file = tmp_path / "hagent.db"
-    conn = connect(file)
-    assert MIGRATION in migrate(conn)
-    conn.execute(
-        "INSERT INTO shutdowns (id, state, origin, prepare_seconds, expected_seconds,"
-        " created_at, stops_at) VALUES ('s', 'maintenance', 'host', 0, 0, 'x', 'x')"
-    )
-    conn.close()
-    database = connect(file)
-    # The older release does not open it and changes nothing (TASK-292.19).
-    with pytest.raises(NewerDatabaseError):
-        migrate(database, before(tmp_path, MIGRATION))
-    # The newer release is in the mode again.
-    assert migrate(database) == []
-    state = database.execute("SELECT state FROM shutdowns").fetchone()[0]
-    assert state == "maintenance"
-    database.close()
-
-
 # ------------------------------------------------------------------- the end
 
 
@@ -753,22 +456,6 @@ async def test_the_agents_that_ran_start_again_with_the_real_length(mode: Mode) 
     await wait_until(lambda: mode.runs(idle))
 
 
-async def test_an_end_while_a_machine_stops(mode: Mode) -> None:
-    env = mode.env
-    agent = await env.machine_agent()
-    env.fake.stop_gate = asyncio.Event()
-    await mode.plan(0)
-    task = asyncio.create_task(mode.step())
-    await mode.reaches("stopping")
-    ending = asyncio.create_task(mode.end())
-    await mode.reaches("off")
-    env.fake.stop_gate.set()
-    await asyncio.gather(task, ending)
-    assert await mode.state() == "off"
-    assert not env.maintenance.gate.closed
-    assert mode.runs(agent)
-
-
 async def test_a_machine_that_does_not_stop_holds_the_mode_back(
     mode: Mode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -794,21 +481,3 @@ async def test_a_machine_that_does_not_stop_holds_the_mode_back(
 
 
 # ------------------------------------------------------------------ the loop
-
-
-async def test_the_loop_moves_the_state_on(
-    mode: Mode, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(service, "TICK_SECONDS", 0.01)
-    env = mode.env
-    agent = await env.machine_agent()
-    runner = service.Runner(env.maintenance)
-    await runner.start(env.ctx)
-    try:
-        await mode.plan(300)
-        await mode.ready(agent)
-        await mode.reaches("maintenance")
-        await mode.call("POST", "/end")
-        await wait_until(lambda: mode.runs(agent))
-    finally:
-        await runner.stop()

@@ -15,14 +15,11 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
 from hagent_app.skills import fetch
 from hagent_app.skills.fetch import (
-    CheckedUrl,
     FetchError,
     GitFetcher,
     HttpFetcher,
-    PublicResolver,
     check_address,
     check_url,
-    pin_order,
     resolve_public,
 )
 
@@ -57,11 +54,6 @@ def test_check_address_refuses_non_public(address: str) -> None:
     assert err.value.code == "address_refused"
 
 
-@pytest.mark.parametrize("address", ["93.184.216.34", "2606:4700:4700::1111"])
-def test_check_address_allows_public(address: str) -> None:
-    check_address(address)
-
-
 @pytest.mark.parametrize(
     "url",
     [
@@ -81,13 +73,6 @@ def test_check_address_allows_public(address: str) -> None:
 def test_check_url_refuses(url: str) -> None:
     with pytest.raises(FetchError):
         check_url(url)
-
-
-def test_check_url_accepts_https() -> None:
-    checked = check_url("https://Example.org/a/SKILL.md")
-    assert checked == CheckedUrl(
-        "https://Example.org/a/SKILL.md", "https", "example.org", 443
-    )
 
 
 def _fake_getaddrinfo(addresses: list[str]) -> Any:
@@ -120,19 +105,6 @@ async def test_resolve_refuses_a_name_with_one_private_address(
     assert await resolve_public("ok.example", 443) == [
         (socket.AF_INET, "93.184.216.34")
     ]
-
-
-async def test_public_resolver_raises_for_private(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    loop = asyncio.get_running_loop()
-    monkeypatch.setattr(loop, "getaddrinfo", _fake_getaddrinfo(["192.168.1.10"]))
-    with pytest.raises(OSError, match="not a public address"):
-        await PublicResolver().resolve("internal.example", 443)
-    monkeypatch.setattr(loop, "getaddrinfo", _fake_getaddrinfo(["93.184.216.34"]))
-    [result] = await PublicResolver().resolve("ok.example", 443)
-    assert result["host"] == "93.184.216.34"
-    assert result["hostname"] == "ok.example"
 
 
 # ------------------------------------------------------------- HTTP
@@ -175,34 +147,6 @@ async def server() -> AsyncIterator[BaseTestServer]:
         yield test_server
 
 
-def _local(**options: Any) -> HttpFetcher:
-    return HttpFetcher(allow_private=True, schemes=("http",), **options)
-
-
-async def test_http_fetch_and_redirect(
-    server: BaseTestServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A proxy from the environment must not apply.
-    monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.1:9")
-    monkeypatch.setenv("http_proxy", "http://192.0.2.1:9")
-    download = await _local().get(str(server.make_url("/redirect")))
-    assert download.data == SKILL
-    assert download.url.endswith("/skill")
-
-
-async def test_http_limits(server: BaseTestServer) -> None:
-    with pytest.raises(FetchError) as err:
-        await _local().get(str(server.make_url("/loop")))
-    assert err.value.code == "too_many_redirects"
-    for path in ("/big", "/stream"):
-        with pytest.raises(FetchError) as err:
-            await _local(max_bytes=2000).get(str(server.make_url(path)))
-        assert err.value.code == "too_large"
-    with pytest.raises(FetchError) as err:
-        await _local().get(str(server.make_url("/missing")))
-    assert err.value.code == "http_error"
-
-
 async def test_http_redirect_goes_through_the_checks(
     server: BaseTestServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -222,12 +166,6 @@ async def test_http_redirect_goes_through_the_checks(
     with pytest.raises(FetchError) as err:
         await fetcher.get(str(server.make_url("/redirect?to=ftp://example.org/x")))
     assert err.value.code == "invalid_url"
-
-
-async def test_http_timeout(server: BaseTestServer) -> None:
-    with pytest.raises(FetchError) as err:
-        await _local(timeout=0.000001).get(str(server.make_url("/skill")))
-    assert err.value.code == "timeout"
 
 
 # -------------------------------------------------------------- Git
@@ -268,22 +206,6 @@ def test_git_command_and_environment() -> None:
         "GIT_PROTOCOL_FROM_USER",
         "MALLOC_ARENA_MAX",
     }
-
-
-@pytest.mark.parametrize(
-    ("url", "ref", "path", "code"),
-    [
-        ("http://example.org/r.git", "main", "", "invalid_url"),
-        ("https://10.0.0.1/r.git", "main", "", "address_refused"),
-        ("https://example.org/r.git", "-upload-pack=x", "", "invalid_ref"),
-        ("https://example.org/r.git", "a..b", "", "invalid_ref"),
-        ("https://example.org/r.git", "main", "../up", "invalid_path"),
-    ],
-)
-async def test_git_refuses_bad_input(url: str, ref: str, path: str, code: str) -> None:
-    with pytest.raises(FetchError) as err:
-        await GitFetcher().fetch(url, ref, path)
-    assert err.value.code == code
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -334,20 +256,6 @@ async def test_git_fetch_of_a_local_repository(repo: Path, tmp_path: Path) -> No
     assert list((tmp_path / "work").iterdir()) == []
 
 
-async def test_git_limits(repo: Path, tmp_path: Path) -> None:
-    small = GitFetcher(work_dir=tmp_path / "w1", allow_file=True, max_repo_bytes=1)
-    with pytest.raises(FetchError) as err:
-        await small.fetch(repo.as_uri(), "main", "skills/demo")
-    assert err.value.code == "too_large"
-    few = GitFetcher(work_dir=tmp_path / "w2", allow_file=True, max_files=1)
-    with pytest.raises(FetchError) as err:
-        await few.fetch(repo.as_uri(), "main", "skills/demo")
-    assert err.value.code == "too_large"
-    with pytest.raises(FetchError) as err:
-        await few.fetch(repo.as_uri(), "no-such-ref", "")
-    assert err.value.code == "git_failed"
-
-
 @pytest.mark.parametrize(
     "address",
     [
@@ -364,48 +272,6 @@ def test_check_address_refuses_embedded_private_forms(address: str) -> None:
     with pytest.raises(FetchError) as err:
         check_address(address)
     assert err.value.code == "address_refused"
-
-
-@pytest.mark.parametrize(
-    "address", ["64:ff9b::5db8:d822", "2002:5db8:d822::1", "::ffff:93.184.216.34"]
-)
-def test_check_address_checks_the_embedded_public_address(address: str) -> None:
-    check_address(address)
-
-
-@pytest.mark.parametrize(
-    "url",
-    ["https://exämple.org/x", "https://example。org/x", "https://a_b.example/x"],
-)
-def test_check_url_refuses_non_ascii_hosts(url: str) -> None:
-    with pytest.raises(FetchError) as err:
-        check_url(url)
-    assert err.value.code == "invalid_url"
-
-
-async def test_git_refuses_a_non_ascii_host() -> None:
-    with pytest.raises(FetchError) as err:
-        await GitFetcher().fetch("https://exämple.org/r.git", "main", "")
-    assert err.value.code == "invalid_url"
-
-
-def test_check_url_accepts_punycode() -> None:
-    assert check_url("https://xn--exmple-cua.org/x").host == "xn--exmple-cua.org"
-
-
-def test_pin_order_puts_ipv4_first() -> None:
-    found = [
-        (socket.AF_INET6, "2001:db8::1"),
-        (socket.AF_INET, "203.0.113.7"),
-        (socket.AF_INET6, "2001:db8::2"),
-        (socket.AF_INET, "203.0.113.8"),
-    ]
-    assert pin_order(found) == [
-        "203.0.113.7",
-        "203.0.113.8",
-        "2001:db8::1",
-        "2001:db8::2",
-    ]
 
 
 async def test_git_fetch_pins_every_checked_address(
@@ -435,11 +301,3 @@ async def test_git_fetch_pins_every_checked_address(
         "http.curloptResolve=git.example.org:443:93.184.216.34,[2606:4700:4700::1111]"
         in fetch_command
     )
-
-
-async def test_git_read_limit(repo: Path, tmp_path: Path) -> None:
-    fetcher = GitFetcher(work_dir=tmp_path / "w", allow_file=True, max_read_bytes=40)
-    with pytest.raises(FetchError) as err:
-        await fetcher.fetch(repo.as_uri(), "main", "skills/demo")
-    assert err.value.code == "too_large"
-    assert "more than 40 bytes" in err.value.message

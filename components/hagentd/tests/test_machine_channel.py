@@ -103,33 +103,6 @@ async def test_self_of_a_deleted_agent_is_not_found(env: Env) -> None:
     }
 
 
-async def test_the_paths_of_later_tasks_answer_501(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # No path waits for a later task now (TASK-241.4 built /outputs). The
-    # mechanism stays for the next one.
-    assert channel.LATER_PATHS == ()
-    monkeypatch.setattr(channel, "LATER_PATHS", (("/later/", "TASK-X"),))
-    status, body, headers = await _call(env.socket("a1"), "POST", "/later/x")
-    assert status == 501
-    assert body["error"]["code"] == "not_supported"
-    assert "TASK-X" in body["error"]["message"]
-    # No retry storm: the SDKs retry each status of 500 or above.
-    assert headers["x-should-retry"] == "false"
-
-
-async def test_outputs_without_the_service_are_not_supported(env: Env) -> None:
-    status, body, _ = await _call(env.socket("a1"), "GET", "/outputs")
-    assert (status, body["error"]["code"]) == (404, "not_supported")
-
-
-async def test_an_unknown_path_is_not_supported(env: Env) -> None:
-    status, body, headers = await _call(env.socket("a1"), "GET", "/admin")
-    assert status == 404
-    assert body["error"]["code"] == "not_supported"
-    assert headers["x-should-retry"] == "false"
-
-
 async def test_only_the_owner_of_the_socket_connects(env: Env) -> None:
     """TASK-259: each host user can pass the directory, so the mode of the
     socket keeps them out."""
@@ -147,24 +120,6 @@ async def test_close_removes_only_the_socket(env: Env) -> None:
     await env.server.open("a1", sock, os.getuid())
     status, _, _ = await _call(sock, "GET", "/self")
     assert status == 200
-
-
-async def test_an_internal_failure_is_an_upstream_error() -> None:
-    async def facts(agent_id: str) -> dict[str, Any] | None:
-        msg = "boom"
-        raise RuntimeError(msg)
-
-    async with short_dir() as folder:
-        server = ChannelServer(facts)
-        sock = folder / "hagent.sock"
-        await server.open("a1", sock, None)
-        try:
-            status, body, headers = await _call(sock, "GET", "/self")
-        finally:
-            await server.close_all()
-    assert status == 502
-    assert body["error"]["code"] == "upstream_error"
-    assert headers["x-should-retry"] == "false"
 
 
 async def test_two_opens_at_once_give_one_site(

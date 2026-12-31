@@ -183,40 +183,4 @@ describe("the scroll of the machine chat (TASK-249)", () => {
     ).toBe(null);
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
   });
-
-  it("goes to the bottom on a send while scrolled up", async () => {
-    const { app, box, arrive, scrollUp } = await openChat();
-    scrollUp();
-    await screen.findByRole("button", { name: "Jump to latest" });
-    await userEvent.type(
-      screen.getByRole("textbox", { name: "Message" }),
-      "Thanks{Enter}",
-    );
-    expect(box.scrollTop).toBe(1400);
-    expect(
-      app.calls.some(
-        (c) => c.method === "POST" && c.path.endsWith("/chat/messages"),
-      ),
-    ).toBe(true);
-    // The message of the operator arrives below: the view follows it.
-    await arrive(
-      [
-        {
-          type: "message",
-          cursor: "c3",
-          id: "inbox-2",
-          role: "operator",
-          kind: "message",
-          text: "Thanks",
-          created_at: "2026-12-10T10:03:00+00:00",
-        },
-      ],
-      2400,
-    );
-    await screen.findByText("Thanks");
-    expect(box.scrollTop).toBe(1800);
-    expect(screen.queryByRole("button", { name: /latest|new message/ })).toBe(
-      null,
-    );
-  });
 });

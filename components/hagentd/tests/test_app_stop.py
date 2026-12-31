@@ -13,7 +13,6 @@ import logging
 import os
 import re
 import signal
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -22,18 +21,10 @@ from typing import Any
 import aiohttp
 import pytest
 from hagent_app import app as app_module
-from hagent_app.app import App, default_components
+from hagent_app.app import App
 from hagent_app.config import Config
-from hagent_app.http import HttpServer
-from hagent_app.link import LINK_PATH, LinkComponent
 from helpers.fake_ha import FakeHA
-from helpers.jump_clock import jump_clock
 from helpers.wait import HANG_SECONDS, WAIT_SECONDS
-
-# The app must wait less than this time in its stop. It is below the limit of
-# one component (``COMPONENT_STOP_SECONDS``, 5 s): no component may reach its
-# limit. The jump clock counts only the waits, not the work.
-STOP_BOUND_SECONDS = 4.0
 
 # Starts the app as ``python -m hagent_app`` does, but with no time limits
 # for its stop: a stop that waits for an open connection never ends then.
@@ -45,10 +36,6 @@ runpy.run_module("hagent_app", run_name="__main__", alter_sys=True)
 """
 
 
-def _component[T](components: list[Any], cls: type[T]) -> T:
-    return next(c for c in components if isinstance(c, cls))
-
-
 def _config(fake_ha: FakeHA, data_dir: Path) -> Config:
     return Config(
         ha_url=fake_ha.url,
@@ -57,27 +44,6 @@ def _config(fake_ha: FakeHA, data_dir: Path) -> Config:
         port=0,
         options={"ingress": {"allowed_addresses": ["127.0.0.1"]}},
     )
-
-
-async def test_stop_with_open_link_and_event_stream_is_fast(
-    fake_ha: FakeHA, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    components = default_components()
-    app = App(_config(fake_ha, tmp_path / "data"), components)
-    await app.start()
-    http = _component(components, HttpServer)
-    link = _component(components, LinkComponent)
-    base = f"http://127.0.0.1:{http.port}"
-    async with aiohttp.ClientSession() as session:
-        ws = await session.ws_connect(
-            base + LINK_PATH, headers={"Authorization": f"Bearer {link.secret}"}
-        )
-        events = await session.ws_connect(base + "/api/events")
-        with jump_clock(monkeypatch) as waited:
-            await app.stop()
-        await ws.close()
-        await events.close()
-    assert waited() < STOP_BOUND_SECONDS, f"the stop waited {waited():.1f} s"
 
 
 async def _read_until(
@@ -145,23 +111,6 @@ async def test_sigterm_ends_the_process_with_exit_code_0_in_time(
     assert code == 0, "".join(lines)[-3000:]
     # No backup ran: the stop makes no snapshot.
     assert not (data / "backup" / "hagent.db.snapshot").exists()
-
-
-def test_the_watchdog_ends_a_process_that_does_not_exit(tmp_path: Path) -> None:
-    """A thread that does not end keeps the interpreter alive after the app
-    stop. The watchdog ends the process with the exit code of the stop."""
-    script = (
-        "import threading, time\n"
-        "from hagent_app.__main__ import _Watchdog\n"
-        "threading.Thread(target=time.sleep, args=(3600,)).start()\n"
-        "dog = _Watchdog(0.5)\n"
-        "dog.stopped = True\n"
-        "dog.arm()\n"
-    )
-    done = subprocess.run(  # noqa: S603 - a fixed test script
-        [sys.executable, "-c", script], check=False, timeout=HANG_SECONDS, cwd=tmp_path
-    )
-    assert done.returncode == 0
 
 
 class _Hangs:

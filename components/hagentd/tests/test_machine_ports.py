@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import socket
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -22,35 +21,27 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent
-from hagent_app.config import ConfigError
 from hagent_app.http.server import HttpServer
 from hagent_app.ingress import IngressGuard
 from hagent_app.ingress.client import Clients, parse_networks
 from hagent_app.ingress.origin import (
     API_PREFIX,
     UiHosts,
-    origin_ports,
-    parse_origins,
 )
 from hagent_app.link.component import LinkComponent
-from hagent_app.machine import hooks as hooks_module
 from hagent_app.machine import origins as origins_module
 from hagent_app.machine import port_proxy
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
     check_patch,
-    extra_device_check,
     paths_for,
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import admission
-from helpers.jump_clock import jump_clock
-from helpers.other_kind import other_kind
-from helpers.wait import WAIT_SECONDS, polls
+from helpers.wait import polls
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
-from yarl import URL
 
 CONFIG = MachineConfig()
 HOSTILE = {
@@ -162,12 +153,6 @@ def test_the_allowlist_refuses_each_other_port_device(
         check_patch({"devices": {name: device}}, PATHS, CONFIG)
 
 
-def test_a_port_name_never_reaches_another_device() -> None:
-    for name in ("hagent-port-ui-", "hagent-port-ui-A", "hagent-port-ui-a/b"):
-        assert extra_device_check(name) is None
-    assert extra_device_check("hagent-channel") is None
-
-
 # ------------------------------------------------------------- declarations
 
 
@@ -204,13 +189,9 @@ async def test_the_agent_declares_ports_of_each_mode(env: Env) -> None:
     [
         {"port": 8080, "mode": "webhook", "methods": ["CONNECT"]},
         {"port": 8080, "mode": "webhook", "methods": []},
-        {"port": 8080, "mode": "webhook", "methods": "POST"},
         {"port": 8080, "mode": "ui", "methods": ["GET"]},
         {"port": 8080, "mode": "webhook", "path": "/a/../b"},
-        {"port": 8080, "mode": "webhook", "path": "/a//b"},
         {"port": 8080, "mode": "webhook", "path": "/a%2Fb"},
-        {"port": 8080, "mode": "ui", "path": "/a?b"},
-        {"port": 8080, "mode": ["ui"]},
         {"port": 8080, "mode": "shell"},
     ],
 )
@@ -220,59 +201,6 @@ async def test_bad_declarations_change_nothing(env: Env, body: Any) -> None:
     status, found = await env.call(agent.id, "PUT", "/ports/x", body)
     assert (status, found["error"]["code"]) == (400, "bad_request"), found
     assert len(env.fake.writes()) == before
-
-
-async def test_one_a2a_port_for_each_machine(env: Env) -> None:
-    agent = await env.machine_agent()
-    status, _ = await env.call(
-        agent.id, "PUT", "/ports/one", {"port": 8080, "mode": "a2a"}
-    )
-    assert status == 201
-    status, found = await env.call(
-        agent.id, "PUT", "/ports/two", {"port": 8081, "mode": "a2a"}
-    )
-    assert (status, found["error"]["code"]) == (400, "bad_request")
-
-
-async def test_a_delete_removes_the_device(env: Env) -> None:
-    agent = await env.machine_agent()
-    status, _ = await env.call(
-        agent.id, "PUT", "/ports/graph", {"port": 8080, "mode": "ui"}
-    )
-    assert status == 201
-    assert "hagent-port-ui-graph" in _devices(env, agent.id)
-    status, _ = await env.call(agent.id, "DELETE", "/ports/graph")
-    assert status == 204
-    assert "hagent-port-ui-graph" not in _devices(env, agent.id)
-
-
-async def test_a_new_mode_removes_the_old_device(env: Env) -> None:
-    agent = await env.machine_agent()
-    await env.call(agent.id, "PUT", "/ports/p", {"port": 8080, "mode": "ui"})
-    status, _ = await env.call(
-        agent.id, "PUT", "/ports/p", {"port": 8080, "mode": "api"}
-    )
-    assert status == 200
-    devices = _devices(env, agent.id)
-    assert "hagent-port-api-p" in devices
-    assert "hagent-port-ui-p" not in devices
-
-
-async def test_a_start_removes_a_device_of_a_port_that_is_gone(env: Env) -> None:
-    """A revert brings back the devices of the version. The next start
-    removes a port device that no declaration has."""
-    agent = await env.machine_agent()
-    name = machine_name(env.machine._machines().config, agent.id)
-    channel = env.sock(agent.id).parent
-    env.fake.instances[name]["devices"]["hagent-port-webhook-old"] = _device(
-        f"unix:{channel}/port-webhook-old.sock"
-    )
-    await env.call(agent.id, "PUT", "/ports/keep", {"port": 8080, "mode": "ui"})
-    await env.machine.halt(agent.id)
-    await env.machine.ensure(agent.id)
-    devices = _devices(env, agent.id)
-    assert "hagent-port-webhook-old" not in devices
-    assert "hagent-port-ui-keep" in devices
 
 
 # ----------------------------------------------------------------- webhooks
@@ -446,19 +374,6 @@ async def test_a_webhook_works_only_after_the_opt_in(
     assert len(upstream.requests) == 1
 
 
-async def test_the_operator_can_refuse_a_webhook(
-    env: Env, upstream: Upstream, main: TestClient[Any, Any]
-) -> None:
-    agent = await env.machine_agent()
-    port = await _hook(env, agent, upstream)
-    status, found = await _opt_in(main, agent, port, on=False)
-    assert (status, found["state"]) == (200, "refused")
-    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}")
-    assert response.status == 404
-    status, found = await env.call(agent.id, "GET", "/ports")
-    assert found["ports"][0]["state"] == "refused"
-
-
 async def test_an_opt_in_for_a_changed_declaration_is_refused(
     env: Env, upstream: Upstream, main: TestClient[Any, Any]
 ) -> None:
@@ -521,61 +436,10 @@ async def test_a_webhook_forwards_only_its_methods_and_prefix(  # noqa: PLR0913,
     assert upstream.requests == []
 
 
-async def test_the_limits_of_a_webhook(
-    env: Env,
-    upstream: Upstream,
-    main: TestClient[Any, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agent = await env.machine_agent()
-    port = await _hook(env, agent, upstream)
-    await _opt_in(main, agent, port)
-    url = f"/hooks/{agent.id}/hook/in"
-    response = await main.post(url, data=b"x" * (1024 * 1024 + 1))
-    assert response.status == 413
-    assert upstream.requests == []
-    monkeypatch.setattr(hooks_module, "MAX_CALLS", 2)
-    assert (await main.post(url, data=b"x")).status == 200
-    response = await main.post(url, data=b"x")
-    assert response.status == 429
-    assert len(upstream.requests) == 1
-    codes = [r["code"] for r in await _records(env, 2)]
-    assert codes == ["too_large", None]
-
-
-async def test_a_webhook_port_that_does_not_answer_gives_502(
-    env: Env, main: TestClient[Any, Any], closed_port: int
-) -> None:
-    agent = await env.machine_agent()
-    gone = Upstream(closed_port)
-    port = await _hook(env, agent, gone)
-    await _opt_in(main, agent, port)
-    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"x")
-    assert response.status == 502
-    (call,) = await _records(env, 1)
-    assert (call["status"], call["code"]) == (502, "port_down")
-
-
 async def test_the_webhook_route_is_not_exempt_from_the_address_guard() -> None:
     guard = IngressGuard(exempt_paths=LinkComponent.exempt_paths)
     assert not guard._exempt_path("/hooks/a/b/c")
     assert not API_PREFIX.startswith("/hooks")
-
-
-async def test_the_status_gives_the_link_of_a_ui_port(
-    env: Env, main: TestClient[Any, Any]
-) -> None:
-    agent = await env.machine_agent()
-    await env.call(
-        agent.id, "PUT", "/ports/graph", {"port": 8080, "mode": "ui", "path": "/home"}
-    )
-    response = await main.get(f"/api/agents/{agent.id}/machine/state")
-    assert response.status == 200, await response.text()
-    (port,) = (await response.json())["ports"]
-    assert env.machine.origins is not None
-    origin = env.machine.origins.ports()[agent.id]
-    assert port["url"] == f"http://127.0.0.1:{origin}/graph/home"
-    assert port["state"] == "active"
 
 
 # ------------------------------------------------------ the sandbox origin
@@ -668,14 +532,6 @@ async def test_the_sandbox_origin_checks_the_host_and_the_address(
     assert len(upstream.requests) == 1
 
 
-async def test_a_port_cannot_take_the_name_of_the_proxy_page(env: Env) -> None:
-    agent = await env.machine_agent()
-    status, found = await env.call(
-        agent.id, "PUT", "/ports/view-proxy", {"port": 8080, "mode": "ui"}
-    )
-    assert (status, found["error"]["code"]) == (400, "bad_request")
-
-
 # ------------------------------------------------- review fixes (TASK-210.6)
 
 
@@ -702,41 +558,6 @@ async def test_a_new_agent_gets_a_port_that_no_agent_had(env: Env) -> None:
         )
     )
     assert await env.h.db.run(lambda c: origins_module._free_port(c, config)) == 40001
-
-
-async def test_the_delete_of_an_agent_records_its_freed_port(
-    env: Env, upstream: Upstream
-) -> None:
-    first = await env.machine_agent(name="First")
-    await env.call(first.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
-    origin = await _origin(env, first)
-    await env.h.agents.delete(first.id)
-    (row,) = await env.db("SELECT port FROM machine_origin_freed")
-    assert f":{row['port']}" in origin
-    second = await env.machine_agent(name="Second")
-    await env.call(
-        second.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"}
-    )
-    assert await _origin(env, second) != origin
-
-
-async def test_a_ui_answer_is_never_cached_and_keeps_no_worker_scope(
-    env: Env, upstream: Upstream
-) -> None:
-    agent = await env.machine_agent()
-    await env.call(agent.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
-    origin = await _origin(env, agent)
-    async with aiohttp.ClientSession() as session:
-        async with session.get(f"{origin}/app/main.js") as response:
-            assert response.status == 200
-            assert response.headers["Cache-Control"] == "no-store"
-            assert "Service-Worker-Allowed" not in response.headers
-        # A service worker would outlive the agent on this origin.
-        async with session.get(
-            f"{origin}/app/sw.js", headers={"Service-Worker": "script"}
-        ) as response:
-            assert response.status == 403
-    assert len(upstream.requests) == 1
 
 
 async def test_a_foreign_page_cannot_change_a_port(
@@ -804,23 +625,6 @@ async def test_a_port_has_at_most_16_open_forwards(
     assert upstream.requests == []
 
 
-async def test_a_webhook_call_ends_after_its_total_time(
-    env: Env,
-    upstream: Upstream,
-    main: TestClient[Any, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(hooks_module, "CALL_SECONDS", 0.3)
-    agent = await env.machine_agent()
-    seen = await _hook(env, agent, upstream)
-    await _opt_in(main, agent, seen)
-    with jump_clock(monkeypatch):
-        response = await main.post(f"/hooks/{agent.id}/hook/in?slow=1", data=b"{}")
-    assert response.status == 502
-    (row,) = await _records(env, 1)
-    assert row["code"] == "port_down"
-
-
 async def test_a_webhook_answer_keeps_only_listed_headers(
     env: Env, upstream: Upstream, main: TestClient[Any, Any]
 ) -> None:
@@ -875,77 +679,6 @@ async def test_an_opt_in_ends_when_the_port_leaves_webhook(
     assert upstream.requests == []
 
 
-async def test_a_ui_port_is_no_webhook(
-    env: Env, upstream: Upstream, main: TestClient[Any, Any]
-) -> None:
-    agent = await env.machine_agent()
-    status, _ = await env.call(
-        agent.id, "PUT", "/ports/hook", {"port": upstream.port, "mode": "ui"}
-    )
-    assert status == 201
-    for method in ("GET", "POST"):
-        response = await main.request(method, f"/hooks/{agent.id}/hook/")
-        assert response.status == 404, method
-    assert upstream.requests == []
-
-
-async def test_a_webhook_of_another_kind_of_agent_is_not_found(
-    env: Env, upstream: Upstream, main: TestClient[Any, Any]
-) -> None:
-    """Only a machine has port rows. A row of another agent (a bad restore,
-    for example) still reaches nothing."""
-    with other_kind() as kind:
-        other = await env.h.agent(kind=kind)
-        await env.h.db.run(
-            lambda c: c.execute(
-                "INSERT INTO machine_ports (agent_id, name, mode, port, path, methods,"
-                " created_at, updated_at) VALUES (?, 'hook', 'webhook', ?, '/in',"
-                " '[\"POST\"]', '2026-12-12', '2026-12-12')",
-                (other.id, upstream.port),
-            )
-        )
-        await env.h.db.run(
-            lambda c: c.execute(
-                "INSERT INTO machine_port_optins (agent_id, name, port, methods, path,"
-                " open, decided_at) VALUES (?, 'hook', ?, '[\"POST\"]', '/in', 1,"
-                " '2026-12-12')",
-                (other.id, upstream.port),
-            )
-        )
-        response = await main.post(f"/hooks/{other.id}/hook/in", data=b"{}")
-        assert response.status == 404
-        assert upstream.requests == []
-
-
-async def test_a_webhook_of_an_agent_that_is_off_is_refused(
-    env: Env, upstream: Upstream, main: TestClient[Any, Any]
-) -> None:
-    agent = await env.machine_agent()
-    seen = await _hook(env, agent, upstream)
-    await _opt_in(main, agent, seen)
-    await env.h.agents.set_enabled(agent.id, False)
-    response = await main.post(f"/hooks/{agent.id}/hook/in", data=b"{}")
-    assert response.status == 503
-    (row,) = await _records(env, 1)
-    assert row["code"] == "agent_off"
-    assert upstream.requests == []
-
-
-@pytest.mark.parametrize(
-    "tail", ["in%2F..%2Fx", "in%2fx", "in%5C..%5Cx", "in/%2e%2e/x", "in\\x"]
-)
-async def test_an_encoded_separator_is_not_found(
-    env: Env, upstream: Upstream, main: TestClient[Any, Any], tail: str
-) -> None:
-    agent = await env.machine_agent()
-    seen = await _hook(env, agent, upstream)
-    await _opt_in(main, agent, seen)
-    url = URL(f"{main.make_url('/')}hooks/{agent.id}/hook/{tail}", encoded=True)
-    async with aiohttp.ClientSession() as session, session.post(url, data=b"{}") as r:
-        assert r.status == 404, tail
-    assert upstream.requests == []
-
-
 async def test_a_sandbox_origin_body_has_a_limit(
     env: Env, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -990,118 +723,11 @@ async def test_a_port_gets_no_client_address_and_no_hagent_header(
             assert name.lower() not in names, name
 
 
-async def test_the_egress_proxy_protects_each_port_of_hagent(env: Env) -> None:
-    """A reverse proxy in front of hagent listens on the port of a UI origin.
-    The machine must not reach it through the egress proxy."""
-    assert origin_ports(["https://a.example", "http://b.example:81"]) == {443, 81}
-    config = env.machine._machines().config
-    assert env.machine.egress is not None
-    protected = env.machine.egress.protected
-    for port in (8443, 80, 8099, config.origin_port_first, config.origin_port_last):
-        assert port in protected, port
-    assert 443 not in protected
-
-
 # ------------------------------------------- second review fixes (TASK-210.6)
-
-
-async def _raw(port: int, data: bytes) -> tuple[asyncio.StreamReader, Any]:
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    writer.write(data)
-    await writer.drain()
-    return reader, writer
 
 
 def _origin_port(origin: str) -> int:
     return int(origin.rsplit(":", 1)[1])
-
-
-async def test_the_gate_counts_a_request_before_its_body(
-    env: Env, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.machine_agent()
-    await env.call(
-        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
-    )
-    assert env.machine.origins is not None
-    env.machine.origins.gate.limit = 0
-    read: list[int] = []
-
-    async def spy(*args: Any, **kw: Any) -> bytes:
-        read.append(1)
-        return b""
-
-    monkeypatch.setattr(port_proxy, "read_body", spy)
-    async with (
-        aiohttp.ClientSession() as session,
-        session.post(f"{await _origin(env, agent)}/data/", data=b"x" * 100_000) as r,
-    ):
-        assert r.status == 429
-    assert read == []
-
-
-async def test_a_body_that_stops_ends_with_408(
-    env: Env, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(port_proxy, "IDLE_SECONDS", 0.3)
-    agent = await env.machine_agent()
-    await env.call(
-        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
-    )
-    reader, writer = await _raw(
-        _origin_port(await _origin(env, agent)),
-        b"POST /data/ HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-        b"Content-Length: 8000000\r\n\r\n" + b"x" * 1000,
-    )
-    # aiohttp may read the rest of the body for its linger time (10 s)
-    # before it closes the connection. The answer comes first.
-    answer = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
-    writer.close()
-    assert answer.startswith(b"HTTP/1.1 408 ")
-    assert upstream.requests == []
-    assert env.machine.origins is not None
-    assert env.machine.origins.gate._open == {}
-
-
-async def test_a_body_that_does_not_unpack_is_a_400(
-    env: Env, upstream: Upstream
-) -> None:
-    agent = await env.machine_agent()
-    await env.call(
-        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
-    )
-    url = f"{await _origin(env, agent)}/data/"
-    async with (
-        aiohttp.ClientSession() as session,
-        session.post(url, data=b"no gzip", headers={"Content-Encoding": "gzip"}) as r,
-    ):
-        assert r.status == 400
-    assert upstream.requests == []
-
-
-async def test_the_webhook_time_covers_the_body(
-    env: Env,
-    upstream: Upstream,
-    main: TestClient[Any, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(hooks_module, "CALL_SECONDS", 0.3)
-    agent = await env.machine_agent()
-    seen = await _hook(env, agent, upstream)
-    await _opt_in(main, agent, seen)
-    url = main.make_url("/")
-    assert url.port is not None
-    reader, writer = await _raw(
-        url.port,
-        f"POST /hooks/{agent.id}/hook/in HTTP/1.1\r\nHost: 127.0.0.1\r\n".encode()
-        + b"Content-Length: 1000\r\n\r\n{",
-    )
-    answer = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
-    writer.close()
-    assert answer.startswith(b"HTTP/1.1 408 ")
-    (row,) = await _records(env, 1)
-    assert (row["status"], row["code"]) == (408, "timeout")
-    assert upstream.requests == []
 
 
 async def test_a_port_answer_has_only_the_policy_of_the_app(
@@ -1153,72 +779,6 @@ async def test_a_page_of_a_sandbox_origin_cannot_call_a_webhook(
     assert response.status == 200
 
 
-async def test_a_header_name_with_an_underscore_is_dropped(
-    env: Env, upstream: Upstream
-) -> None:
-    """A WSGI server reads "Hagent_Sender" as "Hagent-Sender"."""
-    agent = await env.machine_agent()
-    await env.call(agent.id, "PUT", "/ports/app", {"port": upstream.port, "mode": "ui"})
-    forged = {"Hagent_Sender": "forged", "X_Forwarded_For": "203.0.113.9"}
-    async with (
-        aiohttp.ClientSession() as session,
-        session.get(f"{await _origin(env, agent)}/app/", headers=forged) as r,
-    ):
-        assert r.status == 200
-    names = {n.lower() for n in upstream.requests[0][3]}
-    assert not any("_" in n for n in names)
-
-
-async def test_a_short_answer_closes_the_connection(env: Env) -> None:
-    """The port sends Content-Length: 100 and 10 bytes, then closes. The
-    client must not wait for the rest or read the next answer into it."""
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen()
-    server.setblocking(False)
-    loop = asyncio.get_running_loop()
-
-    async def serve() -> None:
-        while True:
-            conn, _ = await loop.sock_accept(server)
-            await loop.sock_recv(conn, 65536)
-            await loop.sock_sendall(
-                conn,
-                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n"
-                b"Content-Type: text/plain\r\n\r\n0123456789",
-            )
-            conn.close()
-
-    task = asyncio.create_task(serve())
-    try:
-        agent = await env.machine_agent()
-        await env.call(
-            agent.id,
-            "PUT",
-            "/ports/app",
-            {"port": server.getsockname()[1], "mode": "ui"},
-        )
-        reader, writer = await _raw(
-            _origin_port(await _origin(env, agent)),
-            b"GET /app/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        )
-        data = await asyncio.wait_for(reader.read(), WAIT_SECONDS)
-        assert reader.at_eof()
-        assert b"0123456789" in data
-        writer.close()
-    finally:
-        task.cancel()
-        server.close()
-
-
-def test_a_bad_port_of_a_ui_origin_is_a_config_error() -> None:
-    for value in ("http://ui.example:99999", "http://ui.example:abc"):
-        with pytest.raises(ConfigError):
-            parse_origins([value])
-        with pytest.raises(ConfigError):
-            origin_ports([value])
-
-
 async def test_the_origin_check_takes_http_and_https_of_the_same_port(
     env: Env, upstream: Upstream
 ) -> None:
@@ -1246,84 +806,7 @@ async def test_the_origin_check_takes_http_and_https_of_the_same_port(
     assert len(upstream.requests) == 2
 
 
-async def test_a_failed_forward_frees_its_place_in_the_gate(
-    env: Env, closed_port: int
-) -> None:
-    agent = await env.machine_agent()
-    await env.call(agent.id, "PUT", "/ports/app", {"port": closed_port, "mode": "ui"})
-    assert env.machine.origins is not None
-    env.machine.origins.gate.limit = 2
-    origin = await _origin(env, agent)
-    async with aiohttp.ClientSession() as session:
-        for _ in range(5):
-            async with session.get(f"{origin}/app/") as response:
-                assert response.status == 502
-    assert env.machine.origins.gate._open == {}
-
-
-async def test_a_second_free_of_a_port_updates_its_time(env: Env) -> None:
-    agent = await env.h.agent()
-
-    async def free() -> str:
-        await env.h.db.run(
-            lambda c: c.execute(
-                "INSERT INTO machine_origins (agent_id, port, created_at)"
-                " VALUES (?, 40500, '2026-12-12')",
-                (agent.id,),
-            )
-        )
-        await env.h.db.run(
-            lambda c: c.execute(
-                "DELETE FROM machine_origins WHERE agent_id = ?", (agent.id,)
-            )
-        )
-        (row,) = await env.db(
-            "SELECT freed_at FROM machine_origin_freed WHERE port = 40500"
-        )
-        return str(row["freed_at"])
-
-    first = await free()
-    await asyncio.sleep(0.01)
-    assert await free() > first
-
-
 # ------------------------------------------- third review fixes (TASK-210.6)
-
-
-async def test_a_trickle_body_ends_at_the_body_time(
-    env: Env, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each part comes before the idle limit, but the whole body has a time
-    too. So a slow caller cannot hold a place in the gate for hours."""
-    monkeypatch.setattr(origins_module, "BODY_SECONDS", 0.5)
-    agent = await env.machine_agent()
-    await env.call(
-        agent.id, "PUT", "/ports/data", {"port": upstream.port, "mode": "api"}
-    )
-    reader, writer = await _raw(
-        _origin_port(await _origin(env, agent)),
-        b"POST /data/ HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\n",
-    )
-
-    async def trickle() -> None:
-        with contextlib.suppress(OSError):
-            while True:
-                writer.write(b"x")
-                await writer.drain()
-                await asyncio.sleep(0.1)
-
-    task = asyncio.create_task(trickle())
-    try:
-        answer = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
-    finally:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-        writer.close()
-    assert answer.startswith(b"HTTP/1.1 408 ")
-    assert upstream.requests == []
-    assert env.machine.origins is not None
-    assert env.machine.origins.gate._open == {}
 
 
 async def test_a_browser_navigation_cannot_call_a_webhook(

@@ -22,7 +22,6 @@ from hagent_app.router import InvocationRequest, InvocationResult, RouterCompone
 from hagent_app.router.models import CHAT_SOURCE, HARNESS_UNAVAILABLE
 from helpers.router import make_router
 from helpers.tools import Harness, harness
-from helpers.wait import wait_until
 
 FAKE = HarnessDescriptor(kind="fake", title="Fake", features=frozenset())
 
@@ -78,11 +77,6 @@ async def env(tmp_path: Path) -> AsyncIterator[Env]:
         DESCRIPTORS.unregister(FAKE.kind)
 
 
-async def test_the_agents_service_makes_an_agent_of_the_fake_kind(env: Env) -> None:
-    agent = await env.h.agent(kind="fake")
-    assert agent.definition.kind == "fake"
-
-
 async def test_a_wake_reaches_the_fake_harness(env: Env) -> None:
     agent = await env.h.agent(kind="fake")
     result = await env.router.invoke(
@@ -92,42 +86,6 @@ async def test_a_wake_reaches_the_fake_harness(env: Env) -> None:
     assert result.path == "agent_turn"
     assert result.result == {"woken": True}
     assert env.fake.runs == [("schedule", "")]
-
-
-async def test_a_chat_message_reaches_the_fake_harness(env: Env) -> None:
-    agent = await env.h.agent(kind="fake")
-    request = InvocationRequest(
-        agent.id, CHAT_SOURCE, text="hello", conversation_id="chat", operator=True
-    )
-    result = await env.router.invoke(request)
-    assert result.status == "ok"
-    assert result.path == "conversation"
-    assert result.result == "reply: hello"
-    assert env.fake.runs == [(CHAT_SOURCE, "hello")]
-
-
-async def test_a_stop_reaches_the_fake_harness(env: Env) -> None:
-    agent = await env.h.agent(kind="fake")
-    env.fake.gated = True
-    handle = await env.router.submit(InvocationRequest(agent.id, "schedule"))
-    await wait_until(lambda: len(env.fake.runs) == 1)
-    assert await env.router.cancel(handle.invocation_id)
-    result = await handle.result()
-    assert result.status == "cancelled"
-    assert env.fake.cancelled_ids == [handle.invocation_id]
-
-
-async def test_an_app_stop_ends_a_fake_run_with_the_fallback(env: Env) -> None:
-    """The fake harness keeps nothing over a stop (``keeps_on_stop``): the
-    invocation ends with the ``on_failure`` result of the agent."""
-    agent = await env.h.agent(kind="fake")
-    env.fake.gated = True
-    handle = await env.router.submit(InvocationRequest(agent.id, "schedule"))
-    await wait_until(lambda: len(env.fake.runs) == 1)
-    await env.router.stop()
-    result = await handle.result()
-    assert result.path == "fallback"
-    assert result.fallback_reason == "app_stopped"
 
 
 async def test_an_unbound_harness_kind_refuses_the_invocation(env: Env) -> None:

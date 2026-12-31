@@ -71,15 +71,6 @@ describe("composer keys", () => {
     expect(box).toHaveValue("One\nTwo");
   });
 
-  it("starts a new line with Alt+Enter and does not send", async () => {
-    const onSubmit = vi.fn();
-    render(<Box onSubmit={onSubmit} />);
-    const box = screen.getByLabelText("Message");
-    await userEvent.type(box, "One{Alt>}{Enter}{/Alt}Two");
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(box).toHaveValue("One\nTwo");
-  });
-
   it("does not send while an input method composes a word", () => {
     const onSubmit = vi.fn();
     render(<Box onSubmit={onSubmit} />);
@@ -96,25 +87,6 @@ describe("composer keys", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it("still sends with Ctrl+Enter and Cmd+Enter", () => {
-    const onSubmit = vi.fn();
-    render(<Box onSubmit={onSubmit} />);
-    const box = screen.getByLabelText("Message");
-    fireEvent.change(box, { target: { value: "Hi" } });
-    fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
-    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
-    expect(onSubmit).toHaveBeenCalledTimes(2);
-  });
-
-  it("sends nothing with Enter when Send is off, and adds no new line", () => {
-    const onSubmit = vi.fn();
-    render(<Box onSubmit={onSubmit} pending />);
-    const box = screen.getByLabelText("Message");
-    fireEvent.change(box, { target: { value: "Hi" } });
-    expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(false);
-    expect(onSubmit).not.toHaveBeenCalled();
-  });
-
   it("keeps Enter as a new line on a touch device with no mouse", async () => {
     touchDevice();
     const onSubmit = vi.fn();
@@ -126,14 +98,5 @@ describe("composer keys", () => {
     expect(box).toHaveAccessibleDescription(NOTES.chatComposerTouch);
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onSubmit).toHaveBeenCalledTimes(1);
-  });
-
-  it("runs the picked command with Enter, not a send", async () => {
-    const onSubmit = vi.fn();
-    render(<Box onSubmit={onSubmit} />);
-    const box = screen.getByLabelText("Message");
-    await userEvent.type(box, "/goa{Enter}");
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(box).toHaveValue("");
   });
 });

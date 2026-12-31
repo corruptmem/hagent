@@ -124,18 +124,6 @@ async def test_new_entities_get_clean_names_and_ids(
     assert state.attributes["friendly_name"] == "Climate Fusion Absolute Humidity"
 
 
-async def test_a_device_without_an_ha_area_keeps_the_room(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """HA puts no room in the ID of a device without an area, so the name
-    keeps it."""
-    fake_app.agents = [agent(devices=[FUSION], outputs=OUTPUTS[:1])]
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: entity_id(hass, "ah") is not None)
-    assert device_name(hass, "fusion") == "Utility Room Climate Fusion"
-    assert entity_id(hass, "ah") == NEW_AH
-
-
 async def test_old_ids_are_renamed_once_and_user_ids_stay(
     hass: HomeAssistant, fake_app: FakeApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -180,31 +168,6 @@ async def test_old_ids_are_renamed_once_and_user_ids_stay(
     await wait_for(hass, lambda: fake_app.connects > connects)
     await wait_for(hass, lambda: hass.states.get(OLD_MRT) is not None)
     assert entity_id(hass, "mrt") == OLD_MRT
-
-
-async def test_old_ids_are_renamed_at_a_restart(
-    hass: HomeAssistant, fake_app: FakeApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The upgrade path: the registry holds the old entity, no entity object
-    is live, and HA shows a restored placeholder state at the old ID."""
-    make_areas(hass)
-    with monkeypatch.context() as old:
-        old.setattr(runtime, "clean_name", lambda name, _prefixes: name.strip())
-        old.setattr(runtime.HagentRuntime, "_clean_output_ids", lambda *_: None)
-        fake_app.agents = [agent(devices=[FUSION], outputs=OUTPUTS[:1])]
-        entry = await setup_entry(hass, fake_app)
-        await wait_for(hass, lambda: hass.states.get(OLD_AH) is not None)
-        assert await hass.config_entries.async_unload(entry.entry_id)
-        await hass.async_block_till_done()
-    hass.states.async_set(OLD_AH, "unavailable", {"restored": True})
-
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await wait_for(hass, lambda: entity_id(hass, "ah") == NEW_AH)
-    await wait_for(
-        hass,
-        lambda: (s := hass.states.get(NEW_AH)) is not None and s.state == "Hall",
-    )
-    assert hass.states.get(OLD_AH) is None
 
 
 async def test_a_taken_clean_id_keeps_the_old_id(

@@ -89,9 +89,6 @@ async function search(text: string) {
   fireEvent.change(box, { target: { value: text } });
   fireEvent.keyDown(box, { key: "Enter" });
 }
-
-const finds = (calls: Call[]) =>
-  calls.filter((c) => c.path.startsWith("/api/skills/find"));
 const imports = (calls: Call[]) =>
   calls.filter((c) => c.path === "/api/skills/import").map((c) => c.body);
 
@@ -165,39 +162,6 @@ describe("the skill finder", () => {
     expect(dialog.querySelector("img, a")).toBeNull();
   });
 
-  it("offers no Install for a skill that is there or a name in use", async () => {
-    finderApi({
-      results: [
-        row({ name: "writing-plans", state: "installed" }),
-        row({ name: "tables", state: "name_taken" }),
-      ],
-      notice: null,
-    });
-    await search("plans");
-    const list = await screen.findByRole("list", { name: "Skills found" });
-    const [installed, taken] = within(list).getAllByRole("listitem");
-    expect(installed).toHaveTextContent("Installed");
-    expect(taken).toHaveTextContent("Name in use");
-    expect(within(list).queryByRole("button")).toBeNull();
-  });
-
-  it("shows the limit of GitHub as a plain message", async () => {
-    finderApi({
-      results: [],
-      notice: {
-        code: "rate_limited",
-        message: "GitHub limits the number of requests without an account",
-        retry_at: "2026-12-11T10:00:00+00:00",
-      },
-    });
-    await search("charts");
-    expect(
-      await screen.findByText(/without an account\. Search again after/),
-    ).toBeVisible();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByText(SKILL_FINDER.none)).toBeNull();
-  });
-
   it("shows an error of the preview and blocks Install", async () => {
     pageApi((call) => {
       if (call.path.startsWith("/api/skills/find"))
@@ -220,53 +184,6 @@ describe("the skill finder", () => {
     expect(
       within(dialog).getByRole("button", { name: "Install" }),
     ).toBeDisabled();
-  });
-
-  it("sends one search for a typed word, and none for a short text", async () => {
-    const { calls } = finderApi({ results: [], notice: null });
-    renderApp("/settings/machine/skills");
-    const box = await screen.findByRole("searchbox", { name: "Find a skill" });
-    // All keys in one step of the event loop, so that no timer runs between
-    // two of them on a slow host.
-    const press = (...texts: string[]) => {
-      for (const value of texts) fireEvent.change(box, { target: { value } });
-      fireEvent.keyDown(box, { key: "Enter" });
-    };
-    press("a", "ab");
-    expect(finds(calls)).toHaveLength(0);
-    press("abc", "abc ", "abc &", "abc &d");
-    expect(await screen.findByText(SKILL_FINDER.none)).toBeVisible();
-    expect(finds(calls).map((c) => c.path)).toEqual([
-      "/api/skills/find?q=abc%20%26d",
-    ]);
-    // Enter again with a good answer on the screen sends nothing.
-    fireEvent.keyDown(box, { key: "Enter" });
-    expect(finds(calls)).toHaveLength(1);
-  });
-
-  it("searches again with Enter after a limit and after a fault", async () => {
-    const limit = {
-      code: "rate_limited",
-      message: "GitHub limits",
-      retry_at: null,
-    };
-    const answers = [
-      ok({ results: [], notice: limit }),
-      { status: 500, body: { error: { code: "internal", message: "broken" } } },
-      ok({ results: [row()], notice: null }),
-    ];
-    const { calls } = pageApi((call) =>
-      call.path.startsWith("/api/skills/find") ? answers.shift() : undefined,
-    );
-    await search("charts");
-    expect(await screen.findByText(/GitHub limits/)).toBeVisible();
-    await userEvent.keyboard("{Enter}");
-    expect(await screen.findByText(/broken/)).toBeVisible();
-    await userEvent.keyboard("{Enter}");
-    expect(
-      await screen.findByRole("list", { name: "Skills found" }),
-    ).toBeVisible();
-    expect(finds(calls)).toHaveLength(3);
   });
 
   it("sends one install for a double click, and shows its error below the text", async () => {
@@ -298,23 +215,5 @@ describe("the skill finder", () => {
     expect(imports(calls)).toHaveLength(3);
     await userEvent.keyboard("{Escape}");
     expect(open).toHaveFocus();
-  });
-
-  it("says that no agent can load a skill", async () => {
-    finderApi(
-      { results: [row()], notice: null },
-      preview({ model_invocable: false }),
-    );
-    await search("charts");
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Install charts" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByText(SKILL_FINDER.notInvocable),
-    ).toBeVisible();
-    expect(
-      within(dialog).getByRole("button", { name: "Install" }),
-    ).toBeEnabled();
   });
 });

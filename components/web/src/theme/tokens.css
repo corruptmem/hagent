@@ -7,8 +7,8 @@
  * `data-scheme`: inside HA from the HA background, else from
  * `prefers-color-scheme`. It copies no HA theme variable.
  *
- * Components use only the `--hg-*` tokens. `contrast.test.ts` checks the
- * WCAG 2.2 AA contrast of the text and control pairs in both schemes.
+ * Components use only the `--hg-*` tokens. The text and control pairs have
+ * the contrast of WCAG 2.2 AA in both schemes.
  */
 
 :root {

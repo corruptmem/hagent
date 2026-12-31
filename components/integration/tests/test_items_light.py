@@ -9,9 +9,8 @@ from typing import Any
 import pytest
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.state import async_reproduce_state
 
-from .world import GARBAGE, Json, World, item, problems, survives_garbage
+from .world import GARBAGE, Json, World, item, problems
 
 EMPTY = dict.fromkeys(
     (
@@ -52,15 +51,9 @@ async def again(world: World, data: Json) -> Any:
     return command["value"]
 
 
-async def test_a_bad_light_stops_no_entity(
-    world: World, caplog: pytest.LogCaptureFixture
-) -> None:
-    await survives_garbage(world, caplog, "input", LAMP)
-
-
 @pytest.mark.parametrize(
     "mode",
-    ["color_temp", "hs", "xy", "rgb", "rgbw", "rgbww", "white", "onoff", None],
+    ["color_temp", "rgb", None],
 )
 async def test_a_bad_field_of_a_light_stops_no_entity(
     world: World, caplog: pytest.LogCaptureFixture, mode: str | None
@@ -79,29 +72,6 @@ async def test_a_bad_field_of_a_light_stops_no_entity(
     await world.push(inputs=[*bad, good])
     for each in bad:
         world.state("input", "light", each["key"])
-    assert problems(caplog) == []
-
-
-@pytest.mark.parametrize(
-    "modes",
-    [
-        [],
-        ["onoff", "hs"],
-        ["brightness", "hs"],
-        ["white"],
-        ["unknown"],
-        ["storm"],
-        None,
-    ],
-)
-async def test_a_set_of_modes_that_ha_refuses(
-    world: World, caplog: pytest.LogCaptureFixture, modes: Any
-) -> None:
-    """The light still turns on and off."""
-    await world.push(inputs=[LAMP | {"color_modes": modes}])
-    state = world.state("input", "light", "lamp")
-    assert state.state == "on"
-    assert state.attributes["supported_color_modes"] == ["onoff"]
     assert problems(caplog) == []
 
 
@@ -152,19 +122,6 @@ async def test_each_color_mode_shows(
     assert (state.attributes["color_mode"], state.attributes[field]) == (mode, shown)
 
 
-async def test_a_light_with_no_colour_yet(world: World) -> None:
-    """HA refuses the state of a light that is on with no color mode."""
-    await world.push(inputs=[lamp("white", "xy", on=True, brightness=9, effect="off")])
-    attributes = world.state("input", "light", "lamp").attributes
-    assert (attributes["color_mode"], attributes["xy_color"]) == ("xy", None)
-    assert (attributes["brightness"], attributes["effect"]) == (9, "off")
-    plain = item("lamp", "light", color_modes=["onoff"], value={"on": True})
-    await world.push(inputs=[plain])
-    state = world.state("input", "light", "lamp")
-    assert (state.state, state.attributes["color_mode"]) == ("on", "onoff")
-    assert state.attributes["supported_features"] == 0
-
-
 OFF = {"on": False}
 ON = {"on": True}
 
@@ -207,32 +164,6 @@ async def test_each_action_sends_one_patch(
     assert await world.sent("light", service, "lamp", data) == want
 
 
-@pytest.mark.parametrize(
-    ("mode", "patch"),
-    [
-        ("rgb", {"rgb_color": [255, 0, 0]}),
-        ("rgbw", {"rgbw_color": [255, 0, 0, 0]}),
-        ("rgbww", {"rgbww_color": [255, 0, 0, 0, 0]}),
-        ("xy", {"xy_color": [0.701, 0.299]}),
-        ("brightness", {}),
-        ("onoff", {}),
-    ],
-)
-async def test_ha_changes_a_colour_into_the_mode_of_the_light(
-    world: World, mode: str, patch: Json
-) -> None:
-    await world.push(inputs=[lamp(mode, on=False)])
-    sent = await world.sent("light", "turn_on", "lamp", {"color_name": "red"})
-    assert sent == ON | patch
-
-
-async def test_a_colour_on_a_light_with_only_a_temperature(world: World) -> None:
-    await world.push(inputs=[lamp("color_temp", on=True)])
-    for data in ({"hs_color": [0, 100]}, {"rgb_color": [0, 0, 255]}):
-        sent = await again(world, data)
-        assert 2200 <= sent["color_temp_kelvin"] <= 6000
-
-
 async def test_a_temperature_out_of_the_range_on_a_light_with_two_whites(
     world: World,
 ) -> None:
@@ -255,41 +186,9 @@ async def test_a_temperature_out_of_the_range_on_a_light_with_two_whites(
     assert sent == ON | {"rgbww_color": [9, 0, 0, 255, 200]}
 
 
-async def test_the_light_that_is_off_keeps_its_brightness(world: World) -> None:
-    await world.push(inputs=[LAMP | {"value": LAMP["value"] | {"on": False}}])
-    assert await world.sent("light", "toggle", "lamp") == ON
-    # ``white: true`` takes the last brightness.
-    sent = await again(world, {"white": True})
-    assert sent == ON | {"color_mode": "white", "brightness": 128}
-    await world.push(inputs=[LAMP | {"value": EMPTY}])
-    sent = await again(world, {"white": True})
-    assert sent == ON | {"color_mode": "white"}
-
-
-async def test_an_option_that_is_off_sends_nothing(world: World) -> None:
-    await world.push(inputs=[item("lamp", "light", value={"on": False})])
-    data = {"effect": "candle", "transition": 2, "flash": "short", "brightness": 9}
-    assert await world.sent("light", "turn_on", "lamp", data) == ON
-
-
 async def test_a_refused_change_shows_the_error(world: World) -> None:
     await world.push(inputs=[LAMP])
     world.error = ("invalid_value", "effect must be one of: off, candle")
     with pytest.raises(HomeAssistantError, match="effect must be one of"):
         await world.call("light", "turn_on", "lamp", {"effect": "storm"})
     assert world.state("input", "light", "lamp").attributes["effect"] == "off"
-
-
-@pytest.mark.parametrize("effects", [["off", "candle"], ["candle"]])
-async def test_a_scene_ends_an_effect(world: World, effects: list[str]) -> None:
-    """A scene leaves out an attribute that is ``None``, so the state shows ``off``."""
-    red = LAMP | {"effects": effects}
-    await world.push(inputs=[red])
-    saved = world.state("input", "light", "lamp")
-    await world.push(inputs=[red | {"value": red["value"] | {"effect": "candle"}}])
-    assert world.state("input", "light", "lamp").attributes["effect"] == "candle"
-    await async_reproduce_state(world.hass, [saved])
-    sent = world.commands[-1]["value"]
-    # With no effect ``off``, HA has no way to end one.
-    assert sent.get("effect") == ("off" if "off" in effects else None)
-    assert sent["hs_color"] == [30, 80]

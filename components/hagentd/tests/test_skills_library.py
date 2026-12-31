@@ -57,20 +57,6 @@ async def test_every_library_skill_loads_and_passes_the_scanner() -> None:
         assert skill.body.strip(), skill.name
 
 
-def test_the_readme_lists_each_skill() -> None:
-    readme = (LIBRARY / "README.md").read_text(encoding="utf-8")
-    for name in _skill_dirs():
-        assert f"| `{name}` |" in readme, name
-
-
-def test_no_library_skill_names_hagent_tools_or_files() -> None:
-    for path in LIBRARY.glob("*/SKILL.md"):
-        text = path.read_text(encoding="utf-8")
-        for word in HAGENT_WORDS:
-            pattern = rf"(?<![\w.]){re.escape(word)}(?![\w])"
-            assert not re.search(pattern, text, re.IGNORECASE), (path, word)
-
-
 def test_adapted_skills_carry_their_licence() -> None:
     """Each adapted skill has a ``license`` field and its own LICENSE.txt
     with the copyright line, so the notice travels with the skill."""

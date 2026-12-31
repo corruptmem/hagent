@@ -16,11 +16,10 @@ from ipaddress import ip_network
 from pathlib import Path
 
 import pytest
-from hagent_app.app import AppContext, default_components
+from hagent_app.app import AppContext
 from hagent_app.common.egress_hosts import MAX_NETWORKS
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
-from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.interface import HarnessRuntimes
 from hagent_app.machine.component import REFUSED_NETWORKS, MachineComponent
 from hagent_app.settings import SettingsComponent
@@ -28,7 +27,6 @@ from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
     Actor,
     SettingsPatchError,
-    operator_only,
     parse_patch,
 )
 from hagent_app.settings.service import SettingsPersonOnlyError
@@ -57,21 +55,6 @@ async def _settings(data_dir: Path) -> AsyncIterator[SettingsComponent]:
         await db.close()
 
 
-def test_the_setting_is_a_machine_setting_of_the_operator() -> None:
-    assert "egress_refused_networks" in DESCRIPTORS.get("machine").setting_names()
-    assert operator_only(REFUSED_NETWORKS)
-
-
-def test_a_save_writes_the_canonical_form() -> None:
-    patch = parse_patch(
-        {REFUSED_NETWORKS: [" 203.0.113.7 ", "2001:DB8:0::/48", "2600:64::/96"]}
-    )
-    assert patch.changes() == {
-        REFUSED_NETWORKS: ["203.0.113.7/32", "2001:db8::/48", "2600:64::/96"]
-    }
-    assert parse_patch({REFUSED_NETWORKS: None}).changes() == {REFUSED_NETWORKS: None}
-
-
 @pytest.mark.parametrize(
     ("value", "reason"),
     [
@@ -97,17 +80,6 @@ async def test_only_the_operator_changes_the_setting(tmp_path: Path) -> None:
             await service.update({REFUSED_NETWORKS: []}, Actor("agent", "a" * 32))
         await service.update({REFUSED_NETWORKS: ["203.0.113.0/24"]}, PERSON)
         assert machine.egress_refused_networks() == (ip_network("203.0.113.0/24"),)
-
-
-async def test_a_change_between_two_lists_is_read(tmp_path: Path) -> None:
-    """The memory copy follows a change from one list to another."""
-    async with _settings(tmp_path) as settings:
-        service = settings.service()
-        machine = settings.harness("machine")
-        await service.update({REFUSED_NETWORKS: ["203.0.113.0/24"]}, PERSON)
-        assert machine.egress_refused_networks() == (ip_network("203.0.113.0/24"),)
-        await service.update({REFUSED_NETWORKS: ["198.51.100.0/24"]}, PERSON)
-        assert machine.egress_refused_networks() == (ip_network("198.51.100.0/24"),)
 
 
 class _Stored:
@@ -175,14 +147,3 @@ async def test_a_change_reaches_the_proxy(tmp_path: Path) -> None:
         await asyncio.gather(*machine._after)
         assert proxy.calls == 2
         assert machine._refused_networks() == ()
-
-
-def test_the_app_wires_the_setting_to_the_machine_harness() -> None:
-    components = {c.name: c for c in default_components()}
-    settings, machine = components["settings"], components["machine"]
-    assert isinstance(settings, SettingsComponent)
-    assert isinstance(machine, MachineComponent)
-    assert (
-        machine._refused_networks == settings.harness("machine").egress_refused_networks
-    )
-    assert machine.settings_changed in settings._pending

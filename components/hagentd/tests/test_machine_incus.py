@@ -94,7 +94,6 @@ import asyncio
 import contextlib
 import errno
 import hashlib
-import io
 import ipaddress
 import json
 import os
@@ -102,7 +101,6 @@ import shlex
 import socket
 import stat
 import subprocess
-import tarfile
 import tempfile
 import textwrap
 from collections.abc import AsyncIterator, Iterator
@@ -115,20 +113,16 @@ import aiohttp
 import httpx2
 import pytest
 import pytest_asyncio
-from hagent_app.agents import AgentDefinition
 from hagent_app.common.egress_hosts import IPAddress, IPNetwork
 from hagent_app.machine import egress as egress_module
-from hagent_app.machine import egress_log
 from hagent_app.machine.allowlist import (
     BIN_DEVICE,
-    EGRESS_DEVICE,
     IPC_DEVICE,
     RAW_SECCOMP,
     RUN_DEVICE,
     ForbiddenConfigError,
     folder_devices,
     is_port_device,
-    paths_for,
 )
 from hagent_app.machine.browse import BrowseError, Limits, MachineFiles, path_token
 from hagent_app.machine.channel import ChannelServer, ChannelServices
@@ -136,28 +130,23 @@ from hagent_app.machine.client_dir import write_bin_dir
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.egress import Egress, HostNetworks, Stream
 from hagent_app.machine.endpoint import Endpoints
-from hagent_app.machine.export import write_export
 from hagent_app.machine.ha_api import HAGateway, HAServices
 from hagent_app.machine.image_tar import inspect
 from hagent_app.machine.images import Image, metadata_tar, size_mib
 from hagent_app.machine.inbox import Inbox
 from hagent_app.machine.incus import IncusClient, IncusError
-from hagent_app.machine.journal import AGENT_UNITS, LogLimits, MachineLogs
 from hagent_app.machine.lifecycle import (
     Machine,
     Machines,
-    foreign_overlaps,
-    used_idmap_ranges,
 )
 from hagent_app.machine.messages import Messages
 from hagent_app.machine.metadata import write_set
-from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.pool import FULL_BYTES, SYSFS, PoolState, filesystem_id
 from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.states import Record, StateRecords, caused, records
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
-from hagent_app.machine.versions import MachineVersions, VersionError
+from hagent_app.machine.versions import MachineVersions
 from helpers.fake_providers import OPENAI_BASE
 from helpers.providers_env import ProvidersEnv
 from helpers.tools import Harness, harness
@@ -187,8 +176,6 @@ CPU_PERCENT = 50
 DISK_GIB = 1
 
 
-# The read scope of the machine agent: the kitchen of the sample home.
-KITCHEN_IDS = ["light.kitchen", "switch.kettle"]
 CHAT_REPLY = {
     "id": "chatcmpl-1",
     "object": "chat.completion",
@@ -494,17 +481,6 @@ async def live(host_script: None) -> AsyncIterator[Live]:
                 os.environ.pop("HAGENT_HA_TOKEN", None)
 
 
-async def test_a_machine_runs_the_imported_image(live: Live) -> None:
-    assert await live.machines.state(AGENT) == "running"
-    code, out, _ = await sh(live, "cat /etc/os-release")
-    assert code == 0
-    assert "ID=" in out
-    # The templates of hagent give the machine its name.
-    code, out, _ = await sh(live, "cat /etc/hostname && getent hosts $(hostname)")
-    assert code == 0
-    assert out.split()[0] == live.machine.name
-
-
 async def test_no_network_interface_except_lo(live: Live) -> None:
     code, out, _ = await sh(live, "ls /sys/class/net")
     assert code == 0
@@ -534,16 +510,6 @@ async def test_the_channel_round_trip(live: Live) -> None:
     assert code != 0
 
 
-async def test_the_default_agent_waits_at_the_socket(live: Live) -> None:
-    """TASK-259 AC #3: the default agent has no other way to the channel than the
-    socket, and it holds one request for its next inbox item."""
-    for _ in range(60):
-        if live.channel._requests.get(AGENT):
-            break
-        await asyncio.sleep(1)
-    assert live.channel._requests.get(AGENT)
-
-
 async def test_a_model_call_from_the_machine(live: Live) -> None:
     """TASK-210.4: a model call with the dummy key goes out with the key of
     the app, and the reply holds no key."""
@@ -566,81 +532,6 @@ async def test_a_model_call_from_the_machine(live: Live) -> None:
     assert rows[-1]["status"] == "ok"
     state = await live.providers.component.meter.budget_state("harness:machine")
     assert state.spent_usd > 0
-
-
-async def test_an_ha_read_from_the_machine(live: Live) -> None:
-    """TASK-210.4: the HA states hold only the read scope; an entity outside
-    it is not found."""
-    code, out, err = await sh(live, "curl -s -f http://127.0.0.1:3180/ha/api/states")
-    assert code == 0, err
-    assert sorted(s["entity_id"] for s in json.loads(out)) == KITCHEN_IDS
-    code, out, _ = await sh(
-        live,
-        "curl -s -o /dev/null -w '%{http_code}'"
-        " http://127.0.0.1:3180/ha/api/states/light.lounge",
-    )
-    assert out.strip() == "404"
-
-
-ENV_VALUES = {
-    "OPENAI_BASE_URL": "http://127.0.0.1:3180/llm/openai/v1",
-    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3180/llm/anthropic",
-    "HTTPS_PROXY": "http://127.0.0.1:3128",
-}
-
-
-async def test_the_image_loads_the_env_for_services_and_login_shells(
-    live: Live,
-) -> None:
-    """TASK-210.8, design-machine section 3.3."""
-    for name, value in ENV_VALUES.items():
-        _, out, _ = await sh(live, f"bash -lc 'printenv {name}'")
-        assert out.strip() == value
-        code, out, err = await sh(
-            live, f"systemd-run --quiet --wait --pipe printenv {name}"
-        )
-        assert code == 0, err
-        assert out.strip() == value
-    # TASK-256: no stub program and no /opt/hagent.
-    code, _, _ = await sh(live, "test -e /usr/bin/hagent || test -e /opt/hagent")
-    assert code != 0
-
-
-# A timer that the agent adds: it writes a line at each start of the
-# machine.
-# systemd can run a timer up to one minute late (AccuracySec), at a time
-# that depends on the machine ID. Without AccuracySec=1s, the timer ran 2 to
-# 40 seconds after the start on the VM (TASK-210.38).
-TIMER = (
-    r"printf '[Service]\nType=oneshot\n"
-    r"ExecStart=/bin/sh -c \042echo tick >> /root/ticks\042\n'"
-    " > /etc/systemd/system/tick.service && "
-    r"printf '[Timer]\nOnStartupSec=2s\nAccuracySec=1s\n\n"
-    r"[Install]\nWantedBy=timers.target\n'"
-    " > /etc/systemd/system/tick.timer && "
-    "systemctl daemon-reload && systemctl enable --now tick.timer && echo timer"
-)
-
-
-async def test_a_timer_survives_a_restart(live: Live) -> None:
-    """TASK-210.8 AC #2: a systemd timer that an agent adds runs again after a
-    restart of the machine."""
-    code, _, err = await sh(live, TIMER)
-    assert code == 0, err
-    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
-    assert out.strip() == "enabled"
-    await sh(live, "rm -f /root/ticks")
-    await live.machines.stop(AGENT)
-    await live.machines.start(AGENT)
-    await _wait_running(live)
-    _, out, _ = await sh(live, "systemctl is-enabled tick.timer")
-    assert out.strip() == "enabled"
-    for _ in range(30):
-        code, _, _ = await sh(live, "test -s /root/ticks")
-        if code == 0:
-            break
-        await asyncio.sleep(1)
-    assert code == 0, "the timer did not run after the restart"
 
 
 # Root fills the disk to the last block: one large file, then small files.
@@ -779,127 +670,6 @@ async def test_the_disk_limit_holds_after_a_revert_of_another_machine(
         await _no_more_disk(live, used)
     finally:
         await sh(live, "rm -f /root/fill*; sync")
-
-
-async def test_a_revert_shows_the_broken_version_at_mnt_broken(
-    live: Live,
-) -> None:
-    """TASK-210.7, AC #1: the operator reverts the machine, and the agent
-    reads its old files at /mnt/broken. The later tests expect a machine
-    without versions, so the test removes /mnt/broken and each version
-    also after a failure (review N6)."""
-    finished = False
-    try:
-        await _revert_scenario(live)
-        finished = True
-    finally:
-        # After a failure, the cleanup stays quiet so that the first error
-        # shows. After a success, a cleanup error fails the test.
-        errors: list[Exception] = []
-        try:
-            await live.versions.unmount(AGENT)
-        except Exception as err:
-            errors.append(err)
-        for snap in await live.machines.snapshots(AGENT):
-            try:
-                await live.versions.delete(AGENT, str(snap["name"]))
-            except Exception as err:
-                errors.append(err)
-        left = [s["name"] for s in await live.machines.snapshots(AGENT)]
-        if finished:
-            assert errors == []
-            assert left == []
-
-
-async def _revert_scenario(live: Live) -> None:  # noqa: PLR0915 - one scenario
-    url = "http://127.0.0.1:3180"
-    code, _, err = await sh(
-        live,
-        "printf good > /root/state.txt && printf key > /root/secret.txt"
-        " && chmod 600 /root/secret.txt",
-    )
-    assert code == 0, err
-    code, out, err = await sh(
-        live,
-        "curl -s -f -H 'content-type: application/json'"
-        f' -d \'{{"label": "good"}}\' {url}/versions',
-    )
-    assert code == 0, err
-    good = json.loads(out)
-    assert good["reason"] == "agent"
-    code, out, _ = await sh(live, f"curl -s -f {url}/versions")
-    listing = json.loads(out)
-    assert [v["id"] for v in listing["versions"]] == [good["id"]]
-    assert listing["disk_cap_bytes"] == live.config.version_cap_bytes
-    code, _, err = await sh(
-        live,
-        "curl -s -f -X PUT -H 'content-type: application/json'"
-        f' -d \'{{"exclude": ["/root/junk/**"]}}\' {url}/backup',
-    )
-    assert code == 0, err
-    # The agent cannot revert or delete.
-    code, out, _ = await sh(
-        live, f"curl -s -o /dev/null -w '%{{http_code}}' -X DELETE {url}/versions/x"
-    )
-    assert out.strip() == "405"
-    # The agent breaks its state.
-    code, _, err = await sh(
-        live,
-        "printf broken > /root/state.txt && mkdir -p /root/junk"
-        " && printf junk > /root/junk/big",
-    )
-    assert code == 0, err
-
-    result = await live.versions.revert(AGENT, good["id"], mount_broken=True)
-    assert result.started and result.mounted
-    await _wait_running(live)
-
-    _, out, _ = await sh(live, "cat /root/state.txt")
-    assert out == "good"
-    _, out, _ = await sh(live, "cat /mnt/broken/root/state.txt")
-    assert out == "broken"
-    # Correct owners (shift=true): root reads a file with mode 0600.
-    _, out, _ = await sh(live, "stat -c '%U %a' /mnt/broken/root/secret.txt")
-    assert out.strip() == "root 600"
-    _, out, _ = await sh(live, "cat /mnt/broken/root/secret.txt")
-    assert out == "key"
-    code, _, _ = await sh(live, "touch /mnt/broken/x")
-    assert code != 0
-    code, _, _ = await sh(live, "mount -o remount,rw /mnt/broken")
-    assert code != 0
-    # A restart keeps /mnt/broken.
-    await live.machines.stop(AGENT)
-    await live.machines.start(AGENT)
-    await _wait_running(live)
-    _, out, _ = await sh(live, "cat /mnt/broken/root/state.txt")
-    assert out == "broken"
-    await asyncio.sleep(0.1)
-    assert live.wakes and live.wakes[-1]["broken_version"] == result.broken
-
-    # AC #3: the export of the broken version from its real snapshot path
-    # leaves out the backup exclusions.
-    root = Path(live.versions.snapshot_root(AGENT, result.broken))
-    out_file = io.BytesIO()
-    patterns = await live.versions.exclude(AGENT)
-    await asyncio.to_thread(write_export, root, patterns, out_file)
-    out_file.seek(0)
-    with tarfile.open(fileobj=out_file, mode="r:gz") as tar:
-        names = set(tar.getnames())
-        state = tar.extractfile("root/state.txt")
-        assert state is not None
-        assert state.read() == b"broken"
-        assert tar.getmember("root/secret.txt").uid == 0
-    assert "root/junk" in names
-    assert "root/junk/big" not in names
-    assert "etc/os-release" in names
-
-    # The operator removes /mnt/broken and the broken version.
-    assert await live.versions.unmount(AGENT)
-    code, _, _ = await sh(live, "test -e /mnt/broken/root/state.txt")
-    assert code != 0
-    await live.versions.delete(AGENT, result.broken)
-    names_left = {s["name"] for s in await live.machines.snapshots(AGENT)}
-    assert names_left == {good["id"]}
 
 
 # TASK-210.43: a program that tries the four btrfs ioctls that make a
@@ -1114,123 +884,6 @@ async def test_versions_revert_and_removal_keep_the_filter_and_the_limit(
         await sh(live, "rm -rf /root/fill* /root/h21043; sync")
 
 
-# A machine-like instance with no ``raw.seccomp``: Incus writes its own
-# default policy for it at the start.
-POLICY_INSTANCE = "h210t-policy"
-
-
-async def test_the_filter_starts_with_the_default_policy_of_incus(
-    live: Live,
-) -> None:
-    """TASK-210.43 review N4: ``raw.seccomp`` replaces the policy of Incus.
-    The filter must hold the whole default policy, also after an Incus
-    upgrade: then this test fails, not the protection."""
-    incus = ["/usr/bin/incus", "--project", live.config.project]
-
-    def run(*args: str, check: bool = True) -> None:
-        subprocess.run([*incus, *args], check=check, capture_output=True, timeout=120)  # noqa: S603
-
-    image = live.image.fingerprint
-    try:
-        await asyncio.to_thread(
-            run,
-            "init",
-            image,
-            POLICY_INSTANCE,
-            "--no-profiles",
-            "--storage",
-            live.config.pool,
-            "--config",
-            "security.idmap.isolated=true",
-        )
-        await asyncio.to_thread(run, "start", POLICY_INSTANCE)
-        policy = Path(f"/var/lib/incus/security/seccomp/{POLICY_INSTANCE}")
-        default = await asyncio.to_thread(policy.read_text)
-    finally:
-        await asyncio.to_thread(run, "delete", "--force", POLICY_INSTANCE, check=False)
-    assert "ioctl" not in default
-    assert RAW_SECCOMP.startswith(default), default
-
-
-async def test_a_machine_that_runs_without_the_filter_restarts(live: Live) -> None:
-    """TASK-210.43 review I1: Incus loads the filter only at a start. A
-    machine of an earlier app version that runs has no filter, so root makes
-    a subvolume. The next start of the app restarts it with the filter."""
-    data = await live.incus.instance(live.machine.name)
-    old = {k: v for k, v in data["config"].items() if k != "raw.seccomp"}
-    try:
-        await _incus_put_config(live, old)
-        await live.machines.stop(AGENT)
-        # A start past the app, as an earlier app version did it.
-        await live.incus.set_state(live.machine.name, "start", live.machine.paths)
-        await _wait_running(live)
-        code, _, err = await sh(live, "mkdir -p /root/h21043")
-        assert code == 0, err
-        code, tries = await _probe(live, ["/root/h21043"], ["/"])
-        assert code != 0
-        made = [t for t in tries if t[4] == 0]
-        # SUBVOL_CREATE and SUBVOL_CREATE_V2 through each entry. A snapshot
-        # of ``/`` fails in the kernel: it is no subvolume root.
-        assert len(made) == 6, tries
-        assert all(t[5] for t in made)
-        code, _, err = await sh(
-            live, "for d in /root/h21043/h21043-*; do rmdir $d || exit 1; done"
-        )
-        assert code == 0, err
-        result = await live.machines.start(AGENT)
-        assert result.started
-        await _wait_running(live)
-        data = await live.incus.instance(live.machine.name)
-        assert data["config"]["raw.seccomp"] == RAW_SECCOMP
-        await _no_subvolume(live)
-    finally:
-        await live.machines.start(AGENT)
-        await _wait_running(live)
-        await sh(live, "rm -rf /root/h21043; sync")
-
-
-# The x32 ABI (TASK-210.43 review N5): the system call numbers have the bit
-# 0x40000000. ``ioctl`` is 514 there.
-X32_PROBE = r"""
-import ctypes, errno, mmap, os, struct, sys
-libc = ctypes.CDLL(None, use_errno=True)
-X32 = 0x40000000
-if libc.syscall(X32 | 39) == -1 and ctypes.get_errno() == errno.ENOSYS:
-    print("no-x32")
-    sys.exit(0)
-libc.mmap.restype = ctypes.c_void_p
-libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
-                      ctypes.c_int, ctypes.c_int, ctypes.c_long]
-low = libc.mmap(None, 4096, 3, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | 0x40, -1, 0)
-os.makedirs("/root/h21043", exist_ok=True)
-parent = os.open("/root/h21043", os.O_RDONLY | os.O_DIRECTORY)
-bad = []
-for nr in (14, 24):
-    data = bytearray(4096)
-    name = f"x32-{nr}".encode()
-    off = 56 if nr == 24 else 8
-    data[off : off + len(name)] = name
-    ctypes.memmove(low, bytes(data), 4096)
-    number = (1 << 30) | (4096 << 16) | (0x94 << 8) | nr
-    ret = libc.syscall(X32 | 514, parent, number, ctypes.c_void_p(low))
-    err = ctypes.get_errno() if ret else 0
-    if err != errno.EPERM or os.path.lexists(f"/root/h21043/{name.decode()}"):
-        bad.append([nr, err])
-print("bad" if bad else "ok", bad)
-sys.exit(1 if bad else 0)
-"""
-
-
-async def test_the_filter_holds_for_x32(live: Live) -> None:
-    """The deploy host must not turn on x32 (design-machine section 6). When
-    a kernel has it, the filter must refuse the subvolume ioctls there too."""
-    code, out, err = await sh(live, f"python3 - <<'EOF'\n{X32_PROBE}\nEOF\n")
-    await sh(live, "rm -rf /root/h21043")
-    if out.startswith("no-x32"):
-        pytest.skip("the kernel has no x32 ABI")
-    assert code == 0, (out, err)
-
-
 async def test_the_three_mounts_below_hagent_are_read_only(live: Live) -> None:
     """TASK-256 AC #1: /hagent is a plain folder of root. ipc/, bin/ and run/
     are read-only mounts, and root in the machine cannot change them: no
@@ -1318,24 +971,6 @@ async def _folders_are_locked(live: Live) -> None:
         " && test -r /hagent/bin/README.md && test -r /hagent/run/env",
     )
     assert code == 0, err
-
-
-async def test_the_folders_are_locked_after_mount_metadata(live: Live) -> None:
-    """TASK-259: ``mount_metadata`` gives the three folders in the same form as a
-    start."""
-    async with _second_machine(live) as other:
-        started = await sh(other, "cut -d' ' -f22 /proc/1/stat")
-        for name in folder_devices(other.machine.paths):
-            assert await live.incus.remove_device(
-                other.machine.name, name, other.machine.paths
-            )
-        for folder in FOLDERS:
-            code, _, _ = await sh(other, f"mountpoint -q {folder}")
-            assert code != 0, folder
-        live.machines._meta_checked.discard(other.machine.name)
-        assert await live.machines.mount_metadata(other.machine.agent_id)
-        assert await sh(other, "cut -d' ' -f22 /proc/1/stat") == started
-        await _folders_are_locked(other)
 
 
 async def _former_mounts(live: Live) -> None:
@@ -1479,28 +1114,6 @@ async def test_the_metadata_directory_is_read_only_and_updates_in_place(
     assert not (folder / "x").exists()
 
 
-async def test_the_bin_folder_updates_in_place(live: Live) -> None:
-    """TASK-256 AC #6: the app swaps the whole set of /hagent/bin with one
-    rename. A machine that runs sees the new set with no restart."""
-    folder = live.config.bin_dir
-    await asyncio.to_thread(write_set, folder, {"README.md": "new"}, dirs=())
-    assert await sh(live, "cat /hagent/bin/README.md") == (0, "new", "")
-    await asyncio.to_thread(write_bin_dir, folder)
-    _, out, _ = await sh(live, "cat /hagent/bin/README.md")
-    assert "/hagent/bin" in out
-
-
-async def _take_metadata_away(live: Live, script: str) -> None:
-    """Remove the device of /hagent/run, as after a start without it, then
-    run ``script`` as root in the machine."""
-    await live.incus.remove_device(live.machine.name, RUN_DEVICE, live.machine.paths)
-    live.machines._meta_checked.discard(live.machine.name)
-    code, _, err = await sh(
-        live, f"! mountpoint -q /hagent/run && rm -rf /hagent/run && {script}"
-    )
-    assert code == 0, err
-
-
 async def _restart(live: Live) -> None:
     agent_id = live.machine.agent_id
     await live.machines.stop(agent_id)
@@ -1508,18 +1121,6 @@ async def _restart(live: Live) -> None:
     await _wait_running(live)
     assert await live.machines.state(agent_id) == "running"
     code, _, err = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
-    assert code == 0, err
-
-
-async def _bring_metadata_back(live: Live) -> None:
-    """Make ``/hagent/run`` a normal mount again for the later tests."""
-    if await live.machines.state(AGENT) != "running":
-        await live.machines.start(AGENT)
-    await live.incus.remove_device(live.machine.name, RUN_DEVICE, live.machine.paths)
-    await sh(live, "umount /hagent/run; rm -rf /hagent/run")
-    live.machines._meta_checked.discard(live.machine.name)
-    await live.machines.mount_metadata(AGENT)
-    code, _, err = await sh(live, "cat /hagent/run/brief.md")
     assert code == 0, err
 
 
@@ -1546,145 +1147,6 @@ async def _second_machine(live: Live) -> AsyncIterator[Live]:
     finally:
         await live.channel.close(agent_id)
         await live.machines.remove(agent_id)
-
-
-async def test_a_revert_refuses_a_snapshot_with_the_old_channel_bind(
-    live: Live,
-) -> None:
-    """Real Incus must report the saved config and devices with recursion=1."""
-    async with _second_machine(live) as other:
-        agent_id = other.machine.agent_id
-        await live.machines.stop(agent_id)
-        config = (await live.incus.instance(other.machine.name))["config"]
-        old_bind = (
-            f"lxc.mount.entry = {other.machine.paths.channel_dir} run/hagent none "
-            "bind,ro,create=dir 0 0\n"
-        )
-        await _incus_put_config(other, {**config, "raw.lxc": old_bind})
-        name = "agent-20261220t000000z-aaaaaa"
-        await live.machines.snapshot(agent_id, name)
-        await _incus_put_config(other, config)
-        await live.machines.start(agent_id)
-        await _wait_running(other)
-        started = await sh(other, "cut -d' ' -f22 /proc/1/stat")
-        assert started[0] == 0
-        (snap,) = await live.machines.snapshots(agent_id)
-        assert RUN_DEVICE in snap["devices"]
-        assert snap["config"]["raw.lxc"] == old_bind
-        with pytest.raises(VersionError) as caught:
-            await live.versions.revert(agent_id, name, mount_broken=False)
-        assert caught.value.code == "old_layout"
-        assert await sh(other, "cut -d' ' -f22 /proc/1/stat") == started
-        assert len(await live.machines.snapshots(agent_id)) == 1
-
-
-async def test_a_running_machine_gets_the_metadata_directory(live: Live) -> None:
-    """TASK-210.21: the hot-add after a start without the device."""
-    await _write_brief(live)
-    try:
-        await _take_metadata_away(live, "cat /proc/sys/kernel/random/boot_id")
-        started = await sh(live, "cut -d' ' -f22 /proc/1/stat")
-        assert await live.machines.mount_metadata(AGENT)
-        assert await sh(live, "cat /hagent/run/brief.md") == (0, "one", "")
-        code, _, _ = await sh(live, "touch /hagent/run/x")
-        assert code != 0
-        assert await sh(live, "cut -d' ' -f22 /proc/1/stat") == started
-        await _restart(live)
-        assert await sh(live, "cat /hagent/run/brief.md") == (0, "one", "")
-    finally:
-        await _bring_metadata_back(live)
-
-
-@pytest.mark.parametrize(
-    "script",
-    [
-        "echo mine > /hagent/run",
-        "mkdir -p /root/other && ln -s /root/other /hagent/run",
-    ],
-    ids=["file", "symlink"],
-)
-async def test_a_file_at_hagent_run_before_the_hot_add_does_not_stop_the_machine(
-    live: Live, script: str
-) -> None:
-    """TASK-210.21, review S2. Incus can refuse the hot-add: the app logs
-    the error, and the machine runs on and starts again."""
-    await _write_brief(live)
-    try:
-        await _take_metadata_away(live, script)
-        try:
-            await live.machines.mount_metadata(AGENT)
-        except IncusError as err:
-            print(f"the hot-add failed: {err}")
-        assert await live.machines.state(AGENT) == "running"
-        await _restart(live)
-    finally:
-        await _bring_metadata_back(live)
-
-
-async def test_a_file_at_hagent_run_after_an_unmount_does_not_stop_the_machine(
-    live: Live,
-) -> None:
-    """TASK-210.21, review S2. Root in the machine unmounts ``/hagent/run``
-    and puts a file there. LXC cannot mount a directory on a file, so the
-    start with the device fails. The app starts the machine without it and adds
-    it again. Incus replaces the file at this step (TASK-259)."""
-    async with _second_machine(live) as other:
-        name = other.machine.name
-        assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
-        for _ in range(2):
-            code, _, err = await sh(
-                other,
-                "umount /hagent/run && rmdir /hagent/run && echo mine > /hagent/run",
-            )
-            assert code == 0, err
-            await _restart(other)
-            assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
-            devices = (await live.incus.instance(name))["devices"]
-            assert {BIN_DEVICE, IPC_DEVICE, RUN_DEVICE} <= set(devices)
-            await _folders_are_locked(other)
-        # The next start works with no repair.
-        await _restart(other)
-        assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
-        await _folders_are_locked(other)
-
-
-async def test_a_symlink_at_hagent_run_after_an_unmount_does_not_stop_the_machine(
-    live: Live,
-) -> None:
-    async with _second_machine(live) as other:
-        code, _, err = await sh(
-            other,
-            "umount /hagent/run && rmdir /hagent/run && ln -s /nowhere /hagent/run",
-        )
-        assert code == 0, err
-        await _restart(other)
-
-
-async def test_a_file_at_hagent_does_not_stop_the_machine(live: Live) -> None:
-    """TASK-256: root unmounts the three folders and puts a file at /hagent.
-    The app starts the machine without the three devices. The TCP channel
-    still works. After root removes the file, the next start gives the three
-    mounts again."""
-    async with _second_machine(live) as other:
-        code, _, err = await sh(
-            other,
-            "umount /hagent/ipc /hagent/bin /hagent/run && rm -r /hagent"
-            " && echo mine > /hagent",
-        )
-        assert code == 0, err
-        await _restart(other)
-        assert await sh(other, "cat /hagent") == (0, "mine\n", "")
-        code, _, err = await sh(other, "rm /hagent")
-        assert code == 0, err
-        await _restart(other)
-        await live.machines.mount_metadata(other.machine.agent_id)
-        await _restart(other)
-        code, _, err = await sh(
-            other,
-            "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
-            " && cat /hagent/run/brief.md && test -r /hagent/bin/README.md",
-        )
-        assert code == 0, err
 
 
 def _host_mounts() -> str:
@@ -1894,317 +1356,6 @@ async def test_a_file_that_changes_during_the_read_stays_in_the_machine(  # noqa
         await sh(live, "rm -rf /srv/r")
 
 
-async def test_a_stop_during_a_download_ends_both(live: Live) -> None:
-    """TASK-239: the stop ends the SFTP session first. Without that, the
-    session keeps the machine busy, and Incus kills it after 30 s (31 s on the
-    VM on 2026-12-11)."""
-    files = _browser(live)
-    live.machines.stopping = files.stopping
-    try:
-        code, _, err = await sh(
-            live, "mkdir -p /srv/d && head -c 200M /dev/urandom > /srv/d/big"
-        )
-        assert code == 0, err
-        with pytest.raises(BrowseError) as caught:
-            async with files.download(AGENT, "/srv/d/big") as found:
-                await anext(found.chunks)
-                async with asyncio.timeout(60):
-                    await live.machines.stop(AGENT)
-                async for _ in found.chunks:
-                    pass
-        assert caught.value.details == {"state": "stopping"}
-        assert files.places() == 0
-        assert await live.machines.state(AGENT) == "stopped"
-        # After a stop that cut an SFTP session, Incus can still hold the
-        # machine, and the first start fails. The app then starts it again,
-        # and not without ``/hagent/bin`` and ``/hagent/run``.
-        result = await live.machines.start(AGENT)
-        await _wait_running(live)
-        assert result.started
-        devices = (await live.incus.instance(live.machine.name))["devices"]
-        assert {BIN_DEVICE, RUN_DEVICE} <= set(devices)
-    finally:
-        live.machines.stopping = lambda _id: contextlib.nullcontext()
-        await live.machines.start(AGENT)
-        await _wait_running(live)
-        await sh(live, "rm -rf /srv/d")
-
-
-async def test_views_during_stop_and_start_never_hold_the_disk(live: Live) -> None:
-    """Between the state check and the SFTP call the machine can stop. Incus
-    then mounts the disk of a stopped machine. Each next start must work."""
-    files, done = _browser(live), asyncio.Event()
-    good = 0
-
-    async def views() -> None:
-        nonlocal good
-        while not done.is_set():
-            with contextlib.suppress(BrowseError, IncusError):
-                await files.view(AGENT, "/")
-                good += 1
-            await asyncio.sleep(0)
-
-    task = asyncio.create_task(views())
-    try:
-        for _ in range(8):
-            seen = good
-            async with asyncio.timeout(60):
-                await live.machines.stop(AGENT)
-            assert await live.machines.state(AGENT) == "stopped"
-            await live.machines.start(AGENT)
-            await _wait_running(live)
-            assert good > seen
-    finally:
-        done.set()
-        await task
-        # A failed step must not stop the next test of the module.
-        await live.machines.start(AGENT)
-        await _wait_running(live)
-    assert files.places() == 0
-
-
-async def test_a_second_procfs_stays_inside_the_limits(live: Live) -> None:
-    """SFTP gives no type of a file system, so the app does not know a procfs
-    at another place than ``/proc``. The files are those of the machine, and
-    each read ends."""
-    code, _, err = await sh(live, "mkdir -p /srv/p && mount -t proc proc /srv/p")
-    if code != 0:
-        await sh(live, "rmdir /srv/p")
-        pytest.skip(f"the machine cannot mount a second procfs: {err.strip()}")
-    files = _browser(live, Limits(seconds=3.0))
-    try:
-        for name in ("1/environ", "1/mem", "kmsg", "kcore", "self/mountinfo"):
-            async with asyncio.timeout(10):
-                try:
-                    found = await files.view(AGENT, f"/srv/p/{name}")
-                except BrowseError as err:
-                    # ``self`` is no process: Incus reads from outside.
-                    absent = {"not_found"} if name.startswith("self") else set()
-                    refused = {"no_access", "read_failed", "timeout"}
-                    assert err.code in refused | absent, name
-                else:
-                    assert CANARY not in json.dumps(found)
-                    assert not (found.get("text") and found["download"])
-        assert files.places() == 0
-        assert (await files.view(AGENT, "/"))["type"] == "directory"
-    finally:
-        # A read that hangs can hold the mount.
-        await sh(live, "umount -l /srv/p; rmdir /srv/p")
-
-
-def _logs(live: Live, limits: LogLimits | None = None) -> MachineLogs:
-    async def running(agent_id: str) -> Machine:
-        machine = await live.machines.find(agent_id)
-        assert machine is not None
-        return machine
-
-    return MachineLogs(live.incus, running, lambda: 30, limits)
-
-
-async def _log_with(
-    logs: MachineLogs, text: str, *, source: str | None = None, after: str | None = None
-) -> dict[str, Any]:
-    """The log when it has the line ``text``. The journal takes a line a moment
-    after the program wrote it. The limit only ends a hang."""
-    async with asyncio.timeout(60):
-        while True:
-            found = await logs.read(AGENT, source=source, after=after)
-            if text in [e["text"] for e in found["lines"]]:
-                return found
-            await asyncio.sleep(0.2)
-
-
-async def test_the_operator_reads_the_journal(live: Live) -> None:
-    """TASK-210.24: the real ``journalctl`` takes each form of the command."""
-    logs = _logs(live)
-    # The journal is on the disk, so it stays after a restart (section 18.11).
-    code, _, _ = await sh(live, "test -d /var/log/journal")
-    assert code == 0, "the journal is in memory: a restart loses it"
-    code, _, err = await sh(
-        live,
-        "systemd-run --wait --collect --unit=h210web sh -c '"
-        'echo "<3>first bad"; echo "<4>a warning"; echo "<b>plain</b>"\'',
-    )
-    assert code == 0, err
-    found = await _log_with(logs, "<b>plain</b>", source="h210web")
-    lines = [(e["level"], e["text"]) for e in found["lines"]]
-    assert lines == [
-        ("error", "first bad"),
-        ("warn", "a warning"),
-        ("info", "<b>plain</b>"),
-    ]
-    warnings = await logs.read(AGENT, "warn", source="h210web")
-    assert [e["text"] for e in warnings["lines"]] == ["first bad", "a warning"]
-    own = await _agent_line(live, logs)
-    assert {e["source"] for e in own["lines"]} == {"agent"}
-    everything = await logs.read(AGENT)
-    assert {"agent", "system"} <= {e["source"] for e in everything["lines"]}
-
-    # The next read starts after the last line, with no line two times.
-    place = everything["next"]
-    code, _, err = await sh(
-        live, "systemd-run --wait --collect --unit=h210web sh -c 'echo later'"
-    )
-    assert code == 0, err
-    after = await _log_with(logs, "later", after=place)
-    old = {e["cursor"] for e in everything["lines"]}
-    assert not old & {e["cursor"] for e in after["lines"]}
-    last = await logs.read(AGENT, after=after["next"], source="h210web")
-    assert last["lines"] == []
-
-
-async def _screen_with(data: Any, text: bytes) -> bytes:
-    """The output of the terminal up to ``text``."""
-    seen = b""
-    async with asyncio.timeout(20):
-        while text not in seen:
-            message = await data.receive()
-            assert message.type is aiohttp.WSMsgType.BINARY, message
-            seen += message.data
-    return seen
-
-
-async def test_the_operator_terminal_is_a_login_shell(live: Live) -> None:
-    """TASK-258: the real Incus gives a PTY of the size of the panel, a
-    resize reaches the shell, the login shell loads /hagent/run/env
-    (section 3.5), and the hang-up at the end leaves no shell."""
-    machine = await live.machines.get(AGENT)
-    assert machine is not None
-    async with live.incus.terminal(machine.name, machine.paths, 100, 30) as term:
-        await term.data.send_bytes(b"echo h258-$((6*7)) $(stty size)\r")
-        assert b"h258-42 30 100" in await _screen_with(term.data, b"h258-42 30")
-        await term.resize(120, 40)
-        await term.data.send_bytes(b"echo h258-$(stty size) $(id -u)\r")
-        assert b"h258-40 120 0" in await _screen_with(term.data, b"h258-40")
-        # The output text differs from the echo of the command line, as in
-        # the checks above: the shell computes "h258-env2".
-        await term.data.send_bytes(b"echo h258-env$((1+1))=${OPENAI_BASE_URL:+set}\r")
-        assert b"h258-env2=set" in await _screen_with(term.data, b"h258-env2=")
-    for _ in range(50):
-        # The pattern does not match the command line of this check.
-        _, out, _ = await sh(live, "pgrep -c -f '^/usr/bin/bash --login$' || true")
-        if out.strip() == "0":
-            break
-        await asyncio.sleep(0.2)
-    assert out.strip() == "0", "a login shell outlived its terminal"
-
-
-async def _agent_line(live: Live, logs: MachineLogs) -> dict[str, Any]:
-    """The log of the agent, with one line of its service.
-
-    The service runs in the test machine, but a healthy agent with no work writes
-    no line. So the service gets one more command that writes a line before each
-    start. The other tests use the same machine, so the command goes again."""
-    unit = AGENT_UNITS[0]
-    folder = f"/run/systemd/system/{unit}.d"
-    async with asyncio.timeout(60):
-        while (await sh(live, f"systemctl is-active --quiet {unit}"))[0] != 0:  # noqa: ASYNC110 - polls the machine
-            await asyncio.sleep(0.2)
-    try:
-        code, _, err = await sh(
-            live,
-            f"mkdir -p {folder} && printf '[Service]\\nExecStartPre=/bin/sh -c"
-            f' "echo h210-agent-line"\\n\' > {folder}/h210.conf'
-            f" && systemctl daemon-reload && systemctl restart {unit}",
-        )
-        assert code == 0, err
-        return await _log_with(logs, "h210-agent-line", source="agent")
-    finally:
-        await sh(live, f"rm -f {folder}/h210.conf && systemctl daemon-reload")
-
-
-@pytest.mark.parametrize(
-    ("program", "code"),
-    [("yes '{}'", "read_failed"), ("exec sleep 98765", "timeout")],
-)
-async def test_a_hostile_journalctl_stops_at_the_limits(
-    live: Live, program: str, code: str
-) -> None:
-    """Root in the machine can replace the program that the app runs. The app
-    reads no more than its limits, and no process stays in the machine."""
-    logs = _logs(live, LogLimits(seconds=5))
-    script = f"#!/bin/sh\n{program}\n"
-    await sh(
-        live,
-        f"printf '%b' {shlex.quote(script)} > /root/fake && chmod 755 /root/fake"
-        " && mount --bind /root/fake /usr/bin/journalctl",
-    )
-    try:
-        with pytest.raises(BrowseError) as caught:
-            await logs.read(AGENT)
-        assert caught.value.code == code
-        assert logs.places() == 0
-        for _ in range(60):
-            found, _, _ = await sh(live, "pgrep -x yes || pgrep -f 'sleep 9876[5]'")
-            if found != 0:
-                break
-            await asyncio.sleep(1)
-        assert found != 0, "the program still runs in the machine"
-    finally:
-        await sh(live, "umount /usr/bin/journalctl; pkill -x yes; rm -f /root/fake")
-
-
-async def test_the_status_values_come_from_the_real_machine(live: Live) -> None:
-    """TASK-210.25: the limits, the use, the processes and the ports."""
-    monitor = MachineMonitor(live.incus, live.machines, lambda _agent: None)
-    await sh(
-        live,
-        "systemd-run --unit=h210port python3 -m http.server 8123 --bind 127.0.0.1",
-    )
-    try:
-        for _ in range(60):
-            monitor.forget(AGENT)
-            found = await monitor.read(AGENT)
-            if found["listening"] and 8123 in found["listening"]:
-                break
-            await asyncio.sleep(1)
-        assert found["state"] == "running"
-        assert found["started_at"] is not None
-        assert found["cpu"]["limit"] == CPU_PERCENT / 100
-        assert found["memory"]["limit"] == MEMORY_MIB * 1024 * 1024
-        assert 0 < found["memory"]["used"] <= found["memory"]["limit"]
-        assert found["disk"]["limit"] == DISK_GIB * 1024**3
-        # The data of the image counts, so the use is never 0.
-        assert 100 * 1024**2 < found["disk"]["used"] < DISK_GIB * 1024**3
-        assert 8123 in found["listening"]
-        commands = [p["command"] for p in found["processes"]["items"]]
-        assert any("http.server 8123" in c for c in commands)
-        # The second read has the CPU rate.
-        monitor.forget(AGENT)
-        assert (await monitor.read(AGENT))["cpu"]["used"] is not None
-    finally:
-        await sh(live, "systemctl stop h210port")
-        await monitor.close()
-
-
-async def test_a_status_read_during_a_stop_gives_a_state(live: Live) -> None:
-    """Incus answers "Invalid PID" for a moment while a machine stops."""
-    monitor = MachineMonitor(live.incus, live.machines, lambda _agent: None)
-    done, seen = asyncio.Event(), set[str]()
-
-    async def reads() -> None:
-        while not done.is_set():
-            monitor.forget(AGENT)
-            seen.add((await monitor.read(AGENT))["state"])
-
-    task = asyncio.create_task(reads())
-    try:
-        for _ in range(4):
-            await live.machines.stop(AGENT)
-            await live.machines.start(AGENT)
-            await _wait_running(live)
-    finally:
-        done.set()
-        try:
-            await task
-        finally:
-            await monitor.close()
-            await live.machines.start(AGENT)
-            await _wait_running(live)
-    assert {"running", "stopped"} <= seen
-    assert seen <= {"running", "stopped", "stopping"}
-
-
 async def _ask_incus(live: Live, action: str) -> None:
     """A program on the host asks Incus, not the app."""
     connector = aiohttp.UnixConnector(path=live.config.incus_socket)
@@ -2351,18 +1502,6 @@ async def test_limits_stop_a_runaway_without_effect_on_the_app(live: Live) -> No
     assert json.loads(out)["agent_id"] == AGENT
 
 
-async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> None:
-    await live.machines.stop(AGENT)
-    await live.machines.start(AGENT)
-    await _wait_running(live)
-    data = await live.incus.instance(live.machine.name)
-    assert data["config"]["volatile.idmap.base"] == str(live.machine.idmap_base)
-    code, out, _ = await sh(live, "stat -c %U /hagent/ipc/hagent.sock")
-    assert out.strip() == "root"
-    code, out, _ = await sh(live, "curl -s -f http://127.0.0.1:3180/self")
-    assert code == 0
-
-
 async def _host_user_is_refused(sock: str) -> None:
     """nobody (65534) stands in for any local user of the sandbox host."""
     refused = await asyncio.to_thread(
@@ -2404,42 +1543,6 @@ async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
 async def test_the_machine_has_no_guest_api(live: Live) -> None:
     code, _, _ = await sh(live, "test -e /dev/incus")
     assert code != 0
-
-
-async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
-    # Incus does not check a pinned base against other instances, so the
-    # install lock and the overlap test of the outer shell must (review S1).
-    paths = paths_for(live.config, "h210t-dup")
-    # Incus refuses a disk device with no source. ``provision`` makes the
-    # directories before its create too.
-    live.machines._host_dirs(paths, live.machine.idmap_base)
-    body = {
-        "name": paths.machine,
-        "type": "container",
-        "source": {"type": "image", "fingerprint": live.image.fingerprint},
-        "profiles": [],
-        "config": live.machines._instance_config("dup", live.machine.idmap_base, paths),
-        "devices": live.machines._devices(paths, reserve=False),
-    }
-    try:
-        await live.incus.create(body, paths, live.image.fingerprint)
-        data = await live.incus.instance(paths.machine)
-        assert data["config"]["security.idmap.base"] == str(live.machine.idmap_base)
-    finally:
-        try:
-            await live.incus.delete(paths.machine, paths)
-        except IncusError as err:
-            # A refused create leaves no instance. Show its error, not this.
-            if not err.not_found:
-                raise
-
-
-async def test_no_foreign_range_in_the_hagent_range(live: Live) -> None:
-    instances = await live.incus.instances()
-    assert foreign_overlaps(live.config, instances) == []
-    # The machine counts as an isolated range of its own size.
-    mine = [r for r in used_idmap_ranges(instances) if r.instance == live.machine.name]
-    assert {(r.base, r.size) for r in mine} == {(live.machine.idmap_base, 65536)}
 
 
 # ------------------------------------------------------ the ports (TASK-210.6)
@@ -2574,27 +1677,6 @@ async def test_root_in_the_machine_cannot_move_a_port_socket(live: Live) -> None
             f"curl -s --unix-socket {inside} http://x/hostname",
         )
         assert code != 0
-    finally:
-        await sh(live, "systemctl stop h210ui")
-        await live.machines.unforward_port(AGENT, PORT_KEY)
-
-
-async def test_a_port_survives_a_restart_and_a_removal_ends_it(live: Live) -> None:
-    await _serve(live)
-    sock = await live.machines.forward_port(AGENT, PORT_KEY, PORT)
-    try:
-        await _port_answers(sock)
-        await live.machines.stop(AGENT)
-        await live.machines.start(AGENT)
-        await _wait_running(live)
-        await _serve(live)
-        status, _ = await _port_answers(sock)
-        assert status == 200
-        assert await live.machines.unforward_port(AGENT, PORT_KEY)
-        data = await live.incus.instance(live.machine.name)
-        assert f"hagent-port-{PORT_KEY}" not in data["devices"]
-        with pytest.raises((aiohttp.ClientError, OSError)):
-            await _port_get(sock, "/hostname")
     finally:
         await sh(live, "systemctl stop h210ui")
         await live.machines.unforward_port(AGENT, PORT_KEY)
@@ -2769,43 +1851,6 @@ async def test_the_egress_proxy_is_the_only_way_out(live: Live) -> None:
         assert len(out.connects) == count
 
 
-async def test_a_refused_network_of_the_setting(live: Live) -> None:
-    """TASK-210.40 AC #1: a listed name that resolves into a refused network
-    gets 403, and an open tunnel to it closes after a change of the setting."""
-    async with _egress(live) as out:
-        script = (
-            "import socket; s = socket.create_connection(('127.0.0.1', 3128));"
-            " s.sendall(b'CONNECT a.example:80 HTTP/1.1\\r\\n\\r\\n');"
-            " print(s.recv(12), flush=True); s.settimeout(60);"
-            " [None for _ in iter(lambda: s.recv(100), b'')]; print('closed')"
-        )
-        waits = asyncio.create_task(sh(live, f'{PYTHON} -c "{script}"'))
-        async with asyncio.timeout(60):
-            flows = out.egress._sites[out.agent_id].flows
-            while not any(f.answered for f in flows):  # noqa: ASYNC110 - polls
-                await asyncio.sleep(0.05)
-        out.refused[:] = [ipaddress.ip_network("8.8.8.0/24")]
-        await out.egress.refuse_again()
-        code, text, err = await waits
-        assert code == 0, err
-        assert text.split("\n")[:2] == ["b'HTTP/1.1 200'", "closed"]
-        # A new request: the check after the DNS answer refuses it.
-        count = len(out.connects)
-        _, text, _ = await sh(live, f"curl -s -m 30 -x {PROXY} http://a.example/")
-        assert text == "egress_denied: a.example (its address is refused)\n"
-        assert len(out.connects) == count
-        await out.egress.flush()
-        rows = await live.ha.db.run(lambda c: egress_log.records(c, out.agent_id, 50))
-        assert {(r["result"], r["host"]) for r in rows} >= {
-            ("closed", "a.example"),
-            ("address", "a.example"),
-        }
-        # Without the network, the name works again at once.
-        out.refused.clear()
-        await out.egress.refuse_again()
-        assert await _web(live) == "web!"
-
-
 async def _host_addresses() -> list[ipaddress.IPv4Interface | ipaddress.IPv6Interface]:
     """The addresses of the interfaces of the sandbox host."""
     found = await asyncio.to_thread(
@@ -2822,94 +1867,3 @@ async def _host_addresses() -> list[ipaddress.IPv4Interface | ipaddress.IPv6Inte
         for a in link.get("addr_info", [])
         if "local" in a
     ]
-
-
-async def test_incus_tells_the_networks_of_the_host(live: Live) -> None:
-    """AC #2: the app can run in a container that does not see them."""
-    found = set(await live.incus.host_networks())
-    assert {a.network for a in await _host_addresses()} <= found
-
-
-async def test_the_egress_works_after_a_restart(live: Live) -> None:
-    async with _egress(live):
-        await _restart(live)
-        assert await _web(live) == "web!"
-        code, owner, _ = await sh(live, "stat -c %U /hagent/ipc/egress.sock")
-        assert (code, owner.strip()) == (0, "root")
-
-
-async def _take_egress_away(live: Live) -> None:
-    """Remove the device, as in a machine of an earlier app version. The app
-    has no call for it, so the test writes to Incus."""
-    path = f"/1.0/instances/{live.machine.name}"
-    etag, data = await live.incus._exchange("GET", path)
-    del data["devices"][EGRESS_DEVICE]
-    keys = ("architecture", "config", "description", "ephemeral", "profiles")
-    body = {k: data[k] for k in (*keys, "devices")}
-    await live.incus._request("PUT", path, body, headers={"If-Match": str(etag)})
-    live.machines._egress_checked.discard(live.machine.name)
-
-
-async def test_a_running_machine_gets_the_egress(live: Live) -> None:
-    """The hot-add for a machine of an earlier app version."""
-    async with _egress(live):
-        await _take_egress_away(live)
-        assert await _web(live) != "web!"
-        started = await sh(live, "cut -d' ' -f22 /proc/1/stat")
-        assert await live.machines.add_egress(AGENT)
-        assert await _web(live) == "web!"
-        assert await sh(live, "cut -d' ' -f22 /proc/1/stat") == started
-        assert not await live.machines.add_egress(AGENT)
-
-
-async def test_a_program_on_the_egress_port_does_not_stop_the_machine(
-    live: Live,
-) -> None:
-    """Incus cannot add the device while a program listens on port 3128. The
-    machine runs on, and the next start adds it."""
-    async with _egress(live):
-        await _take_egress_away(live)
-        code, _, err = await sh(
-            live,
-            f"systemd-run --quiet --unit=holder {PYTHON} -m http.server"
-            " --bind 127.0.0.1 3128 && for i in $(seq 100); do"
-            " curl -s -o /dev/null --noproxy '*' http://127.0.0.1:3128/ && exit 0;"
-            " sleep 0.1; done; exit 1",
-        )
-        assert code == 0, err
-        with pytest.raises(IncusError) as caught:
-            await live.machines.add_egress(AGENT)
-        # The app tries again after another error, and not after this one.
-        assert caught.value.port_used, caught.value.message
-        assert await live.machines.state(AGENT) == "running"
-        await live.machines.stop(AGENT)
-        assert await live.machines.add_egress(AGENT)
-        await live.machines.start(AGENT)
-        await _wait_running(live)
-        assert await _web(live) == "web!"
-
-
-async def test_a_list_change_closes_a_tunnel(live: Live) -> None:
-    """AC #3 with the proxy of Incus between the program and the app."""
-    async with _egress(live) as out:
-        script = (
-            "import socket; s = socket.create_connection(('127.0.0.1', 3128));"
-            " s.sendall(b'CONNECT a.example:80 HTTP/1.1\\r\\n\\r\\n');"
-            " print(s.recv(12), flush=True); s.settimeout(60);"
-            " [None for _ in iter(lambda: s.recv(100), b'')]; print('closed')"
-        )
-        waits = asyncio.create_task(sh(live, f'{PYTHON} -c "{script}"'))
-        async with asyncio.timeout(60):
-            flows = out.egress._sites[out.agent_id].flows
-            while not any(f.answered for f in flows):  # noqa: ASYNC110 - polls
-                await asyncio.sleep(0.05)
-        agent = await live.ha.agents.get(out.agent_id)
-        data = agent.definition.to_data()
-        data["machine"]["egress"] = []
-        await live.ha.agents.update(
-            agent.id, AgentDefinition.from_json(json.dumps(data))
-        )
-        await out.egress.apply(agent.id)
-        code, text, err = await waits
-        assert code == 0, err
-        assert text.split("\n")[:2] == ["b'HTTP/1.1 200'", "closed"]

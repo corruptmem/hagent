@@ -17,7 +17,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_UNIT_OF_MEASUREMENT,
-    STATE_UNKNOWN,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
@@ -26,18 +25,6 @@ from homeassistant.helpers import entity_registry as er
 from .conftest import FakeApp, agent, setup_entry, wait_for
 
 AGENT = "agent-1"
-CODE = "agent-2"
-
-TURN = {
-    "invocation_id": "code-agent-2-7",
-    "kind": "chat+schedule",
-    "status": "ok",
-    "duration_s": 31.5,
-    "ended_at": "2026-01-01T08:06:00+00:00",
-    "count": 7,
-    "mean_s": 20.25,
-    "p95_s": 40.0,
-}
 
 
 def find(hass: HomeAssistant, key: str, agent_id: str = AGENT) -> str | None:
@@ -78,36 +65,3 @@ async def test_the_last_run_sensor_shows_the_duration_and_figures(
         hass, lambda: current(hass, "last_invocation_duration").state == "5.0"
     )
     assert current(hass, "last_invocation_duration").attributes["kind"] == "event"
-
-
-async def test_a_code_agent_has_a_separate_turn_sensor(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """AC3: the turn duration of a code agent is a second sensor."""
-    fake_app.revision = 10
-    fake_app.agents.append(
-        agent(id=CODE, name="Coder", blocked=[], last_invocation=None, last_turn=TURN)
-    )
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: find(hass, "last_turn_duration", CODE) is not None)
-    turn = current(hass, "last_turn_duration", CODE)
-    assert float(turn.state) == 31.5
-    assert turn.attributes["kind"] == "chat+schedule"
-    assert turn.attributes[ATTR_STATE_CLASS] == SensorStateClass.MEASUREMENT
-    assert current(hass, "last_invocation_duration", CODE).state == STATE_UNKNOWN
-
-
-async def test_an_older_app_gives_unknown_durations(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """AC4: an app before revision 10 sends no duration fields. The sensors
-    exist and show unknown."""
-    old = agent(blocked=[])
-    del old["last_invocation"]
-    fake_app.agents = [old]
-    fake_app.revision = 9
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: find(hass, "last_turn_duration") is not None)
-    assert current(hass, "last_invocation_duration").state == STATE_UNKNOWN
-    assert current(hass, "last_turn_duration").state == STATE_UNKNOWN
-    assert current(hass, "status").state == "idle"

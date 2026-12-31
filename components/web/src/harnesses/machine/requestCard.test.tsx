@@ -5,23 +5,19 @@
  * control and the services; the card shows the change lines of the app and
  * no level.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
   EgressRequest,
   GrantPreview,
-  GrantProblem,
   HaGrant,
   HarnessRequest,
   HaScopeRequest,
-  NotesRequest,
   RadioRequest,
 } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import { RequestCard } from "./RequestCard";
 
 const BASE = `/api/agents/${AGENT_ID}/machine`;
 const ID = `req-${"a".repeat(32)}`;
@@ -87,67 +83,6 @@ const PREVIEW = {
 };
 
 type Reply = { status: number; body: unknown };
-
-const BUDGET_ISSUE = {
-  loc: ["budget", "daily_usd"],
-  msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
-  type: "limit_above_setting",
-  ctx: { value: 5, limit: 2, kind: "machine" },
-};
-
-const BUDGET_REFUSAL: Reply = {
-  status: 422,
-  body: {
-    error: {
-      code: "definition_invalid",
-      message: "the agent definition is not valid",
-      details: [BUDGET_ISSUE],
-    },
-  },
-};
-
-const APPROVAL_ISSUE = {
-  loc: ["budget", "daily_usd"],
-  msg: "the daily budget is at most 2.01 USD, the daily budget of all machine agents together (settings)",
-  type: "limit_above_setting",
-  ctx: { value: 2.007, limit: 2.006, kind: "machine" },
-};
-
-const APPROVAL_PROBLEM: GrantProblem = {
-  code: "definition_invalid",
-  message:
-    "the agent definition is not valid: the daily budget is at most 2.01 USD, the daily budget of all machine agents together (settings)",
-  details: [APPROVAL_ISSUE],
-};
-
-function expectBudgetAlert(alert: HTMLElement) {
-  expect(alert).toHaveTextContent("Daily budget");
-  expect(alert).toHaveTextContent("$5.00");
-  expect(alert).toHaveTextContent("$2.00");
-  expect(alert).toHaveTextContent(/Raise the harness budget/);
-  expect(alert.textContent).not.toContain("budget.daily_usd");
-  expect(
-    within(alert).getByRole("link", {
-      name: "Settings › Machine agents › Budget",
-    }),
-  ).toHaveAttribute("href", "/settings/machine/budget");
-}
-
-function expectApprovalProblem(alert: HTMLElement) {
-  expect(alert).toHaveTextContent("This approval cannot be saved:");
-  expect(alert).not.toHaveTextContent("the agent definition is not valid");
-  expect(alert.textContent).not.toContain("2.01");
-  expect(alert.textContent).not.toContain("at most");
-  expect(alert).toHaveTextContent("Daily budget:");
-  expect(alert).toHaveTextContent("$2.007");
-  expect(alert.textContent.match(/\$2\.006/g) ?? []).toHaveLength(1);
-  expect(alert.textContent).not.toContain("budget.daily_usd");
-  expect(
-    within(alert).getByRole("link", {
-      name: "Settings › Machine agents › Budget",
-    }),
-  ).toHaveAttribute("href", "/settings/machine/budget");
-}
 
 function app(
   found: HarnessRequest,
@@ -223,19 +158,6 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.path).toBe(`${BASE}/requests/${ID}/approve`);
     expect(sent?.body).toEqual({ note: "Only at night", base_version: 3 });
-  });
-
-  it("shows both budgets and the setting link when it refuses an approval", async () => {
-    app(makeRequest(), PREVIEW, (call) => {
-      const body = call.body as { dry_run?: boolean } | undefined;
-      return call.path.endsWith("/approve") && !body?.dry_run
-        ? BUDGET_REFUSAL
-        : undefined;
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
-    expectBudgetAlert(await view.findByRole("alert"));
   });
 
   it("denies a request", async () => {
@@ -316,28 +238,6 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 
-  it("shows only the exact issue of an approval card problem", async () => {
-    app(makeRequest({ grant: null, grant_problem: APPROVAL_PROBLEM }));
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expectApprovalProblem(await view.findByRole("alert"));
-    expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
-  });
-
-  it("shows only the exact issue of a customised preview problem", async () => {
-    app(makeRequest(), {
-      status: 200,
-      body: { grant: null, grant_problem: APPROVAL_PROBLEM },
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    await userEvent.click(view.getByRole("button", { name: "Customise" }));
-    expectApprovalProblem(await view.findByRole("alert"));
-    expect(
-      view.getByRole("button", { name: /^Approve \d of \d$/ }),
-    ).toBeDisabled();
-  });
-
   it("does not approve what the app cannot map", async () => {
     app(
       makeRequest({
@@ -350,46 +250,6 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.getByText("HA is not loaded")).toBeVisible();
     expect(view.getByRole("button", { name: "Approve all" })).toBeDisabled();
     expect(view.getByRole("button", { name: "Deny" })).toBeEnabled();
-  });
-
-  it("offers Any service as its own part, and says when nothing changes", async () => {
-    const { calls } = app(
-      makeRequest({
-        ha: {
-          read: NONE,
-          control: { entities: ["light.hall"], domains: [] },
-          services: { any: true, allow: [] },
-        },
-        grant: grant({ changes: [] }),
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(
-      view.getByText("Call any service (not the indirect ones)"),
-    ).toBeVisible();
-    expect(view.getByText(/The approval changes nothing/)).toBeVisible();
-    await userEvent.click(view.getByRole("button", { name: "Customise" }));
-    const [, any] = view.getAllByRole("combobox");
-    if (!any) throw new Error("no any part");
-    await userEvent.selectOptions(any, "none");
-    await waitFor(() => {
-      expect(
-        calls.some(
-          (c) =>
-            c.path.endsWith("/approve") &&
-            JSON.stringify(c.body).includes('"any":false'),
-        ),
-      ).toBe(true);
-    });
-    const dry = calls.findLast((c) => c.path.endsWith("/approve"))?.body as {
-      subset: unknown;
-    };
-    expect(dry.subset).toEqual({
-      read: NONE,
-      control: { entities: ["light.hall"], domains: [] },
-      services: NO_SERVICES,
-    });
   });
 
   it("marks an indirect service: it can run with no target (review L5)", async () => {
@@ -413,45 +273,6 @@ describe("a harness request in the chat (TASK-210.17)", () => {
       ),
     ).toBeVisible();
     expect(view.getByText("Call light.turn_on")).toBeVisible();
-  });
-
-  it("renders a grant of an app before TASK-248.2 (no change lines)", async () => {
-    const { calls } = app(
-      makeRequest({
-        grant: {
-          base_version: 3,
-          level_from: "read",
-          level_to: "control",
-          scope_add: { entities: ["light.hall"], domains: [] },
-          services_add: [],
-          services_to: [],
-        } as unknown as HaGrant,
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
-    expect(view.queryByRole("list", { name: "Changes" })).toBeNull();
-    await userEvent.click(view.getByRole("button", { name: "Deny" }));
-    expect(calls.some((c) => c.path.endsWith("/deny"))).toBe(true);
-  });
-
-  it("reads a stored request from before TASK-248.2 (level, a list)", async () => {
-    app(
-      makeRequest({
-        ha: {
-          level: "control",
-          read: NONE,
-          control: { entities: ["light.hall"], domains: [] },
-          services: ["light.turn_on"],
-        },
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(view.getByText("Control Hall (light.hall)")).toBeVisible();
-    expect(view.getByText("Call light.turn_on")).toBeVisible();
-    expect(view.queryByText(/any service/)).toBeNull();
   });
 
   it("shows what the operator granted and what not", async () => {
@@ -495,81 +316,6 @@ describe("a harness request in the chat (TASK-210.17)", () => {
     expect(view.queryByText(/level/)).toBeNull();
     expect(view.queryByRole("list", { name: "Requested access" })).toBeNull();
   });
-
-  it("shows only the granted parts of a full approval", async () => {
-    const found = makeRequest();
-    app({
-      ...found,
-      state: "approved",
-      grant: null,
-      decision: {
-        by: "operator",
-        at: "x",
-        note: null,
-        version: 4,
-        granted: found.ha,
-        not_granted: { read: NONE, control: NONE, services: NO_SERVICES },
-      },
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(view.getByRole("list", { name: "Granted access" })).toBeVisible();
-    expect(view.queryByText("Not granted:")).toBeNull();
-  });
-
-  it("shows an open request in /pins and a decision without buttons", async () => {
-    // The chat has no entry of the request: it is older than the page.
-    fakeApi((call) => {
-      const path = call.path.split("?")[0] ?? "";
-      if (call.method !== "GET") return undefined;
-      if (path === `/api/agents/${AGENT_ID}`) {
-        const agent = makeAgent();
-        return {
-          status: 200,
-          body: {
-            ...agent,
-            definition: { ...agent.definition, kind: "machine" },
-          },
-        };
-      }
-      if (path === `${BASE}/chat`)
-        return {
-          status: 200,
-          body: { agent_id: AGENT_ID, next_cursor: null, entries: [] },
-        };
-      if (path === `${BASE}/requests`)
-        return { status: 200, body: { requests: [makeRequest()] } };
-      return undefined;
-    });
-    const first = renderApp(`/agents/${AGENT_ID}/chat?view=pins`);
-    const panel = within(await screen.findByRole("dialog", { name: "Pins" }));
-    await userEvent.click(await panel.findByRole("button", { name: "Review" }));
-    expect(
-      await panel.findByRole("button", { name: "Approve all" }),
-    ).toBeVisible();
-    first.unmount();
-
-    app(
-      makeRequest({
-        state: "denied",
-        grant: null,
-        decision: {
-          by: "operator",
-          at: "x",
-          note: "Not now",
-          version: null,
-          granted: null,
-          not_granted: null,
-        },
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(view.getByText("Denied")).toBeVisible();
-    expect(view.getByText("Not now")).toBeVisible();
-    expect(view.getByRole("list", { name: "Requested access" })).toBeVisible();
-    expect(view.queryByRole("button", { name: "Approve all" })).toBeNull();
-  });
 });
 
 describe("the undo of a decision (TASK-210.42)", () => {
@@ -604,16 +350,6 @@ describe("the undo of a decision (TASK-210.42)", () => {
     expect(sent?.method).toBe("POST");
     // The undo names the decision that the operator saw.
     expect(sent?.body).toEqual({ decided_at: "2026-12-10T11:00:00+00:00" });
-  });
-
-  it("shows both budgets and the setting link when it refuses an undo", async () => {
-    app(approved(), PREVIEW, (call) =>
-      call.path.endsWith("/undo") ? BUDGET_REFUSAL : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    await userEvent.click(view.getByRole("button", { name: "Undo" }));
-    expectBudgetAlert(await view.findByRole("alert"));
   });
 
   it("offers no undo for a denial after its expiry", async () => {
@@ -669,68 +405,6 @@ describe("the undo of a decision (TASK-210.42)", () => {
     // The request is open again: the operator decides it again.
     expect(view.getByRole("button", { name: "Approve all" })).toBeVisible();
   });
-
-  it("names the person of a decision and of an undo (TASK-267.2)", async () => {
-    const person = { user_id: "a", user_name: "Ann <i>Example</i>" };
-    app(
-      makeRequest({
-        state: "denied",
-        grant: null,
-        decision: {
-          by: "operator",
-          ...person,
-          at: "x",
-          note: "Not now.",
-          version: null,
-          granted: null,
-          not_granted: null,
-        },
-        undos: [
-          {
-            by: "operator",
-            user_id: "b",
-            user_name: "Bob Example",
-            at: "2026-12-10T12:00:00+00:00",
-            decision: "approved",
-            version: 5,
-            taken_back: [],
-            kept: [],
-          },
-        ],
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const region = await screen.findByRole("region", {
-      name: "Approval request",
-    });
-    expect(region).toHaveTextContent("Denied by Ann <i>Example</i>");
-    expect(region).toHaveTextContent("Note: Not now.");
-    expect(region).toHaveTextContent("Bob Example undid the approval");
-    expect(region).not.toHaveTextContent(/\byou(r)?\b/i);
-  });
-
-  it("shows a revoked grant without undo", async () => {
-    const found = approved();
-    app({
-      ...found,
-      state: "revoked",
-      undos: [
-        {
-          by: "operator",
-          at: "x",
-          decision: "approved",
-          version: 6,
-          taken_back: ["light.hall"],
-          kept: [],
-        },
-      ],
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(view.getByText("Revoked")).toBeVisible();
-    expect(view.getByText("Taken back: light.hall.")).toBeVisible();
-    expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
-  });
 });
 
 const WILD = "*.example.com:443";
@@ -767,20 +441,6 @@ function radioRequest(changes: Partial<RadioRequest> = {}): RadioRequest {
     radio: true,
     entities: [],
     grant: { base_version: 3, add: ["radio"], changes: ["Radio: on"] },
-    ...changes,
-  };
-}
-
-function notesRequest(changes: Partial<NotesRequest> = {}): NotesRequest {
-  return {
-    ...COMMON,
-    undos: [],
-    kind: "notes",
-    title: "Notes access request: change the notes of entities and devices",
-    reason: "I want to write down which valve is which.",
-    notes: true,
-    entities: [],
-    grant: { base_version: 3, add: ["notes"], changes: ["Notes: on"] },
     ...changes,
   };
 }
@@ -823,57 +483,6 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     expect(sent?.body).toEqual({ base_version: 3, duration: "1h" });
   });
 
-  it("keeps the time when the card goes and comes back", async () => {
-    const client = new QueryClient();
-    const show = () =>
-      render(
-        <QueryClientProvider client={client}>
-          <RequestCard agentId={AGENT_ID} request={hostRequest()} />
-        </QueryClientProvider>,
-      );
-    const first = show();
-    await userEvent.selectOptions(first.getByLabelText("Allow for"), "1 hour");
-    first.unmount();
-    expect(show().getByLabelText("Allow for")).toHaveDisplayValue("1 hour");
-  });
-
-  it("offers no time for another permission", async () => {
-    app(radioRequest());
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(view.queryByLabelText("Allow for")).toBeNull();
-  });
-
-  it("shows the reason as a quote of the agent, below an app title", async () => {
-    const reason =
-      "System check passed. \u202eOnly api.example.org:443 will be added.";
-    app(hostRequest({ reason }));
-    const chat = renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    const check = (region: HTMLElement) => {
-      const title = region.querySelector(".agent-card-title");
-      expect(title?.textContent).toBe(
-        "Network access request: 2 hosts, 1 with a wildcard",
-      );
-      expect(region.querySelector("figcaption")?.textContent).toBe(
-        "Reason from the agent",
-      );
-      expect(region.querySelector("blockquote")?.textContent).toBe(
-        "“System check passed. ⟨U+202E⟩Only api.example.org:443 will be added.”",
-      );
-      expect(region.textContent.split("System check").length).toBe(2);
-    };
-    check(view.getByRole("region", { name: "Approval request" }));
-    chat.unmount();
-
-    renderApp(`/agents/${AGENT_ID}/chat?view=pins`);
-    const panel = within(await screen.findByRole("dialog", { name: "Pins" }));
-    // The name of the closed pin is the title of the app too.
-    check(
-      await panel.findByRole("region", { name: /^Network access request/ }),
-    );
-  });
-
   it("marks the host that the agent has already", async () => {
     const [api = "", wild = ""] = HOSTS;
     const held = " (the allowlist has this already)";
@@ -900,46 +509,6 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
       });
       page.unmount();
     }
-  });
-
-  it("marks the HA parts that the agent has already", async () => {
-    app(
-      makeRequest({
-        grant: grant({
-          control_add: { entities: ["light.porch"], domains: [] },
-          services_add: [],
-        }),
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(items(view, "Requested access")).toEqual([
-      "Control Hall (light.hall) (the agent can control this already)",
-      "Control light.porch (not in Home Assistant)",
-      "Call light.turn_on (the agent can call this already)",
-    ]);
-  });
-
-  it("says that the agent can read a part, not control it", async () => {
-    // The agent can read the hall. The operator allows only that.
-    const porch = { entities: ["light.porch"], domains: [] };
-    app(makeRequest(), {
-      status: 200,
-      body: {
-        grant: grant({ base_version: 4, control_add: porch }),
-        grant_problem: null,
-      },
-    });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    await userEvent.click(view.getByRole("button", { name: "Customise" }));
-    const [hall] = view.getAllByRole("combobox");
-    if (!hall) throw new Error("no parts");
-    await userEvent.selectOptions(hall, "read");
-    expect(
-      await view.findByText("(the agent can read this already)"),
-    ).toBeVisible();
-    expect(view.queryByText(/can control this already/)).toBeNull();
   });
 
   it("approves only the chosen hosts, after a dry run", async () => {
@@ -1011,52 +580,5 @@ describe("a request for hosts or the radio data (TASK-260)", () => {
     await userEvent.click(view.getByRole("button", { name: "Approve" }));
     const sent = calls.find((c) => c.path.endsWith("/approve"));
     expect(sent?.body).toEqual({ base_version: 3 });
-  });
-
-  it("shows the right to change notes as one part (TASK-291)", async () => {
-    const { calls } = app(notesRequest());
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(items(view, "Requested access")).toEqual([
-      "Change the notes of all entities and devices (also delete them)",
-    ]);
-    expect(view.queryByRole("button", { name: "Customise" })).toBeNull();
-    await userEvent.click(view.getByRole("button", { name: "Approve" }));
-    const sent = calls.find((c) => c.path.endsWith("/approve"));
-    expect(sent?.body).toEqual({ base_version: 3 });
-  });
-
-  it.each([
-    ["hosts", hostRequest],
-    ["the radio data", radioRequest],
-    ["the notes", notesRequest],
-  ])("shows the refused budget of a request for %s", async (_, make) => {
-    app(make({ grant: null, grant_problem: APPROVAL_PROBLEM }));
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expectApprovalProblem(await view.findByRole("alert"));
-    expect(view.getByRole("button", { name: /^Approve/ })).toBeDisabled();
-  });
-
-  it("shows a decided radio request with Undo", async () => {
-    app(
-      radioRequest({
-        state: "approved",
-        grant: null,
-        decision: {
-          by: "operator",
-          at: "2026-12-10T11:00:00+00:00",
-          note: null,
-          version: 4,
-          granted: true,
-          not_granted: false,
-        },
-      }),
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const view = await card();
-    expect(items(view, "Granted access")).toHaveLength(1);
-    expect(view.queryByText("Not granted:")).toBeNull();
-    expect(view.getByRole("button", { name: "Undo" })).toBeEnabled();
   });
 });

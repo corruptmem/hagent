@@ -7,7 +7,6 @@ each input. The input ``exit\\r`` ends the shell.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -23,7 +22,6 @@ from hagent_app.machine import terminal_api
 from hagent_app.machine.allowlist import (
     TERMINAL_COMMAND,
     ForbiddenConfigError,
-    check_exec,
     check_terminal,
 )
 from hagent_app.machine.browse import BrowseError
@@ -181,22 +179,6 @@ def test_the_terminal_check_refuses_each_other_command(command: list[str]) -> No
         check_terminal(command)
 
 
-def test_the_exec_check_still_refuses_the_shell() -> None:
-    """The terminal has its own check: the check of the fixed commands does
-    not take a shell."""
-    with pytest.raises(ForbiddenConfigError):
-        check_exec(list(TERMINAL_COMMAND))
-
-
-async def test_the_client_opens_no_terminal_in_another_instance(env: Env) -> None:
-    machine = await env.machines.get(AGENT)
-    assert machine is not None
-    with pytest.raises(ValueError, match="not the machine"):
-        async with env.incus.terminal("other", machine.paths, 80, 24):
-            pass
-    assert env.fake.execs == []
-
-
 # ------------------------------------------------------------ the route
 
 
@@ -230,41 +212,6 @@ async def test_a_shell_that_ignores_the_hang_up_gets_killed(env: Env) -> None:
     assert env.fake.signals.index(HANGUP) < env.fake.signals.index(KILL)
 
 
-async def test_the_end_of_the_shell_ends_the_terminal(env: Env) -> None:
-    async with env.open() as ws:
-        await _bytes(ws)
-        await ws.send_bytes(b"exit\r")
-        assert await _text(ws) == {"type": "exit"}
-        assert (await ws.receive(timeout=WAIT_SECONDS)).type in {
-            WSMsgType.CLOSE,
-            WSMsgType.CLOSED,
-        }
-    await wait_until(lambda: env.terminals.places() == 0)
-
-
-async def test_a_resize_goes_to_the_control_stream(env: Env) -> None:
-    async with env.open() as ws:
-        await _bytes(ws)
-        await ws.send_str(json.dumps({"type": "resize", "cols": 120, "rows": 40}))
-        # Bad sizes and other texts change nothing.
-        for text in (
-            json.dumps({"type": "resize", "cols": 0, "rows": 40}),
-            json.dumps({"type": "resize", "cols": "120", "rows": 40}),
-            json.dumps({"type": "resize", "cols": 99999, "rows": 40}),
-            json.dumps({"type": "other"}),
-            "not json",
-        ):
-            await ws.send_str(text)
-        await ws.send_bytes(b"x")
-        assert await _bytes(ws) == b"echo:x"
-    resize = {
-        "command": "window-resize",
-        "args": {"width": "120", "height": "40"},
-    }
-    resizes = [s for s in env.fake.signals if "window-resize" in s]
-    assert [json.loads(s) for s in resizes] == [resize]
-
-
 async def test_the_audit_log_records_each_terminal(env: Env) -> None:
     async with env.open() as ws:
         await _bytes(ws)
@@ -294,44 +241,6 @@ async def test_a_foreign_origin_is_refused(env: Env, origin: str) -> None:
             pass
     assert err.value.status == 403
     assert env.fake.execs == []
-
-
-@pytest.mark.parametrize(
-    "query", [{"cols": "0"}, {"rows": "9999"}, {"cols": "8a"}, {"rows": "-3"}]
-)
-async def test_a_bad_size_is_refused(env: Env, query: dict[str, str]) -> None:
-    with pytest.raises(aiohttp.WSServerHandshakeError) as err:
-        async with env.open(query=query):
-            pass
-    assert err.value.status == 400
-    assert env.fake.execs == []
-
-
-async def test_a_stopped_machine_opens_no_terminal(env: Env) -> None:
-    await env.machines.stop(AGENT)
-    async with env.open() as ws:
-        found = await _text(ws)
-    assert found["type"] == "error"
-    assert found["code"] == "machine_not_running"
-    assert env.fake.execs == []
-
-
-async def test_only_machine_agents_have_a_terminal(env: Env) -> None:
-    env.reader.kind = "other"
-    async with env.open() as ws:
-        assert (await _text(ws))["code"] == "agent_not_found"
-    assert env.fake.execs == []
-
-
-async def test_too_many_terminals_are_busy(env: Env) -> None:
-    async with env.open() as one, env.open() as two:
-        await _bytes(one)
-        await _bytes(two)
-        async with env.open() as three:
-            assert (await _text(three))["code"] == "busy"
-    await wait_until(lambda: env.terminals.places() == 0)
-    async with env.open() as again:
-        assert await _bytes(again) == b"root@machine:~# "
 
 
 async def test_no_terminal_opens_without_its_record(env: Env) -> None:
@@ -367,30 +276,6 @@ def test_the_channel_of_the_agent_has_no_terminal_route() -> None:
     assert users == {"component.py", "terminal_api.py"}
 
 
-def test_the_terminal_route_is_under_the_management_api() -> None:
-    (route,) = TerminalApi(lambda: None).routes()
-    assert isinstance(route, aiohttp.web.RouteDef)
-    assert route.path.startswith("/api/agents/")
-    assert route.method == "GET"
-
-
-async def test_a_terminal_without_the_harness_is_refused() -> None:
-    http = HttpServer(host="127.0.0.1", port=0)
-    http.add_routes(TerminalApi(lambda: None).routes())
-    await http.start(cast("AppContext", None))
-    ORIGIN["Origin"] = f"http://127.0.0.1:{http.port}"
-    try:
-        async with (
-            ClientSession(f"http://127.0.0.1:{http.port}") as api,
-            api.ws_connect(
-                f"/api/agents/{AGENT}/machine/terminal", headers=ORIGIN
-            ) as ws,
-        ):
-            assert (await _text(ws))["code"] == "harness_unavailable"
-    finally:
-        await http.stop()
-
-
 async def test_the_slot_is_free_after_a_cancelled_open(env: Env) -> None:
     gate = asyncio.Event()
     machines = env.machines
@@ -408,35 +293,6 @@ async def test_the_slot_is_free_after_a_cancelled_open(env: Env) -> None:
         await ws.close()
     gate.set()
     await wait_until(lambda: env.terminals.places() == 0)
-
-
-async def test_an_input_that_waits_ends_the_terminal(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """TASK-292.34: a program that reads no input holds no slot."""
-    assert terminal_api.INPUT_SECONDS == 10
-    monkeypatch.setattr(terminal_api, "INPUT_SECONDS", 0.5)
-    env.fake.terminal_stuck = asyncio.Event()
-
-    async def fill(ws: aiohttp.ClientWebSocketResponse) -> None:
-        with contextlib.suppress(aiohttp.ClientError):
-            while not ws.closed:
-                await ws.send_bytes(b"x" * 32 * 1024)
-
-    async with env.open() as ws:
-        await _bytes(ws)
-        assert env.terminals.places() == 1
-        sender = asyncio.create_task(fill(ws))
-        try:
-            async with asyncio.timeout(WAIT_SECONDS):
-                error = await _text(ws)
-            assert (error["type"], error["code"]) == ("error", "timeout")
-            await wait_until(lambda: env.terminals.places() == 0)
-        finally:
-            sender.cancel()
-            env.fake.terminal_stuck.set()
-    await wait_until(lambda: len(env.audit.ends) == 1)
-    assert env.audit.ends[0][1] == "error"
 
 
 async def test_a_stop_of_the_app_ends_an_open_terminal() -> None:

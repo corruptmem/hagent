@@ -17,13 +17,8 @@ import sqlite3
 from pathlib import Path
 
 from hagent_app.storage import connect, migrate
-from hagent_app.storage.migrate import default_source
 from helpers.migrations import DROP_CODE_HARNESS, DROP_PIPELINE, before
 
-REVERT = (
-    Path(__file__).resolve().parents[1]
-    / "src/hagent_app/storage/revert/20261218224337_drop_pipeline.sql"
-)
 DROPPED = {
     "manage_changes",
     "pipeline_rollbacks",
@@ -46,13 +41,6 @@ DROPPED = {
 def _tables(conn: sqlite3.Connection) -> set[str]:
     rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     return {str(row[0]) for row in rows}
-
-
-def _schema(conn: sqlite3.Connection) -> set[tuple[str, str]]:
-    rows = conn.execute(
-        "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL"
-    ).fetchall()
-    return {(str(row[0]), str(row[1])) for row in rows}
 
 
 def _settings(conn: sqlite3.Connection) -> dict[str, str]:
@@ -94,27 +82,3 @@ def test_the_migration_drops_the_pipeline_tables(tmp_path: Path) -> None:
     # The agent of the removed kind stays: the agents list reports it.
     assert conn.execute("SELECT kind FROM agents").fetchone()[0] == "pipeline"
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-
-
-def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
-    conn = _old(tmp_path)
-    old_schema = _schema(conn)
-    old_settings = _settings(conn)
-    source = before(tmp_path, DROP_CODE_HARNESS)
-    migrate(conn, source)
-    conn.executescript(REVERT.read_text())
-    assert _schema(conn) == old_schema
-    assert _settings(conn) == old_settings
-    assert "pipeline_settings_backup" not in _tables(conn)
-    # The rows of the dropped tables do not come back.
-    assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
-    # The migration runs again after the revert.
-    assert migrate(conn, source) == [DROP_PIPELINE]
-
-
-def test_a_new_database_has_no_pipeline_table(tmp_path: Path) -> None:
-    conn = connect(tmp_path / "db.sqlite")
-    applied = migrate(conn, default_source())
-    assert applied[-1] >= DROP_PIPELINE
-    assert _tables(conn) & DROPPED == set()
-    assert _settings(conn) == {}

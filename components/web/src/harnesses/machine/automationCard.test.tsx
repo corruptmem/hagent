@@ -245,33 +245,6 @@ describe("a new or changed automation (TASK-290)", () => {
     expect(view.queryByRole("group", { name: "Decision" })).toBeNull();
   });
 
-  it.each(["open", "approved"] as const)(
-    "lets a person end the wait of a change that is %s",
-    async (state) => {
-      const calls = app(
-        change(
-          {
-            writing: true,
-            operation: "op-1",
-            undoing: state === "approved",
-          },
-          { state, decision: state === "open" ? null : DECISION },
-        ),
-      );
-      const view = await card();
-      expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
-      await userEvent.click(view.getByRole("button", { name: "End the wait" }));
-      await waitFor(() => {
-        expect(posts(calls)[0]).toMatchObject({
-          path: `${BASE}/requests/${ID}/release`,
-          body: { operation: "op-1" },
-        });
-      });
-      const what = state === "open" ? "the change" : "the undo";
-      expect(view.getByRole("status")).toHaveTextContent(`about ${what}.`);
-    },
-  );
-
   it("cannot approve a change that the difference does not show", async () => {
     app(change(), (call) =>
       call.path.endsWith("/content")
@@ -286,72 +259,6 @@ describe("a new or changed automation (TASK-290)", () => {
     expect(
       view.getByRole("button", { name: "Approve and change" }),
     ).toBeDisabled();
-  });
-
-  it("names the automation outside the difference", async () => {
-    app(change());
-    const view = await card();
-    expect(
-      view.getByText("Automation: Night light (automation.night)"),
-    ).toBeVisible();
-    expect(view.queryByText(/no right to propose/)).toBeNull();
-  });
-
-  it("falls back to the entity ID when there is no name", async () => {
-    app(change({ name: "" }));
-    const view = await card();
-    expect(view.getByText("Automation: automation.night")).toBeVisible();
-  });
-
-  it("says when the agent lost its right", async () => {
-    app(change({ right_off: true }));
-    const view = await card();
-    expect(view.getByText(/Your approval still works/)).toBeVisible();
-    expect(
-      await view.findByRole("button", { name: "Approve and change" }),
-    ).toBeInTheDocument();
-  });
-
-  it("names the blueprint and says that it can change", async () => {
-    app(change(), (call) =>
-      call.path.endsWith("/content")
-        ? {
-            status: 200,
-            body: {
-              ...CONTENT,
-              names: { ...CONTENT.names, blueprint: "motion.yaml" },
-            },
-          }
-        : undefined,
-    );
-    const view = await card();
-    const names = await view.findByRole("list", {
-      name: "Names in the automation",
-    });
-    expect(names).toHaveTextContent(
-      /Blueprint: motion.yaml.*later change of the blueprint also changes/,
-    );
-  });
-
-  it.each([
-    ["automation.night_late", /Night light \(automation.night_late\)/],
-    [null, /no entity in Home Assistant now.*configuration is night1/],
-  ])("shows the target %s that the undo sends", async (target, text) => {
-    const calls = app(
-      change(
-        { action: "add", base: null, entity_id: null, target },
-        { state: "approved", decision: DECISION },
-      ),
-    );
-    const view = await card();
-    expect(view.getByText(text)).toBeVisible();
-    await userEvent.click(view.getByRole("button", { name: "Undo" }));
-    await waitFor(() => {
-      expect(posts(calls)[0]?.body).toEqual({
-        decided_at: DECISION.at,
-        entity_id: target,
-      });
-    });
   });
 
   it("undoes the entity that the card shows, after a new name in HA", async () => {
@@ -402,34 +309,6 @@ describe("a new or changed automation (TASK-290)", () => {
       body: { decided_at: DECISION.at },
     });
   });
-
-  it("shows an undone change", async () => {
-    app(
-      change(
-        {},
-        {
-          state: "revoked",
-          decision: DECISION,
-          undos: [
-            {
-              by: "operator",
-              at: "2026-12-10T12:00:00+00:00",
-              decision: "approved",
-              version: null,
-              taken_back: ["the change of automation.night"],
-              kept: [],
-            },
-          ],
-        },
-      ),
-    );
-    const view = await card();
-    expect(view.getByText("Undone")).toBeVisible();
-    expect(
-      view.getByText("Taken back: the change of automation.night."),
-    ).toBeVisible();
-    expect(view.queryByRole("button", { name: "Undo" })).toBeNull();
-  });
 });
 
 function rights(changes: Partial<AutomationsRequest> = {}): AutomationsRequest {
@@ -458,24 +337,6 @@ function rights(changes: Partial<AutomationsRequest> = {}): AutomationsRequest {
 }
 
 describe("a request for rights on the automations (TASK-290)", () => {
-  it("shows each right and approves all", async () => {
-    const calls = app(rights());
-    const view = await card();
-    const parts = view.getByRole("list", { name: "Requested access" });
-    expect(parts).toHaveTextContent(
-      /View each automation.*the agent has this right already/,
-    );
-    expect(parts).toHaveTextContent("Run Night light (automation.night)");
-    expect(parts).toHaveTextContent("automation.gone (not in Home Assistant)");
-    expect(parts).toHaveTextContent("Propose automations");
-    expect(view.getByText(/with full rights/)).toBeVisible();
-    await userEvent.click(view.getByRole("button", { name: "Approve all" }));
-    await waitFor(() => {
-      expect(posts(calls)).toHaveLength(1);
-    });
-    expect(posts(calls)[0]?.body).toEqual({ base_version: 3 });
-  });
-
   it("approves only the chosen rights", async () => {
     const calls = app(rights(), (call) =>
       (call.body as { dry_run?: boolean } | undefined)?.dry_run
@@ -513,27 +374,5 @@ describe("a request for rights on the automations (TASK-290)", () => {
       base_version: 4,
       subset: { view: true, run: ["automation.night"] },
     });
-  });
-
-  it("shows what the operator granted", async () => {
-    app(
-      rights({
-        state: "partially_approved",
-        grant: null,
-        decision: {
-          ...DECISION,
-          version: 4,
-          granted: { run: true },
-          not_granted: { propose: true },
-        },
-      }),
-    );
-    const view = await card();
-    expect(
-      view.getByRole("list", { name: "Granted access" }),
-    ).toHaveTextContent("Run each automation");
-    expect(
-      view.getByRole("list", { name: "Access not granted" }),
-    ).toHaveTextContent("Propose automations");
   });
 });

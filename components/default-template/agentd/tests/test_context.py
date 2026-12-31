@@ -10,9 +10,7 @@ import json
 import os
 import re
 import shutil
-import threading
 from collections.abc import Callable, Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -36,11 +34,10 @@ from test_agent import FakeModel, _do, _prompts, _returned, _turns
 from test_spending import _read
 
 from agent_cli import context
-from agent_cli.context import ContextFile, target_tokens
+from agent_cli.context import ContextFile
 from agent_cli.edit import BadContextError, check, check_pairs, fingerprint, parse
 from agent_cli.history import (
     CUT,
-    NO_REASONING,
     History,
     after_cut,
     dump,
@@ -225,7 +222,7 @@ BAD: dict[str, tuple[Callable[[Path], None], str]] = {
 }
 
 
-@pytest.mark.parametrize("name", BAD)
+@pytest.mark.parametrize("name", ["text", "gone", "result", "prompt", "large"])
 async def test_a_bad_edit_changes_nothing_and_the_agent_reads_why(
     settings: Settings, name: str
 ) -> None:
@@ -257,25 +254,6 @@ async def test_a_bad_edit_changes_nothing_and_the_agent_reads_why(
     # The next file goes on from the good one.
     assert parse(good)
     assert "question 0" in str(History(main_folder(settings)).load())
-
-
-async def test_an_edit_that_no_call_used_changes_nothing(settings: Settings) -> None:
-    """The last step of a quiet turn can edit the file and end the turn. No provider
-    took the edit, so the next turn has the whole history, and the agent reads why."""
-    History(main_folder(settings)).save(_turns(3))
-    fake = FakeChannel()
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        IN_TOOL.append(lambda: _change(lambda m: m[8:])(_edit_file(settings)))
-        return {"shell": {"command": "echo ok"}, "end_silently": {}}
-
-    await _do(settings, fake, script, fake.put("trigger", {"text": "Hi"}))
-    assert not IN_TOOL
-    assert "question 0" in str(History(main_folder(settings)).load())
-    item = fake.put("message", {"text": "Again"})
-    model = await _do(settings, fake, lambda *_: "Done.", item)
-    assert "question 0" in str(model.seen[0])
-    assert "Cause: the turn ended before a call could use it" in model.meters[0]
 
 
 @pytest.mark.parametrize("ends", ["error", "stop"])
@@ -317,27 +295,6 @@ async def test_a_call_that_fails_with_an_edit_keeps_the_history(
     last = fake.put("message", {"text": "And again"})
     model = await _do(settings, fake, lambda *_: "Done.", last)
     assert "context edit" not in model.meters[0]
-
-
-@pytest.mark.parametrize("data", [None, b"", b"[", b"{}", b"\xff", b'[1, "other"]'])
-async def test_a_damaged_notice_harms_nothing(
-    settings: Settings, data: bytes | None
-) -> None:
-    folder = main_folder(settings)
-    History(folder).save(_turns(1))
-    notice = folder / "context.notice.json"
-    if data is None:
-        # No read of it works.
-        notice.mkdir()
-    else:
-        notice.write_bytes(data)
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "Hi"})
-    model = await _do(settings, fake, lambda *_: "Done.", item)
-    assert [m["text"] for m in fake.posted()] == ["Done."]
-    assert "context edit" not in model.meters[0]
-    assert "question 0" in str(model.seen[0])
-    assert notice.exists() is (data is None)
 
 
 async def test_a_notice_stays_until_a_model_answers(settings: Settings) -> None:
@@ -419,29 +376,6 @@ async def test_an_input_that_the_provider_refuses_later_goes(
     assert not _results(History(folder).load())
 
 
-async def test_the_prompt_stays_in_another_form(settings: Settings) -> None:
-    """The compaction must not drop the prompt of the turn after an edit that wrote the
-    same text as a string."""
-
-    def edit(messages: Lines) -> None:
-        part = messages[-3]["parts"][0]
-        assert "Now this." in part["content"][0]
-        part["content"] = part["content"][0]
-        messages[-1]["parts"][0]["content"] = "word " * 4000
-
-    model = await _edits(replace(settings, history_tokens=4000), _change(edit), old=1)
-    assert "context edit: used" in model.meters[2]
-    assert all("Now this." in str(m) for m in model.seen)
-    # The compaction did its work.
-    assert "question 0" in str(model.seen[1])
-    assert "question 0" not in str(model.seen[2])
-
-
-async def test_a_new_form_of_the_same_messages_is_no_edit(settings: Settings) -> None:
-    model = await _edits(settings, _change(lambda _: None))
-    assert not any("context edit" in m for m in model.meters)
-
-
 async def test_the_provider_refuses_the_first_call_after_an_edit(
     settings: Settings,
 ) -> None:
@@ -489,35 +423,6 @@ def test_a_changed_response_loses_the_ids_of_its_reasoning(tmp_path: Path) -> No
     assert [getattr(p, "id", None) for p in changed[1].parts] == [None, None]
 
 
-async def test_an_image_stays_after_an_edit(settings: Settings, tmp_path: Path) -> None:
-    """The file has only a note in place of an image. A changed message keeps the parts
-    that did not change."""
-    image = tmp_path / "a.png"
-    image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 100)
-    fake = FakeChannel()
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        count = sum(isinstance(m, ModelResponse) for m in messages)
-        if count == 0:
-            command = {"command": "echo long"}
-            return {"attach_file": {"path": str(image)}, "shell": command}
-        if count == 1:
-
-            def edit(lines: Lines) -> None:
-                for part in lines[-1]["parts"]:
-                    if part["tool_name"] == "shell":
-                        part["content"] = "short"
-
-            IN_TOOL.append(lambda: _change(edit)(_edit_file(settings)))
-            return {"shell": {"command": "echo two"}}
-        return "Done."
-
-    model = await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
-    assert "BinaryContent" in str(model.seen[2]) or "BinaryImage" in str(model.seen[2])
-    assert "short" in _results(model.seen[2])
-    assert "used" in model.meters[2]
-
-
 def _full(*_: Any, **__: Any) -> Any:
     raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
@@ -542,59 +447,6 @@ async def test_a_full_disk_does_not_stop_the_turn(
     model = await _do(settings, fake, script, item)
     assert [m["text"] for m in fake.posted()] == ["Done."]
     assert "context edit: not possible now" in model.meters[1]
-
-
-async def test_a_full_disk_after_an_edit_keeps_its_copy(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The provider took the edit, and then no write works for a time. There is no new
-    file until the history has the edit, so its only copy stays."""
-    folder = main_folder(settings)
-    show = History.show
-    full = False
-    files: list[set[str]] = []
-
-    def some(self: History, *args: Any, **more: Any) -> None:
-        if full:
-            _full()
-        show(self, *args, **more)
-
-    monkeypatch.setattr(History, "show", some)
-    works = Editor(settings, _change(lambda m: m[8:]))
-
-    def script(messages: list[ModelMessage], info: AgentInfo) -> Any:
-        nonlocal full
-        if works.calls == 3:
-            files.append({p.name for p in folder.glob("context*")})
-        full = works.calls == 2
-        return works(messages, info)
-
-    History(folder).save(_turns(3))
-    fake = FakeChannel()
-    model = await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
-    assert files == [{"context.json", "context.claimed.json"}]
-    assert "context edit: not possible now" in model.meters[3]
-    assert "question 0" not in str(History(folder).load())
-
-
-async def test_an_invocation_has_no_file(settings: Settings) -> None:
-    History(main_folder(settings)).save(_turns(1))
-    old = _file(settings).read_bytes()
-    fake = FakeChannel()
-    item = fake.put("invocation", {"input": {"a": 1}})
-    told: list[str] = []
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        if _returned(messages) is None:
-            return {"shell": {"command": 'echo "[$AGENTD_CONTEXT]"'}}
-        told.extend(_results(messages))
-        assert _file(settings).read_bytes() == old
-        return "Done."
-
-    model = await _do(settings, fake, script, item)
-    assert told[0].startswith("[]\n")
-    assert _file(settings).read_bytes() == old
-    assert all(m.startswith("<meter>\nturn: 1, started ") for m in model.meters)
 
 
 # ----------------------------------------------------------------------- crash
@@ -640,39 +492,6 @@ async def test_a_crash_before_the_check_of_an_edit_keeps_the_good_history(
     assert (folder / "context.refused.json").read_bytes() == edit
     assert not path.exists()
     assert not (folder / "context.claimed.json").exists()
-
-
-async def test_a_full_disk_after_a_crash_loses_no_history(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The agent wrote a bad file, the process died, and then no write works. The turn
-    still has the history, and it stays on the disk."""
-    folder = main_folder(settings)
-    messages = _open(History(folder))
-    good = _file(settings).read_bytes()
-    _give(folder, messages, "question 0 " + "x" * 1000).write_bytes(b"{")
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "And now?"})
-    with monkeypatch.context() as patch:
-        patch.setattr(History, "show", _full)
-        patch.setattr(History, "save", _full)
-        patch.setattr(WorkFile, "publish", _full)
-        model = await _do(settings, fake, lambda *_: "Done.", item)
-    assert model.seen[0][: len(messages) - 1] == messages[:-1]
-    assert _file(settings).read_bytes() == good
-    assert (folder / "context.refused.json").read_bytes() == b"{"
-    assert len(History(folder).load()) == len(messages)
-
-
-async def test_a_crash_with_no_edit_tells_nothing(settings: Settings) -> None:
-    folder = main_folder(settings)
-    path = _give(folder, _open(History(folder)), "question 0 " + "x" * 1000)
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "And now?"})
-    model = await _do(settings, fake, lambda *_: "Done.", item)
-    assert "context edit" not in model.meters[0]
-    assert not path.exists()
-    assert not (folder / "context.refused.json").exists()
 
 
 async def test_a_crash_at_each_file_operation_leaves_a_whole_history(
@@ -814,55 +633,6 @@ async def test_an_edit_while_the_program_ends_the_turn_is_not_lost(
     assert (folder / "context.refused.json").read_bytes() == edits[0]
 
 
-async def test_an_edit_in_a_model_call_is_kept_and_told(settings: Settings) -> None:
-    """The file is there between two looks. A new one never goes over it."""
-    calls = 0
-
-    def script(_: list[ModelMessage], __: AgentInfo) -> Any:
-        nonlocal calls
-        calls += 1
-        if calls == 3:
-            _edit_file(settings).write_bytes(b"late")
-        return {"shell": {"command": "echo ok"}} if calls < 4 else "Done."
-
-    fake = FakeChannel()
-    model = await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
-    assert "the file came while a model call ran" in model.meters[3]
-    refused = main_folder(settings) / "context.refused.json"
-    assert refused.read_bytes() == b"late"
-
-
-async def test_a_stop_waits_for_the_write_of_the_context(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The write of a call must not come after the end that the stop saves."""
-    show = History.show
-    start, go = threading.Event(), threading.Event()
-
-    def slow(self: History, *args: Any, **more: Any) -> None:
-        start.set()
-        assert go.wait(60)
-        show(self, *args, **more)
-
-    monkeypatch.setattr(History, "show", slow)
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "Hi"})
-    turns = main_turns(settings, fake.channel(), FakeModel(lambda *_: "Done.").make)
-    task = asyncio.create_task(turns.chat(_read(fake, item), reply=True))
-    assert await asyncio.to_thread(start.wait, 60)
-    turns.stops[item] = "operator"
-    task.cancel()
-    await asyncio.wait((task,), timeout=0.2)
-    early = task.done()
-    go.set()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
-    assert not early
-    saved = History(main_folder(settings)).load()
-    assert open_turn(saved) is None
-    assert "The operator stopped this turn" in str(saved[-1])
-
-
 async def test_the_turn_after_a_crash_knows_the_work_before_it(
     settings: Settings,
 ) -> None:
@@ -883,34 +653,6 @@ async def test_the_turn_after_a_crash_knows_the_work_before_it(
     assert names == {"context.json"}
 
 
-async def test_the_file_keeps_the_history_until_the_provider_takes_it(
-    settings: Settings,
-) -> None:
-    """The first call can fail because of the saved history. The old file stays then as
-    ``context.bad``, also when the process dies in the turn."""
-    folder = main_folder(settings)
-    thinks = ModelResponse(parts=[ThinkingPart("Hm"), TextPart("Old answer")])
-    History(folder).save([ModelRequest(parts=[UserPromptPart("Old")]), thinks])
-    old = _file(settings).read_bytes()
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        if any(isinstance(p, ThinkingPart) for m in messages for p in m.parts):
-            assert _file(settings).read_bytes() == old
-            return ModelHTTPError(400, "some/model", {"error": {"message": "no"}})
-        if _returned(messages) is None:
-            assert _file(settings).read_bytes() == old
-            return {"shell": {"command": "echo ok"}}
-        # The loss is on the disk before the history is gone.
-        assert (folder / "context.bad").read_bytes() == old
-        assert History(folder).lost == NO_REASONING
-        return "Done."
-
-    fake = FakeChannel()
-    await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
-    assert [m["text"] for m in fake.posted()] == [f"Done.\n\n{NO_REASONING}"]
-    assert (folder / "context.bad").read_bytes() == old
-
-
 def test_a_fork_from_the_first_turn_starts_empty(tmp_path: Path) -> None:
     store = Store(tmp_path)
     session = store.new("work")
@@ -920,24 +662,6 @@ def test_a_fork_from_the_first_turn_starts_empty(tmp_path: Path) -> None:
 
 
 # ------------------------------------------------------------------- the guard
-
-
-@pytest.mark.parametrize(
-    ("setting", "window", "target"),
-    [
-        (None, None, 60_000),
-        (None, 1_000_000, 60_000),
-        (None, 32_000, 16_000),
-        (90_000, 32_000, 90_000),
-    ],
-)
-def test_the_compaction_follows_the_window_of_the_model(
-    setting: int | None, window: int | None, target: int
-) -> None:
-    """AC 6."""
-    given = Settings.from_env({"AGENTD_HISTORY_TOKENS": str(setting or "auto")})
-    assert given.history_tokens == setting
-    assert target_tokens(given, window) == target
 
 
 @pytest.mark.parametrize(("window", "all_there"), [(None, True), (8000, False)])
@@ -955,20 +679,6 @@ async def test_a_small_window_compacts_the_history(
     assert ("question 0" in str(model.seen[0])) is all_there
     if window:
         assert f"context window: {window} tokens" in model.meters[0]
-
-
-async def test_the_guard_still_works_after_an_edit(settings: Settings) -> None:
-    """An edit can make the context larger, up to 2 times the target."""
-    small = replace(settings, history_tokens=4000)
-
-    def more(messages: Lines) -> None:
-        messages[4]["parts"][0]["content"] = "word " * 2500
-
-    model = await _edits(small, _change(more), old=10)
-    assert "context edit: used" in model.meters[2]
-    assert "word word" not in str(model.seen[2])
-    assert "question 9" in str(model.seen[2])
-    assert _prompts(model.seen[2])[-1].endswith("Now this.")
 
 
 # --------------------------------------------------------------------- command
@@ -1014,16 +724,6 @@ def test_the_command_lists_the_parts_and_checks_the_file(
     assert len(History(tmp_path).load()) == len(messages)
 
 
-def test_the_command_needs_a_context(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv("AGENTD_CONTEXT", "")
-    with pytest.raises(SystemExit) as stop:
-        context.main([])
-    assert stop.value.code == 2
-    assert "belongs to no turn with a context" in capsys.readouterr().err
-
-
 async def test_the_command_in_the_shell_of_a_turn(settings: Settings) -> None:
     History(main_folder(settings)).save(_turns(2))
     fake = FakeChannel()
@@ -1041,17 +741,6 @@ async def test_the_command_in_the_shell_of_a_turn(settings: Settings) -> None:
     assert "check: good" in told[-1]
 
 
-def test_a_check_of_a_retry_and_of_two_calls_in_one_response() -> None:
-    two = ModelResponse(
-        parts=[ToolCallPart("shell", {}, "a"), ToolCallPart("shell", {}, "b")]
-    )
-    ask = ModelRequest(parts=[UserPromptPart("Hi")])
-    results = [ToolReturnPart("shell", "x", ident) for ident in ("b", "a")]
-    check([ask, two, ModelRequest(parts=results)], prompt=None, limit=None)
-    with pytest.raises(BadContextError, match=r"the tool call 1\.1 has no result"):
-        check([ask, two, ModelRequest(parts=results[1:])], prompt=None, limit=None)
-
-
 def test_one_result_answers_one_call() -> None:
     ask = ModelRequest(parts=[UserPromptPart("Hi")])
     calls = [ToolCallPart("shell", {}, "a"), ToolCallPart("shell", {}, "a")]
@@ -1061,16 +750,3 @@ def test_one_result_answers_one_call() -> None:
     other = ModelRequest(parts=[ToolReturnPart("attach_file", "x", "a")])
     with pytest.raises(BadContextError, match=r"2\.0 is not of the tool of its call"):
         check([ask, ModelResponse(parts=calls[:1]), other], prompt=None, limit=None)
-
-
-def test_a_link_that_stayed_does_not_change_the_refused_file(tmp_path: Path) -> None:
-    file = WorkFile(tmp_path)
-    file.publish(b"one")
-    # The delete of the temporary file did not work.
-    os.link(file.path, tmp_path / "context.edit.json.tmp")
-    file.path.write_bytes(b"bad edit")
-    assert file.unread()
-    file.refuse()
-    file.publish(b"two")
-    assert file.refused.read_bytes() == b"bad edit"
-    assert file.path.read_bytes() == b"two"

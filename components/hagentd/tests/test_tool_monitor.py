@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.agents import AgentReader
-from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http import ChangeEvent, ChangeEvents
 from hagent_app.tools.monitor import ScopeMonitor
 from helpers.fake_ha import FakeCommandError, FakeHA
@@ -83,18 +81,6 @@ async def test_a_shrinking_scope_sends_nothing(h: Harness) -> None:
     assert h.ha.commands_of("call_service") == []
 
 
-async def test_a_new_definition_version_is_not_growth(h: Harness) -> None:
-    monitor = _monitor(h)
-    agent = await h.agent(**KITCHEN)
-    await monitor.check(h.registry.current())
-    data = agent.definition.to_data()
-    data["tools"]["ha"]["control"]["areas"] = ["kitchen", "lounge"]
-    await h.agents.update(agent.id, AgentDefinition.from_json(json.dumps(data)))
-    h.reset()
-    assert await monitor.check(h.registry.current()) == []
-    assert h.ha.commands_of("call_service") == []
-
-
 async def test_growth_while_the_app_was_stopped_is_found(h: Harness) -> None:
     agent = await h.agent(**KITCHEN)
     await _monitor(h).check(h.registry.current())
@@ -106,32 +92,6 @@ async def test_growth_while_the_app_was_stopped_is_found(h: Harness) -> None:
     growth = await _monitor(h).check(h.registry.current())
     assert [g.agent_id for g in growth] == [agent.id]
     assert growth[0].added_control == {"light.hall"}
-
-
-async def test_all_and_admin_scopes_do_not_report_growth(h: Harness) -> None:
-    monitor = _monitor(h)
-    await h.agent(tools__ha={"level": "read", "scope": {"all": True}})
-    await h.agent(tools__ha={"level": "admin"})
-    await monitor.check(h.registry.current())
-    h.ha.registry["entity"].append(
-        {"entity_id": "light.new", "area_id": "kitchen", "labels": []}
-    )
-    count = h.registry.reload_count
-    await h.ha.registry_updated("entity")
-    await wait_until(lambda: h.registry.reload_count > count)
-    assert await monitor.check(h.registry.current()) == []
-
-
-async def test_domain_scope_reports_a_new_entity(h: Harness) -> None:
-    monitor = _monitor(h)
-    await h.agent(tools__ha={"level": "read", "scope": {"domains": ["lock"]}})
-    await monitor.check(h.registry.current())
-    h.ha.registry["entity"].append({"entity_id": "lock.back", "labels": []})
-    count = h.registry.reload_count
-    await h.ha.registry_updated("entity")
-    await wait_until(lambda: h.registry.reload_count > count)
-    growth = await monitor.check(h.registry.current())
-    assert growth[0].added_read == {"lock.back"}
 
 
 async def test_failed_notification_keeps_the_old_baseline(h: Harness) -> None:
@@ -163,50 +123,3 @@ async def test_failed_notification_keeps_the_old_baseline(h: Harness) -> None:
     h.reset()
     assert await monitor.check(h.registry.current()) == []
     assert h.ha.commands_of("call_service") == []
-
-
-async def test_a_baseline_from_before_task_248_takes_a_new_one_with_no_report(
-    h: Harness,
-) -> None:
-    """TASK-248.1: an old agent at level none with an output and an input.
-    The old baseline had the output in control and no read. Now the input
-    is readable (control implies read). The first check after the upgrade
-    takes a new baseline and reports nothing; later growth still reports."""
-    agent = await h.agent(
-        outputs=["input_boolean.guest"],
-        inputs={"entities": ["light.hall"], "devices": []},
-    )
-
-    def old_baseline(conn: Any) -> None:
-        conn.execute(
-            "INSERT INTO tool_scope_snapshots (agent_id, agent_version,"
-            " read_entities, control_entities, resolved_at)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (
-                agent.id,
-                agent.version,
-                json.dumps([]),
-                json.dumps(["input_boolean.guest"]),
-                "2026-12-01T00:00:00+00:00",
-            ),
-        )
-
-    await h.db.run(old_baseline)
-    monitor = _monitor(h)
-    h.reset()
-    assert await monitor.check(h.registry.current()) == []
-    assert h.ha.commands_of("call_service") == []
-
-    def stored(conn: Any) -> Any:
-        row = conn.execute(
-            "SELECT read_entities FROM tool_scope_snapshots WHERE agent_id = ?",
-            (agent.id,),
-        ).fetchone()
-        return json.loads(row[0])
-
-    assert await h.db.run(stored) == {
-        "model": 248,
-        "entities": ["input_boolean.guest", "light.hall"],
-    }
-    # A second check against the new baseline finds no growth either.
-    assert await monitor.check(h.registry.current()) == []

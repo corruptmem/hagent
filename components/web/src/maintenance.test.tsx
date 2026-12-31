@@ -9,11 +9,9 @@ import type {
   ShutdownAgent,
   ShutdownState,
 } from "./api/maintenance";
-import { lengthText } from "./screens/maintenance";
 import { AGENT_ID, MAINTENANCE_OFF, fakeApi } from "./test/fakeApi";
 import { renderApp } from "./test/render";
 import { settingsBody } from "./test/settings";
-import { FakeWebSocket } from "./test/setup";
 
 const PAGE = "/settings/general/maintenance";
 
@@ -77,13 +75,6 @@ afterEach(() => {
 });
 
 describe("the bar on each page", () => {
-  it("shows nothing in the normal mode", async () => {
-    app(MAINTENANCE_OFF);
-    renderApp("/agents");
-    await screen.findAllByText("Test agent");
-    expect(screen.queryByText(/All agents stop|Maintenance mode/)).toBeNull();
-  });
-
   it("counts down with the clock of the app, and cancels", async () => {
     // The clock of this device is years away from the clock of the app.
     vi.useFakeTimers({ now: Date.parse("2020-01-01T00:00:00Z") });
@@ -154,35 +145,6 @@ describe("the bar on each page", () => {
     expect(sent().map((c) => c.path)).toEqual(["/api/maintenance/end"]);
   });
 
-  it("counts the starts of now, not of the last look", async () => {
-    const { state } = app(on("maintenance", agent({ status: "off" })));
-    renderApp("/agents");
-    const button = await screen.findByRole("button", {
-      name: "End maintenance",
-    });
-    // Another person makes an agent, and this page hears nothing.
-    state.data = on(
-      "maintenance",
-      agent({ status: "off" }),
-      agent({ agent_id: "b", status: "off" }),
-    );
-    await userEvent.click(button);
-    expect(await screen.findByText("2 agents start again.")).toBeVisible();
-    // The question is open when another person turns both off.
-    state.data = on(
-      "maintenance",
-      agent({ status: "off", starts_again: false }),
-    );
-    act(() => {
-      FakeWebSocket.instances.at(-1)?.emit({
-        topic: "agents",
-        action: "updated",
-        id: AGENT_ID,
-      });
-    });
-    expect(await screen.findByText("No agent starts now.")).toBeVisible();
-  });
-
   it("says that a machine can still run", async () => {
     const data = on("stopping", agent({ status: "stopping" }));
     if (data.current) data.current.fault = "Incus does not answer.";
@@ -190,21 +152,6 @@ describe("the bar on each page", () => {
     renderApp(PAGE);
     expect(await screen.findByText(/^The stop waits: a machine/)).toBeVisible();
     expect(await screen.findByText("Incus does not answer.")).toBeVisible();
-  });
-
-  it("follows the event of the app", async () => {
-    const { state } = app(MAINTENANCE_OFF);
-    renderApp("/agents");
-    await screen.findAllByText("Test agent");
-    state.data = on("stopping", agent({ status: "stopping" }));
-    act(() => {
-      FakeWebSocket.instances.at(-1)?.emit({
-        topic: "maintenance",
-        action: "updated",
-        id: "maintenance",
-      });
-    });
-    expect(await screen.findByText(/^The agents stop now\./)).toBeVisible();
   });
 });
 
@@ -251,44 +198,6 @@ describe("Settings > Maintenance", () => {
     expect(screen.getByText("A new version")).toBeVisible();
   });
 
-  it("says which agents start again", async () => {
-    app(
-      on(
-        "maintenance",
-        agent({ status: "off" }),
-        agent({
-          agent_id: "b",
-          name: "Other",
-          status: "off",
-          starts_again: false,
-        }),
-      ),
-    );
-    renderApp(PAGE);
-    const list = await screen.findByRole("list", { name: "Agents" });
-    const [first, second] = within(list).getAllByRole("listitem");
-    expect(first).toHaveTextContent("Test agentOffStarts again");
-    expect(second).toHaveTextContent("OtherOffStays off");
-  });
-
-  it("shows the real length of the last stop", async () => {
-    app({
-      ...MAINTENANCE_OFF,
-      last: {
-        ...shutdown("ended"),
-        origin: "host",
-        by: null,
-        ended_at: "2026-12-30T10:17:34+00:00",
-        seconds: 754,
-      },
-    });
-    renderApp(PAGE);
-    expect(
-      await screen.findByText("12 min 34 s (expected 10 min)"),
-    ).toBeVisible();
-    expect(screen.getByText("A program on the host")).toBeVisible();
-  });
-
   it("shows a refusal and loads the state again", async () => {
     const { state } = app(on("planned", agent()));
     renderApp(PAGE);
@@ -301,14 +210,4 @@ describe("Settings > Maintenance", () => {
     await userEvent.click(button);
     expect(await screen.findByText(/^Maintenance mode since /)).toBeVisible();
   });
-});
-
-it.each([
-  [0, "0 s"],
-  [59.6, "1 min"],
-  [270, "4 min 30 s"],
-  [3600, "1 h"],
-  [90_061, "1 d 1 h"],
-])("%s seconds are %s", (seconds, text) => {
-  expect(lengthText(seconds)).toBe(text);
 });

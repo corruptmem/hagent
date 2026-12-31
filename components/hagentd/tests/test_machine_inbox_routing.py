@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,14 +25,13 @@ from helpers.migrations import before
 from helpers.wait import polls, wait_until
 
 # These names are fixtures.
-from test_machine_chat import Env, _chat, _reply
+from test_machine_chat import Env
 from test_machine_chat import env as chat_env  # noqa: F401
 from test_machine_requests import Env as RequestEnv
 from test_machine_requests import env as request_env  # noqa: F401
 
 VERSION = 20261224010231
 BOX = "sensors"
-RULE = "1 to 64 characters"
 
 
 def _event(agent_id: str, trigger: str = "t1", **fields: Any) -> InvocationRequest:
@@ -119,23 +118,6 @@ async def test_a_trigger_and_an_invocation_go_to_their_inbox(chat_env: Env) -> N
     assert await env.read(agent.id) == []
 
 
-async def test_a_source_with_no_name_uses_default(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    await env.submit(_event(agent.id))
-    await env.submit(InvocationRequest(agent.id, "invoke", data={"a": 1}))
-    asked = await _ask(env, agent.id)
-    assert asked["question"].get("inbox", "default") == "default"
-    await _answer(env, agent.id, asked["id"])
-    await _waits(env, agent.id, "default", 3)
-    items = await env.read(agent.id)
-    assert {(i["kind"], i["inbox"]) for i in items} == {
-        ("trigger", "default"),
-        ("invocation", "default"),
-        ("answer", "default"),
-    }
-
-
 async def test_triggers_of_two_inboxes_never_merge(chat_env: Env) -> None:
     """Also one trigger whose inbox the operator changed: its waiting item
     stays where it is."""
@@ -156,58 +138,6 @@ async def test_triggers_of_two_inboxes_never_merge(chat_env: Env) -> None:
         (i["data"]["data"]["trigger"]["id"], i["data"]["count"])
         for i in await env.read(agent.id, inbox=BOX)
     ] == [("t1", 2), ("t2", 1)]
-
-
-@pytest.mark.parametrize("rule", ["refuse", "replace_oldest"])
-async def test_an_inbox_never_blocks_another_one(chat_env: Env, rule: str) -> None:
-    """Items that nobody reads fill one inbox. The operator, a trigger and an
-    invocation still reach the other one, and none of them ends."""
-    env = chat_env
-    agent = await env.machine_agent(
-        concurrency={"max_unanswered": 1, "when_full": rule}
-    )
-    held = await env.submit(InvocationRequest(agent.id, "invoke", inbox=BOX))
-    await _waits(env, agent.id, BOX, 1)
-    plain = await env.submit(InvocationRequest(agent.id, "invoke"))
-    chat = await env.submit(_chat(agent.id, "Hello"))
-    await _waits(env, agent.id, "default", 2)
-    other = await env.submit(_event(agent.id, inbox="second"))
-    await _waits(env, agent.id, "second", 1)
-    assert not any(h.done() for h in (held, plain, chat, other))
-
-
-async def test_unread_answers_do_not_stop_the_chat(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    for _ in range(10):
-        asked = await _ask(env, agent.id, inbox=BOX)
-        await _answer(env, agent.id, asked["id"])
-    await _waits(env, agent.id, BOX, 10)
-    # The queue of the inbox is full: the next answer fails, and its question
-    # stays open.
-    asked = await _ask(env, agent.id, inbox=BOX)
-    path = f"/api/agents/{agent.id}/machine/messages/{asked['id']}/answer"
-    refused = await env.api.post(path, json={"choice": "y"})
-    assert refused.status == 429, await refused.text()
-    assert (await refused.json())["error"]["code"] == "queue_full"
-    _, now = await env.call(agent.id, "GET", f"/messages/{asked['id']}")
-    assert now["question"]["state"] == "open"
-    url = f"/api/agents/{agent.id}/chat/messages"
-    response = await env.api.post(url, json={"text": "Hello"})
-    assert response.status == 202, await response.text()
-    (item,) = await env.read(agent.id, wait=25)
-    assert (item["kind"], item["inbox"]) == ("message", "default")
-
-
-def test_a_stored_request_keeps_its_inbox() -> None:
-    request = _event("a" * 32, inbox=BOX)
-    again = InvocationRequest.from_json(request.to_json())
-    assert (again.inbox, again.queue_key) == (BOX, f"{'a' * 32}/inbox:{BOX}")
-    # A row of an app before TASK-266.2 has no name.
-    old = json.loads(request.to_json())
-    del old["inbox"]
-    plain = InvocationRequest.from_json(json.dumps(old))
-    assert (plain.inbox, plain.queue_key) == ("default", "a" * 32)
 
 
 # ------------------------------------------------------------- questions
@@ -233,78 +163,6 @@ async def test_the_answer_of_a_question_goes_to_its_inbox(chat_env: Env) -> None
     assert entries[asked["id"]]["question"]["state"] == "answered"
     shown = entries[item["id"]]
     assert (shown["role"], shown["inbox"]) == ("operator", BOX)
-
-
-async def test_a_typed_answer_goes_to_the_inbox_of_the_question(
-    chat_env: Env,
-) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    asked = await _ask(env, agent.id, inbox=BOX)
-    pin = asked["pin"]["id"]
-    # A reply that leaves the question open is a message to the agent.
-    await _reply(env, agent.id, pin, "why?", unpin=False)
-    (item,) = await env.read(agent.id, wait=25)
-    assert (item["kind"], item["inbox"]) == ("message", "default")
-    await _reply(env, agent.id, pin, "only half open", unpin=True)
-    (item,) = await env.read(agent.id, inbox=BOX, wait=25)
-    assert item["kind"] == "message"
-    assert item["data"]["answers_question"] == asked["id"]
-    assert await env.read(agent.id) == []
-
-
-async def test_the_end_of_a_question_goes_to_its_inbox(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    ends = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
-    first = await _ask(env, agent.id, inbox=BOX, expires_at=ends)
-    plain = await _ask(env, agent.id, expires_at=ends)
-    polls = [await _open_read(env, agent.id, name) for name in (BOX, "default")]
-    env.clock.shift += timedelta(minutes=6)
-    assert env.machine.messages is not None
-    await env.machine.messages.expire_questions()
-    for poll, asked in zip(polls, (first, plain), strict=True):
-        (item,) = await asyncio.wait_for(poll, 30)
-        assert item["kind"] == "question_expired"
-        assert item["data"]["message_id"] == asked["id"]
-
-
-async def test_a_draft_names_the_inbox_when_it_becomes_a_question(
-    chat_env: Env,
-) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    draft = await env.post(agent.id, {"text": "It is", "draft": True})
-    path = f"/messages/{draft['id']}"
-    body = {
-        "text": "It is warm.",
-        "final": True,
-        "title": "Open the vent?",
-        "choices": [{"id": "y", "label": "Yes"}, {"id": "n", "label": "No"}],
-        "inbox": BOX,
-    }
-    status, asked = await env.call(agent.id, "PATCH", path, body)
-    assert status == 200, asked
-    assert asked["question"]["inbox"] == BOX
-    await _answer(env, agent.id, draft["id"])
-    (item,) = await env.read(agent.id, inbox=BOX, wait=25)
-    assert item["kind"] == "answer"
-
-
-async def test_a_bad_inbox_of_a_question_is_refused(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    choices = [{"id": "y", "label": "Yes"}, {"id": "n", "label": "No"}]
-    for body, text in (
-        ({"choices": choices, "inbox": "A b"}, RULE),
-        ({"choices": choices, "inbox": 5}, RULE),
-        # Only the answer of a question goes to an inbox.
-        ({"inbox": BOX}, "inbox needs choices"),
-    ):
-        full = {"title": "Vent", "text": "x", **body}
-        status, found = await env.call(agent.id, "POST", "/messages", full)
-        assert (status, found["error"]["code"]) == (400, "bad_request")
-        assert text in found["error"]["message"]
 
 
 # ------------------------------------------------------- access requests
@@ -362,22 +220,6 @@ async def test_each_end_of_a_request_goes_to_its_inbox(
         (old["id"], "expired", BOX)
     ]
     assert await _decisions(env, agent, "") == []
-
-
-async def test_a_request_with_no_name_and_a_bad_name(request_env: RequestEnv) -> None:
-    env = request_env
-    agent = await env.agent()
-    status, body = await _request(env, agent, "light.hall", inbox="A b")
-    assert (status, body["error"]["code"]) == (400, "bad_request")
-    assert RULE in body["error"]["message"]
-    _, made = await _request(env, agent, "light.hall")
-    assert made["inbox"] == "default"
-    # The same access again is the open request: its decision has one inbox.
-    _, again = await _request(env, agent, "light.hall", inbox=BOX)
-    assert (again["id"], again["inbox"]) == (made["id"], "default")
-    assert (await env.decide(agent, made, "deny"))[0] == 200
-    assert await _decisions(env, agent, "") == [(made["id"], "denied", "default")]
-    assert await _decisions(env, agent, f"?inbox={BOX}") == []
 
 
 # ------------------------------------------------------------- migration

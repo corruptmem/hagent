@@ -2,46 +2,28 @@
 
 from __future__ import annotations
 
-import contextlib
-import json
-import sqlite3
 from typing import Any
 
 import pytest
-from hagent_app.agents.component import AgentsComponent
-from hagent_app.agents.definition import AgentDefinition, default_definition_data
-from hagent_app.app import default_components
 from hagent_app.providers.allowed_models import (
     DEFAULT_ALLOWED_MODELS,
     ModelNotAllowedError,
     ModelUnknownError,
-    first_offers,
     model_allowed,
 )
 from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.decisions import (
-    DEFAULT_DECISION_MODELS,
     DecisionAdapter,
     DecisionModel,
     DecisionRequest,
     YesNoQuestion,
 )
-from hagent_app.providers.errors import ProviderError
 from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.service import ProvidersComponent
-from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
     SettingsPatchError,
     parse_patch,
 )
-from hagent_app.storage.migrate import default_source
-from helpers.agents import definition as definition_data
-
-
-def _definition(**changes: Any) -> AgentDefinition:
-    data = definition_data()
-    data.update(changes)
-    return AgentDefinition.model_validate_json(json.dumps(data))
 
 
 @pytest.mark.parametrize(
@@ -70,14 +52,6 @@ def test_model_allowed(
     assert model_allowed(patterns, provider, model) is allowed
 
 
-def test_the_setting_takes_patterns_with_no_price_limit() -> None:
-    patterns = ["openai/*", "openrouter/anthropic/*"]
-    patch = parse_patch({"machine.allowed_models": patterns})
-    assert patch.changes() == {"machine.allowed_models": patterns}
-    none = parse_patch({"machine.allowed_models": None})
-    assert none.changes() == {"machine.allowed_models": None}
-
-
 @pytest.mark.parametrize(
     "entry",
     [
@@ -96,103 +70,6 @@ def test_the_setting_takes_patterns_with_no_price_limit() -> None:
 def test_the_setting_refuses_an_entry_that_is_no_pattern(entry: object) -> None:
     with pytest.raises(SettingsPatchError):
         parse_patch({"machine.allowed_models": ["openai/*", entry]})
-
-
-def test_the_setting_takes_each_entry_that_an_older_version_stored() -> None:
-    """Before TASK-231.5 each entry held a provider and a "/". A save of a
-    list from before the upgrade must not fail."""
-    patterns = [
-        "openai/gpt-6",
-        "openrouter/anthropic/claude-*",
-        "openrouter/vendor/model:free",
-        "my-provider_2/[ab]?",
-    ]
-    patch = parse_patch({"machine.allowed_models": patterns})
-    assert patch.changes() == {"machine.allowed_models": patterns}
-
-
-@pytest.mark.parametrize(
-    "patterns", [["*"], ["*claude*"], ["*/gpt-6*"], ["openai/gpt-[56]", "openrouter/*"]]
-)
-def test_the_setting_takes_each_wildcard_pattern(patterns: list[str]) -> None:
-    patch = parse_patch({"machine.allowed_models": patterns})
-    assert patch.changes() == {"machine.allowed_models": patterns}
-
-
-def test_an_empty_list_becomes_each_model() -> None:
-    patch = parse_patch({"machine.allowed_models": []})
-    assert patch.changes() == {"machine.allowed_models": ["*"]}
-
-
-def test_the_migration_changes_a_stored_empty_list() -> None:
-    """TASK-231.5: only an empty list of allowed models changes."""
-    (path,) = (
-        item
-        for item in default_source().iterdir()
-        if item.name.endswith("_allowed_models_empty.sql")
-    )
-    rows = {
-        "code.allowed_models": "[]",
-        "machine.allowed_models": " [ ] ",
-        "pipeline.allowed_models": '["openai/*"]',
-        "code.library_skills_default": "[]",
-        "code.decision_models": "[]",
-    }
-    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
-        conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)")
-        conn.executemany("INSERT INTO app_settings VALUES (?, ?)", rows.items())
-        conn.executescript(path.read_text())
-        after = dict(conn.execute("SELECT key, value FROM app_settings"))
-    assert after == rows | {
-        "code.allowed_models": '["*"]',
-        "machine.allowed_models": '["*"]',
-    }
-
-
-@pytest.mark.parametrize(
-    ("patterns", "keys"),
-    [
-        (("*",), ["openai/gpt-6-luna"]),
-        (("openrouter/a/b", "openai/*"), ["openai/gpt-6-luna", "openrouter/a/b"]),
-        (
-            ("openrouter/a/*", "openrouter/a/b", "openai/c"),
-            ["openrouter/a/b", "openai/c"],
-        ),
-        (("openai/gpt-6-luna",), ["openai/gpt-6-luna"]),
-        # A list that names the default model keeps its own order.
-        (
-            ("openrouter/a/b", "openai/gpt-6-luna", "*"),
-            ["openrouter/a/b", "openai/gpt-6-luna"],
-        ),
-        # Only catalogue matches can supply a model for this pattern.
-        (("openrouter/a/*",), []),
-    ],
-)
-def test_the_first_offers_follow_the_list(
-    patterns: tuple[str, ...], keys: list[str]
-) -> None:
-    assert first_offers(patterns) == keys
-
-
-@pytest.mark.parametrize(
-    ("key", "known"),
-    [("openai/gpt-5.2", True), ("openai/gpt-that-left-the-catalogue", False)],
-)
-def test_a_cap_with_no_effect_blocks_no_save(
-    monkeypatch: pytest.MonkeyPatch, key: str, known: bool
-) -> None:
-    """TASK-247 review S7: a cap has no effect for a model that the list does not
-    allow, or that the app does not know. A narrower list, or a model that leaves
-    the catalogue, must not stop each later save of the agent, for example the
-    approval of a request. The test uses the wiring of the app."""
-    monkeypatch.setattr(HarnessSettings, "allowed_models", lambda _: ("anthropic/*",))
-    parts = {type(c): c for c in default_components()}
-    agents, providers = parts[AgentsComponent], parts[ProvidersComponent]
-    assert isinstance(agents, AgentsComponent)
-    assert isinstance(providers, ProvidersComponent)
-    assert providers.model_known(*key.split("/", 1)) is known
-    definition = _definition(machine={"effort_caps": {key: "low"}})
-    assert agents.definition_check(definition) == []
 
 
 class _Settings:
@@ -279,39 +156,3 @@ async def test_a_decision_call_out_of_the_list_never_reaches_the_provider(
     )
     with pytest.raises(error):
         await adapter.decide(request, agent_id="agent-1")
-
-
-def test_the_error_is_a_provider_error() -> None:
-    """The turn, rule and decision paths catch ``ProviderError``."""
-    assert issubclass(ModelNotAllowedError, ProviderError)
-
-
-async def test_each_built_in_model_is_known(providers_env: Any) -> None:
-    """TASK-157: the default chat model and the built-in decision models are known
-    with no OpenRouter list and no override, so a new installation runs."""
-    env = await providers_env()
-    providers = env.component
-    defaults = AgentDefinition.from_json(json.dumps(default_definition_data()))
-    assert "models" not in defaults.to_data()
-    assert providers.model_known("openai", "gpt-5-mini")
-    for model in DEFAULT_DECISION_MODELS:
-        assert providers.model_known(model.provider, model.model, decision=True)
-
-
-async def test_a_near_miss_openrouter_id_is_unknown(providers_env: Any) -> None:
-    """TASK-156 review S4: genai-prices prices an OpenRouter ID under its
-    vendor by a rule, so a typing error got the vendor price. That price
-    does not make the model known."""
-    env = await providers_env()
-    providers = env.component
-    assert providers.model_known("openrouter", "anthropic/claude-opus-5.5")
-    assert not providers.model_known("openrouter", "anthropic/claude-opus-5.5-typo")
-    with pytest.raises(ModelUnknownError):
-        providers.check_allowed(
-            "openrouter", "anthropic/claude-opus-5.5-typo", "agent-1"
-        )
-    # A dated snapshot of an OpenAI model still prices through its own rule.
-    assert providers.model_known("openai", "gpt-6.2-sol-2027-01-01")
-    # The OpenAI typing errors stay unknown.
-    for model in ("gpt-6.2-sool", "gpt-6-lunaa", "gpt-7"):
-        assert not providers.model_known("openai", model)

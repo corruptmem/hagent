@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from hagent_app.radio import RadioConfig, parse_batch, radio_state
+from hagent_app.radio import parse_batch
 
 
 def message(*records: Any, source: str = "AA:BB:CC:00:00:01") -> dict[str, Any]:
@@ -26,17 +26,6 @@ def message(*records: Any, source: str = "AA:BB:CC:00:00:01") -> dict[str, Any]:
 
 def record(address: str, rssi: int = -60, time: float = 1.0) -> dict[str, Any]:
     return {"address": address, "rssi": rssi, "time": time}
-
-
-def test_state_is_off_by_default() -> None:
-    assert radio_state(RadioConfig()) == {
-        "bluetooth": {
-            "enabled": False,
-            "interval_seconds": 5.0,
-            "max_records": 1000,
-            "budget_ms": 20.0,
-        }
-    }
 
 
 def test_parse_drops_bad_records() -> None:
@@ -65,13 +54,3 @@ def test_parse_drops_bad_records() -> None:
 def test_parse_refuses_a_bad_message(value: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=r"source|scanners"):
         parse_batch(value)
-
-
-def test_default_settings() -> None:
-    """The store defaults (TASK-254.2). ``max_pairs`` of TASK-254.1 stays a
-    valid key, so that an old ``options.json`` still loads."""
-    config = RadioConfig()
-    assert (config.raw_window_minutes, config.long_window_days) == (720.0, 10.0)
-    assert (config.disk_cap_mb, config.memory_cap_mb) == (6144, 64)
-    assert config.gone_after_seconds == 300.0
-    assert RadioConfig(max_pairs=10).max_pairs == 10

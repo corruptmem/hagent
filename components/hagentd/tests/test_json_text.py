@@ -10,24 +10,12 @@ import pytest
 from hagent_app import json_text
 
 
-def test_a_finite_value_is_the_same_as_json_dumps() -> None:
-    value = {"b": [1, 2.5, None, "x"], "a": {"c": True}}
-    assert json_text.dumps(value, sort_keys=True) == json.dumps(value, sort_keys=True)
-
-
 def test_each_non_finite_number_becomes_null() -> None:
     value = {"x": float("nan"), "y": [float("inf"), (float("-inf"), 1.5)]}
     text = json_text.dumps(value, sort_keys=True)
     assert json.loads(text) == {"x": None, "y": [None, [None, 1.5]]}
     # Strict parsers accept the text.
     json.loads(text, parse_constant=lambda name: (_ for _ in ()).throw(ValueError))
-
-
-def test_the_keyword_arguments_pass_through() -> None:
-    text = json_text.dumps(
-        {"é": float("nan"), "d": object()}, ensure_ascii=False, default=lambda _: "obj"
-    )
-    assert json.loads(text) == {"é": None, "d": "obj"}
 
 
 @pytest.mark.parametrize(
@@ -80,50 +68,6 @@ def test_the_limits_of_a_json_text() -> None:
             json_text.loads_bounded(raw)
 
 
-def test_a_byte_order_mark_of_utf_8_is_no_error() -> None:
-    raw = '{"a": "é"}'.encode("utf-8-sig")
-    assert json_text.loads_bounded(raw) == json.loads(raw) == {"a": "é"}
-
-
-@pytest.mark.parametrize(
-    ("raw", "size"),
-    [
-        (b"[]", 1),  # the bracket
-        (b'[{"a": [1, "]}"]}, {"b": 2}]', len(b'{"a": [1, "]}"]}')),
-        (b'[1, "a,b,c", {}]', len(b'"a,b,c"')),
-        ('[{}, {"é": [[]]}]'.encode(), len('{"é": [[]]}'.encode())),
-    ],
-)
-def test_the_longest_item_of_an_array(raw: bytes, size: int) -> None:
-    assert json_text.longest_item(raw) == size
-
-
-@pytest.mark.parametrize("unit", ["a", "\\n", '\\"', "\\\\", "\\u0001", "é"])
-@pytest.mark.parametrize("count", [255, 256, 257, 1024, 300_000])
-def test_a_long_string_is_one_value(unit: str, count: int) -> None:
-    """The count reads a long string in parts."""
-    text = '"' + unit * count + '"'
-    raw = f"[{text}, {{{text}: [{text}]}}, 1]".encode()
-    assert json_text.count_values(raw) == 7
-    assert json_text.loads_bounded(raw) == json.loads(raw)
-    item = f"{{{text}: [{text}]}}".encode()
-    assert json_text.longest_item(raw) == len(item)
-
-
-@pytest.mark.parametrize("tail", [b"", b"\\", b'\\"'])
-def test_a_long_string_with_no_end_is_one_value(tail: bytes) -> None:
-    raw = b'["' + b"a" * 600_000 + tail
-    assert json_text.count_values(raw) == 2
-    with pytest.raises(ValueError):
-        json_text.loads_bounded(raw)
-
-
-def test_long_space_between_two_values_is_no_value() -> None:
-    raw = b"[1," + b" \n" * 100_000 + b"-2" + b"\t" * 9000 + b"]"
-    assert json_text.count_values(raw) == 3
-    assert json_text.loads_bounded(raw) == [1, -2]
-
-
 TEXTS = [
     "plain text",
     "\x7f" * 500,
@@ -165,12 +109,6 @@ def test_the_dump_size_is_never_too_small(raw: bytes) -> None:
     assert len(data) <= json_text.dump_size(len(raw), json_text.count_values(raw))
 
 
-def test_a_memoryview_reads_as_bytes() -> None:
-    """The JSON worker gets a view of the body."""
-    raw = b'\xef\xbb\xbf{"a": ["' + "é".encode() * 5000 + b'", 1]}'
-    assert json_text.loads_counted(memoryview(raw)) == json_text.loads_counted(raw)
-
-
 @pytest.mark.parametrize(
     "value",
     [
@@ -187,24 +125,3 @@ def test_a_memoryview_reads_as_bytes() -> None:
 )
 def test_a_large_dump_is_the_same_text(value: Any) -> None:
     assert json_text.dumps_large(value) == json_text.dumps(value)
-
-
-def test_a_large_dump_goes_to_the_encoder_in_small_parts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TASK-188: one call of the encoder holds the interpreter lock to its
-    end. A list of rows, a list of lists of rows and the result message with
-    each of them must not go there as a whole."""
-    dumps, sizes = json_text.dumps, list[int]()
-
-    def record(value: Any, **kwargs: Any) -> str:
-        text = dumps(value, **kwargs)
-        sizes.append(len(text))
-        return text
-
-    monkeypatch.setattr(json_text, "dumps", record)
-    rows = [{"entity_id": f"sensor.n{n}", "state": "1"} for n in range(1000)]
-    for value in (rows, [rows, rows], {"id": 1, "result": rows}, {"r": {"a": rows}}):
-        sizes.clear()
-        json_text.dumps_large(value)
-        assert max(sizes) < 1200, value

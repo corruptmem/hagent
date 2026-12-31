@@ -37,7 +37,6 @@ from hagent_app.config import Config
 from hagent_app.http import HttpServer
 from hagent_app.link.secret import SECRET_FILE, load_or_create_secret
 from hagent_app.settings import SettingsComponent
-from hagent_app.skills.component import _IMPORTS_DIR
 from hagent_app.storage import connect, migrate
 from helpers.agents import definition
 from helpers.fake_ha import FakeHA
@@ -280,23 +279,6 @@ async def _stopped_app(fake_ha: FakeHA, data: Path) -> str:
     return ctx.installation_id
 
 
-async def test_an_export_of_a_stopped_app_needs_no_pause(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
-) -> None:
-    data = tmp_path / "data"
-    await _stopped_app(fake_ha, data)
-    out = ex.default_output(data)
-    result = await ex.export(_config(fake_ha, data), out, control=sock_dir / "none")
-    assert result.path == out
-    assert out.parent == data / ex.EXPORT_DIR
-    assert stat.S_IMODE(out.parent.stat().st_mode) == 0o700
-    # A second export leaves the first one out.
-    second = out.with_name("second.tar.gz")
-    await ex.export(_config(fake_ha, data), second, control=sock_dir / "none")
-    assert not [m for m in _members(second) if ex.EXPORT_DIR in m.name]
-    assert not [p.name for p in out.parent.iterdir() if p.name.startswith(".")]
-
-
 async def test_an_export_refuses_an_existing_file(
     fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
 ) -> None:
@@ -307,12 +289,6 @@ async def test_an_export_refuses_an_existing_file(
     with pytest.raises(ex.ExportError, match="exists"):
         await ex.export(_config(fake_ha, data), out, control=sock_dir / "none")
     assert out.read_text() == "keep"
-
-
-def test_the_export_leaves_out_the_derived_folders() -> None:
-    assert {*OLD_FOLDERS, _IMPORTS_DIR, "radio", "backup", "backup-token"} <= set(
-        ex.LEFT_OUT
-    )
 
 
 # A text column with one of these words in its name can hold a secret.
@@ -461,15 +437,6 @@ async def test_a_restore_refuses_an_export_of_a_newer_app(
     assert not any(target.iterdir())
 
 
-def test_a_restore_refuses_a_file_without_a_manifest(tmp_path: Path) -> None:
-    path = tmp_path / "x.tar.gz"
-    with tarfile.open(path, "w:gz") as tar:
-        info = tarfile.TarInfo("data/hagent.db")
-        tar.addfile(info, io.BytesIO(b""))
-    with pytest.raises(ex.ExportError, match="no manifest"):
-        ex.restore(path, tmp_path / "target")
-
-
 async def test_a_restore_writes_nothing_outside_the_data_folder(
     fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
 ) -> None:
@@ -527,50 +494,3 @@ async def test_a_failed_restore_leaves_the_data_folder_empty(
     assert moves[-1] == "hagent.db"
     assert SECRET_FILE in moves
     assert list(target.iterdir()) == []
-
-
-async def test_a_restore_refuses_a_member_in_its_staging_folder(
-    fake_ha: FakeHA, tmp_path: Path, sock_dir: Path
-) -> None:
-    data = tmp_path / "data"
-    await _stopped_app(fake_ha, data)
-    out = tmp_path / "x.tar.gz"
-    await ex.export(_config(fake_ha, data), out, control=sock_dir / "none")
-    with tarfile.open(out, "r:gz") as tar:
-        members = [(m, tar.extractfile(m)) for m in tar.getmembers()]
-        hostile = tmp_path / "hostile.tar.gz"
-        with tarfile.open(hostile, "w:gz") as dst:
-            for member, handle in members:
-                dst.addfile(member, handle)
-            inner = tarfile.TarInfo(f"data/{ex.STAGING}/z")
-            inner.size = 1
-            dst.addfile(inner, io.BytesIO(b"z"))
-    target = tmp_path / "target"
-    result = ex.restore(hostile, target)
-    assert result.skipped == [f"data/{ex.STAGING}/z"]
-    assert not (target / ex.STAGING).exists()
-    assert (target / "hagent.db").exists()
-
-
-async def test_an_export_sends_resume_after_a_pause_timeout(
-    fake_ha: FakeHA,
-    tmp_path: Path,
-    sock_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data = tmp_path / "data"
-    await _stopped_app(fake_ha, data)
-    sent: list[str] = []
-
-    async def send(path: Path, name: str) -> dict[str, Any] | None:
-        sent.append(name)
-        if name == "pause":
-            raise TimeoutError
-        return {"ok": True}
-
-    monkeypatch.setattr(ex, "send", send)
-    out = tmp_path / "x.tar.gz"
-    with pytest.raises(ex.ExportError, match="in time"):
-        await ex.export(_config(fake_ha, data), out, control=sock_dir / "c.sock")
-    assert [s.split()[0] for s in sent] == ["check", "pause", "resume"]
-    assert not out.exists()

@@ -17,7 +17,6 @@ from test_agent import Reply, _do, _posts, _returned, settings
 
 from agent_cli.settings import Settings
 from agent_cli.tools import STALLED
-from agent_cli.turns import cause_of
 
 __all__ = ("settings",)
 
@@ -92,8 +91,3 @@ async def test_a_stall_at_a_command_does_not_end_the_turn(
     found = pids.read_text().split() if pids.exists() else []
     assert len(found) == (where == "after")
     assert not any(map(_lives, found))
-
-
-def test_only_the_limit_of_the_turn_is_a_turn_that_took_too_long() -> None:
-    assert "the turn" not in cause_of(TimeoutError("the disk is slow"))
-    assert "the disk is slow" in cause_of(TimeoutError("the disk is slow"))

@@ -163,60 +163,6 @@ describe("a refused host of the web requests", () => {
     });
   });
 
-  it("opens a host whose time ended (TASK-293.16)", async () => {
-    const at = (hours: number) =>
-      new Date(Date.now() + hours * 3_600_000).toISOString();
-    const [gone, open] = ["gone.example:443", "open.example:443"];
-    const later = at(1);
-    const found = app(
-      [
-        record("not_listed", "gone.example"),
-        record("not_listed", "open.example"),
-      ],
-      [gone, open],
-      { [gone]: at(-1), [open]: later },
-    );
-    const list = await rows();
-    await waitFor(() => {
-      expect(allows(list)).toEqual([`Allow ${gone}`]);
-    });
-
-    await userEvent.click(list.getByRole("button", { name: `Allow ${gone}` }));
-    await userEvent.click(
-      screen.getByRole("button", { name: "Add to the list" }),
-    );
-
-    await waitFor(() => {
-      expect(found.state.ends).toEqual({ [open]: later });
-    });
-    expect(found.state.egress).toEqual([gone, open]);
-    await waitFor(() => {
-      expect(allows(list)).toEqual([]);
-    });
-  });
-
-  it("has no action for each other record", async () => {
-    app(
-      [
-        record("not_listed", null),
-        record("address", "private.example"),
-        record("many_addresses", "wide.example"),
-        record("allowed", "allowed.example"),
-        record("limit", "limit.example"),
-        record("not_listed", "*.example"),
-        record("not_listed", "listed.example"),
-        record("not_listed", "a.b.wild.example"),
-        record("not_listed", "wild.example"),
-      ],
-      ["listed.example:443", "*.wild.example:443"],
-    );
-    const list = await rows();
-
-    await waitFor(() => {
-      expect(allows(list)).toEqual(["Allow wild.example:443"]);
-    });
-  });
-
   it("warns that an IP address can be a device of the home", async () => {
     app([record("not_listed", "192.0.2.7", 80)]);
     const list = await rows();

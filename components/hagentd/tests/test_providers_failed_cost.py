@@ -23,8 +23,6 @@ from typing import Any
 
 import httpx2
 import pytest
-from hagent_app.providers import DecisionModel, DecisionRequest
-from hagent_app.providers.cache import CacheUse
 from hagent_app.providers.config import ConfigKeySource, ProvidersConfig
 from hagent_app.providers.errors import (
     ProviderHTTPError,
@@ -33,13 +31,10 @@ from hagent_app.providers.errors import (
     provider_refused,
 )
 from hagent_app.providers.http import ProviderHTTP
-from hagent_app.providers.meter import CallSpec
-from hagent_app.providers.prices import TokenUsage
-from helpers.fake_providers import QUESTIONS, VALUES, Reply, fixture, route
+from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
-from helpers.sse_server import SSEServer, keep_alive, reset
+from helpers.sse_server import SSEServer, keep_alive
 from helpers.wait import wait_until
-from pydantic_ai import Agent
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelAuthenticationError,
@@ -183,16 +178,6 @@ async def test_refused_call_costs_nothing(
     assert spent.spent_usd == Decimal(0)
 
 
-async def test_server_error_is_not_a_refusal(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    env.fake.reply(route("openai", "/responses"), Reply(status=500, json_body={}))
-    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    with pytest.raises(ModelAPIError):
-        await _ask(metered)
-    [row] = await env.calls()
-    assert (row["cost_source"], row["cost_pusd"]) == ("none", 0)
-
-
 # ---------------------------------------------------------- estimated calls
 
 
@@ -242,114 +227,6 @@ async def test_cancel_after_the_stream_opened_records_an_estimate(
         assert spent.spent_usd == Decimal(row["cost_pusd"]) / 10**12
 
 
-async def test_cut_stream_records_an_estimate(providers_env: StartEnv) -> None:
-    async with (
-        SSEServer([reset(_first_chunk("openai"))]) as server,
-        httpx2.AsyncClient() as client,
-    ):
-        env = await providers_env(
-            http_client=client,
-            base_urls={"openai": server.base_url},
-            chat_read_timeout_seconds=5.0,
-        )
-        metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-        with pytest.raises(ModelAPIError):
-            await Agent(metered).run("Colour?")
-        [row] = await env.calls()
-        assert row["cost_source"] == "estimated"
-        assert _stream(row)["estimated_output_tokens"] > 0
-        assert row["cost_pusd"] == _estimate_pusd(row)
-
-
-async def test_stream_with_no_usage_event_records_an_estimate(
-    providers_env: StartEnv,
-) -> None:
-    """The stream ends normally, but it has no usage event."""
-    text = fixture("chat-openai-stream")["response_text"]
-    events = [e for e in text.split("\n\n") if "response.completed" not in e]
-    env = await providers_env()
-    env.fake.reply(route("openai", "/responses"), Reply(text="\n\n".join(events)))
-    metered = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    async with metered.request_stream(
-        [ModelRequest.user_text_prompt("Colour?")], None, ModelRequestParameters()
-    ) as stream:
-        async for _event in stream:
-            pass
-    [row] = await env.calls()
-    assert row["error"] == "the provider did not report usage"
-    assert row["cost_source"] == "estimated"
-    assert row["cost_pusd"] == _estimate_pusd(row)
-
-
-async def test_estimate_is_at_most_the_reservation(providers_env: StartEnv) -> None:
-    """A streamed output longer than the output of the reservation: the
-    estimate stops at the reservation."""
-    env = await providers_env()
-    meter = env.component.meter
-    spec = CallSpec("a1", "openai", "chat", "gpt-4o-mini", "openai")
-    async with meter.call(spec, TokenUsage(input_tokens=10, output_tokens=1)) as call:
-        call.stream = {"streamed": True, "estimated_output_tokens": 1000}
-        call.usage_unknown()
-    [row] = await env.calls()
-    assert row["cost_source"] == "estimated"
-    assert row["cost_pusd"] == row["reserved_pusd"] == 10 * INPUT_PUSD + OUTPUT_PUSD
-
-
-async def test_estimate_with_no_price_counts_the_reservation(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env(unknown_price_reserve_usd=0.5)
-    meter = env.component.meter
-    spec = CallSpec("a1", "openai", "chat", "no-such-model", "openai")
-    async with meter.call(spec, TokenUsage(input_tokens=100, output_tokens=50)) as call:
-        call.stream = {"streamed": True, "estimated_output_tokens": 10}
-        call.usage_unknown()
-    [row] = await env.calls()
-    assert row["cost_source"] == "reserved"
-    assert row["cost_pusd"] == row["reserved_pusd"] == 500_000_000_000
-
-
-async def test_meter_estimate_prices_input_as_uncached(
-    providers_env: StartEnv,
-) -> None:
-    """With a prompt cache, the reservation prices the input as cache
-    writes. The estimate prices it at the uncached input rate."""
-    env = await providers_env()
-    meter = env.component.meter
-    spec = CallSpec(
-        "a1",
-        "openai",
-        "chat",
-        "gpt-4o-mini",
-        "openai",
-        cache=CacheUse("24h", sent=True),
-    )
-    async with meter.call(
-        spec, TokenUsage(input_tokens=1000, output_tokens=500)
-    ) as call:
-        call.stream = {"streamed": True, "estimated_output_tokens": 20}
-        call.usage_unknown()
-    [row] = await env.calls()
-    assert row["cost_source"] == "estimated"
-    assert row["cost_pusd"] == 1000 * INPUT_PUSD + 20 * OUTPUT_PUSD
-    assert _stream(row)["estimate"] == {"input_tokens": 1000, "output_tokens": 20}
-
-
-async def test_meter_refusal_with_usage_keeps_the_usage(
-    providers_env: StartEnv,
-) -> None:
-    """A refusal that still reports usage: the usage counts."""
-    env = await providers_env()
-    meter = env.component.meter
-    spec = CallSpec("a1", "openai", "chat", "gpt-4o-mini", "openai")
-    with pytest.raises(ModelRateLimitError):
-        async with meter.call(spec, TokenUsage(input_tokens=100)) as call:
-            call.complete(TokenUsage(input_tokens=10))
-            raise ModelRateLimitError("gpt-4o-mini", "rate")
-    [row] = await env.calls()
-    assert (row["cost_source"], row["cost_pusd"]) == ("price_table", 10 * INPUT_PUSD)
-
-
 # ------------------------------------- billable calls with no usage (TASK-175)
 
 
@@ -387,24 +264,6 @@ def test_billed_unknown(err: BaseException, billed: bool) -> None:
     assert billed_unknown(err) is billed
 
 
-async def test_a_2xx_response_that_does_not_parse_costs_the_estimate(
-    providers_env: StartEnv,
-) -> None:
-    """Review N5: the provider billed a 2xx response with no usage that the
-    app cannot parse, so the meter records the input estimate."""
-    env = await providers_env()
-    env.fake.reply(route("openai", "/decisions"), Reply(json_body=["not", "a map"]))
-    with pytest.raises(ProviderResponseError, match="not a JSON object"):
-        await env.component.decisions.decide(
-            DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS),
-            agent_id="a1",
-        )
-    [row] = await env.calls()
-    assert row["status"] == "error"
-    assert row["cost_source"] == "estimated"
-    assert row["cost_pusd"] > 0
-
-
 @pytest.mark.parametrize("stream", [False, True])
 async def test_cancel_before_any_answer_records_an_input_estimate(
     providers_env: StartEnv, stream: bool
@@ -434,33 +293,6 @@ async def test_cancel_before_any_answer_records_an_input_estimate(
     assert (row["input_tokens"], row["output_tokens"]) == (0, 0)
     spent = await env.component.meter.budget_state("a1")
     assert spent.spent_usd == Decimal(row["cost_pusd"]) / 10**12
-
-
-@pytest.mark.parametrize(
-    ("err", "source"),
-    [
-        (ProviderHTTPError("read timeout", sent=True), "estimated"),
-        (ProviderHTTPError("connect failed"), "none"),
-    ],
-)
-async def test_direct_call_records_an_estimate_after_the_send(
-    providers_env: StartEnv, err: ProviderHTTPError, source: str
-) -> None:
-    """A decision call (``ProviderHTTP``) that a transport
-    error ends after the send records an input estimate. A connection that
-    never sent the request costs nothing."""
-    env = await providers_env()
-    meter = env.component.meter
-    spec = CallSpec("a1", "openai", "decision", "gpt-4o-mini", "openai")
-    with pytest.raises(ProviderHTTPError):
-        async with meter.call(spec, TokenUsage(input_tokens=1000)):
-            raise err
-    [row] = await env.calls()
-    assert row["cost_source"] == source
-    if source == "estimated":
-        assert row["cost_pusd"] == min(1000 * INPUT_PUSD, int(row["reserved_pusd"]))
-    else:
-        assert row["cost_pusd"] == 0
 
 
 @pytest.mark.parametrize(

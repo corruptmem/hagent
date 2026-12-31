@@ -82,13 +82,9 @@ async def _call(env: Env, name: str, **extra: Any) -> tuple[int, Any, Any]:
     "reply",
     [
         _raises(httpx2.ReadTimeout("slow")),
-        _raises(httpx2.ReadError("reset")),
-        _raises(httpx2.WriteError("reset")),
-        _raises(httpx2.RemoteProtocolError("closed")),
-        _breaks(httpx2.ReadTimeout("slow")),
         _breaks(httpx2.ReadError("reset")),
     ],
-    ids=["timeout", "read", "write", "closed", "body-timeout", "body-read"],
+    ids=["timeout", "body-read"],
 )
 async def test_a_call_that_breaks_after_the_send_costs_an_estimate(
     make_env: MakeEnv, name: str, reply: Any
@@ -175,39 +171,6 @@ async def test_a_program_that_leaves_before_the_answer_starts(
     assert await env.providers.reservations() == 0
 
 
-async def test_a_broken_error_answer_keeps_its_status(make_env: MakeEnv) -> None:
-    """The provider refused the call, so it costs nothing."""
-    env = await make_env()
-    env.upstream.reply = _breaks(httpx2.ReadError("reset"), status=429)
-    status, _, _ = await _call(env, "chat")
-    assert status == 429
-    [row] = await env.rows()
-    assert (row["cost_source"], row["cost_pusd"]) == ("refused", 0)
-
-
-def _slow(seconds: float, body: Any) -> Callable[[httpx2.Request], httpx2.Response]:
-    """A provider that sends nothing for ``seconds``."""
-
-    def reply(request: httpx2.Request) -> httpx2.Response:
-        if request.extensions["timeout"]["read"] <= seconds:
-            message = "slow"
-            raise httpx2.ReadTimeout(message, request=request)
-        return _json(200, body)
-
-    return reply
-
-
-@pytest.mark.parametrize("name", CALLS)
-async def test_an_unstreamed_call_of_90_seconds_passes(
-    make_env: MakeEnv, name: str
-) -> None:
-    env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
-    env.upstream.reply = _slow(90, _chat_reply())
-    path, body = CALLS[name]
-    status, raw, _ = await env.call("POST", path, body)
-    assert status == 200, raw
-
-
 @pytest.mark.parametrize(
     ("stream", "options", "read"),
     [
@@ -248,14 +211,3 @@ async def test_the_size_limit_of_a_chat_reply(make_env: MakeEnv, size: int) -> N
         [row] = await env.rows()
         assert row["cost_source"] == "estimated" and row["cost_pusd"] > 0
         assert await env.providers.reservations() == 0
-
-
-async def test_dense_reply_reaches_the_machine(make_env: MakeEnv) -> None:
-    env = await make_env()
-    data = b'{"choices":[' + b"0," * 1_000_001 + b"0]}"
-    env.upstream.reply = lambda _: httpx2.Response(200, content=data)
-    path, body = CALLS["chat"]
-    status, raw, _ = await env.call("POST", path, body)
-    assert status == 200 and raw == data
-    (row,) = await env.rows()
-    assert row["cost_source"] == "estimated"

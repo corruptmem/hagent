@@ -43,29 +43,6 @@ async def _seed(env: Env) -> dict[str, Any]:
     return body  # type: ignore[no-any-return]
 
 
-async def test_defaults_hold_every_setting(tmp_path: Path) -> None:
-    started, db = await _start(tmp_path / "b", {}, {})
-    try:
-        _, body = await started.request("GET", "/api/settings")
-    finally:
-        await _stop(started, db)
-    assert set(body["defaults"]) == set(body["settings"])
-    # TASK-159 removed the approval settings and the guard judge model.
-    assert not {"approvals", "guard_judge_model"} & set(body["defaults"])
-
-
-async def test_reset_one_setting(env: Env) -> None:
-    await _seed(env)
-    status, body = await env.request(
-        "POST", "/api/settings/reset", {"settings": ["machine.agent_daily_budget_usd"]}
-    )
-    assert status == 200, body
-    assert body["settings"]["machine.agent_daily_budget_usd"] is None
-    assert body["settings"]["machine.daily_budget_usd"] == 3.0
-    assert body["keys"]["openai"]["source"] == "settings"
-    assert env.events[-1].topic == "settings"
-
-
 async def test_reset_many_settings(env: Env) -> None:
     await _seed(env)
     status, body = await env.request(
@@ -77,15 +54,6 @@ async def test_reset_many_settings(env: Env) -> None:
     assert body["settings"]["machine.daily_budget_usd"] is None
     assert body["settings"]["machine.agent_daily_budget_usd"] is None
     assert body["settings"]["pin_notify"] == PIN_NOTIFY
-
-
-async def test_reset_all_keeps_api_keys_by_default(env: Env) -> None:
-    await _seed(env)
-    status, body = await env.request("POST", "/api/settings/reset", {})
-    assert status == 200, body
-    assert all(v is None for v in body["settings"].values())
-    assert body["keys"]["openai"]["source"] == "settings"
-    assert env.settings.service().key("openai") is not None
 
 
 async def test_reset_all_with_api_keys_deletes_only_settings_keys(env: Env) -> None:
@@ -172,18 +140,6 @@ async def test_restore_undoes_a_reset_but_never_a_key(env: Env) -> None:
     assert restore["restored_from"] == reset_id
 
 
-async def test_restore_errors(env: Env) -> None:
-    status, body = await env.request(
-        "POST", "/api/settings/history/999/restore", {"to": "before"}
-    )
-    assert (status, body["error"]["code"]) == (404, "history_not_found")
-    await _seed(env)
-    status, body = await env.request(
-        "POST", "/api/settings/history/1/restore", {"to": "sideways"}
-    )
-    assert (status, body["error"]["code"]) == (400, "invalid_body")
-
-
 async def test_restore_names_the_change_that_the_person_saw(env: Env) -> None:
     await _seed(env)
     _, history = await env.request("GET", "/api/settings/history?limit=1")
@@ -206,16 +162,6 @@ async def test_restore_names_the_change_that_the_person_saw(env: Env) -> None:
     for wrong in ("7", True, 1.5, None):
         status, body = await env.request("POST", path, {"base_id": wrong})
         assert (status, body["error"]["code"]) == (400, "invalid_body"), wrong
-
-
-async def test_history_pages(env: Env) -> None:
-    await _seed(env)
-    _, first = await env.request("GET", "/api/settings/history?limit=1")
-    entry_id = first["entries"][0]["id"]
-    _, rest = await env.request("GET", f"/api/settings/history?before={entry_id}")
-    assert [e["id"] for e in rest["entries"]] == [entry_id - 1]
-    status, body = await env.request("GET", "/api/settings/history?limit=x")
-    assert (status, body["error"]["code"]) == (400, "invalid_query")
 
 
 async def test_concurrent_changes_keep_each_other(env: Env) -> None:

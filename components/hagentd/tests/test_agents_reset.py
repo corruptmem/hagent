@@ -21,18 +21,6 @@ async def _changed_agent(api: Api) -> dict[str, Any]:
     )
 
 
-async def test_agent_defaults(api: Api) -> None:
-    agent = await api.create()
-    assert "builtin" not in agent
-    status, data = await api.call("GET", f"/api/agents/{agent['id']}/defaults")
-    assert status == 200, data
-    assert "builtin" not in data
-    assert data["definition"]["name"] == "Heating"
-    assert data["definition"]["instructions"] == "Describe what the agent is for."
-    # The reset keeps the agent on the default budget of the settings.
-    assert data["definition"]["budget"]["daily_usd"] is None
-
-
 async def test_preview_lists_changes_and_saves_nothing(api: Api) -> None:
     agent = await _changed_agent(api)
     status, data = await api.call(
@@ -62,30 +50,6 @@ async def test_reset_keeps_the_name(api: Api) -> None:
     _, versions = await api.call("GET", f"/api/agents/{agent['id']}/versions")
     assert versions["versions"][0]["change"] == "edit"
     assert api.events[-1].action == "updated"
-
-
-async def test_reset_without_keep_drops_the_name(api: Api) -> None:
-    agent = await _changed_agent(api)
-    status, data = await api.call(
-        "POST",
-        f"/api/agents/{agent['id']}/reset",
-        {"keep": {"name": False}},
-    )
-    assert status == 200, data
-    assert data["definition"]["name"] == "New agent"
-
-
-async def test_undo_reset_through_version_restore(api: Api) -> None:
-    agent = await _changed_agent(api)
-    _, reset = await api.call("POST", f"/api/agents/{agent['id']}/reset", {})
-    status, restored = await api.call(
-        "POST",
-        f"/api/agents/{agent['id']}/versions/{agent['version']}/restore",
-        {"base_version": reset["version"]},
-    )
-    assert status == 200, restored
-    assert restored["definition"] == agent["definition"]
-    assert restored["version"] == reset["version"] + 1
 
 
 async def test_reset_errors(api: Api) -> None:

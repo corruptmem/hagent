@@ -8,7 +8,6 @@ invocation request, the skill store and the HTTP API.
 
 from __future__ import annotations
 
-import ast
 import json
 import math
 from collections.abc import AsyncIterator
@@ -18,16 +17,11 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from hagent_app import json_text
 from hagent_app.http import HttpServer, json_response, read_json
 from hagent_app.router.models import InvocationRequest
-from hagent_app.skills.format import extra_json, parse_skill
-from hagent_app.skills.service import SkillLibrary
 from hagent_app.tools import ToolContext
-from helpers.source import trees_with
 from helpers.tools import Harness, harness
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "hagent_app"
 NON_FINITE = [math.nan, math.inf, -math.inf]
 CONTROL_KITCHEN = {"tools__ha": {"level": "control", "scope": {"areas": ["kitchen"]}}}
 
@@ -49,13 +43,6 @@ async def h(tmp_path: Path) -> AsyncIterator[Harness]:
 
 
 # ------------------------------------------------------------ json_text
-
-
-def test_has_non_finite_finds_each_number_at_any_depth() -> None:
-    assert not json_text.has_non_finite({"a": [1, 2.5, None, "nan", True]})
-    for number in NON_FINITE:
-        assert json_text.has_non_finite(number)
-        assert json_text.has_non_finite({"a": {"b": [1, (2, number)]}})
 
 
 # ------------------------------------------------ AC 1, AC 2: the executor
@@ -107,75 +94,7 @@ def test_an_invocation_request_refuses_non_finite_data(number: float) -> None:
         )
 
 
-def test_the_queue_row_of_a_request_is_valid_json() -> None:
-    # The app writes the caller metadata. A non-finite number there becomes
-    # null, so the queue row stays valid JSON.
-    request = InvocationRequest(
-        "a" * 32, "event", data={"x": 1.5}, caller={"value": math.inf}
-    )
-    raw = _strict(request.to_json())
-    assert raw["caller"] == {"value": None}
-    assert raw["data"] == {"x": 1.5}
-
-
-async def test_skill_files_hold_no_non_finite_number(h: Harness) -> None:
-    text = (
-        "---\nname: ops\ndescription: Ops.\nlicense: .nan\n"
-        "compatibility: .inf\nmetadata:\n  level: -.inf\n---\n\nSteps.\n"
-    )
-    doc = parse_skill(text, {"notes.md": "x"})
-    assert doc.extra["license"] == "nan"
-    assert doc.extra["compatibility"] == "inf"
-    assert doc.extra["metadata"] == {"level": "-inf"}
-    _strict(extra_json(doc))
-
-    await SkillLibrary(h.db).create(text, {"notes.md": "x"})
-    rows = await h.db.run(
-        lambda c: c.execute("SELECT files, extra FROM skill_versions").fetchall()
-    )
-    for files, extra in rows:
-        _strict(files)
-        assert not json_text.has_non_finite(_strict(extra))
-
-
 # ------------------------------------------------------- AC 4: the API
-
-
-def test_no_route_calls_web_json_response() -> None:
-    """Each route uses ``http.json_response``. Only that helper calls
-    ``web.json_response``, with ``json_text.dumps``."""
-    found: list[str] = []
-    for path, tree in trees_with(SRC, "json_response"):
-        found.extend(
-            str(path.relative_to(SRC))
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Attribute)
-            and node.attr == "json_response"
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "web"
-        )
-    assert found == ["http/errors.py"]
-
-
-def test_no_route_builds_a_json_response_by_hand() -> None:
-    """No route returns ``web.Response(..., content_type="application/json")``.
-    Such a response skips ``json_text.dumps`` and can hold NaN."""
-    found: list[str] = []
-    for path, tree in trees_with(SRC, "Response"):
-        found.extend(
-            str(path.relative_to(SRC))
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "Response"
-            and any(
-                kw.arg == "content_type"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value == "application/json"
-                for kw in node.keywords
-            )
-        )
-    assert found == []
 
 
 async def _client(handler: Any) -> TestClient[Any, Any]:

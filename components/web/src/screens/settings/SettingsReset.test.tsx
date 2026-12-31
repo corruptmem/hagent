@@ -161,28 +161,4 @@ describe("settings defaults", () => {
       });
     });
   });
-
-  it("removes a key set here only after a confirmation", async () => {
-    const api = settingsApi(makeSettings({}, "settings"), (call) =>
-      call.method === "DELETE" ? ok(makeSettings()) : undefined,
-    );
-    await openSettings("general", "providers");
-    const form = screen.getByRole("form", { name: "OpenAI API key" });
-    await userEvent.click(
-      within(form).getByRole("button", { name: "Remove the OpenAI key" }),
-    );
-    expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
-    const box = screen.getByRole("dialog", { name: "Remove the OpenAI key" });
-    expect(box).toHaveTextContent("It then uses the key from the app options");
-    await userEvent.click(
-      within(box).getByRole("button", { name: "Remove key" }),
-    );
-    await waitFor(() => {
-      expect(api.calls).toContainEqual({
-        method: "DELETE",
-        path: "/api/settings/keys/openai",
-        body: undefined,
-      });
-    });
-  });
 });

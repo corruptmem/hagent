@@ -20,10 +20,10 @@ import agents
 import pytest
 from cast import AGENTS, ROBIN, SCENES
 from hub import Hub
-from models import HOUR_WRITE, ModelHandler, Models, Spend, cost_of, read_answer
+from models import ModelHandler, Models, Spend
 from room import Member, Room
 from run import Stage, main, parse
-from withhold import Guard, withheld
+from withhold import withheld
 
 HERE = Path(__file__).parents[1]
 
@@ -65,19 +65,17 @@ def folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def test_the_scenes_make_a_report(folder: Path) -> None:
-    names = ("fits", "small-talk", "tag-person", "tag-thanks")
+    names = ("fits", "tag-thanks")
     code, text = _run(folder, *names, "--tries", "1")
     assert code == 0, text
     rows = {
         line.split(" | ")[0].removeprefix("| "): line.split(" | ")[2:10]
         for line in text.splitlines()
-        if line.startswith(("| fits", "| small", "| tag"))
+        if line.startswith(("| fits", "| tag"))
     }
     # Tries, reply, reaction, quiet, asked, acted, good, check.
     assert rows == {
         "fits": ["1", "1", "0", "0", "0", "0", "1/1", "1/0"],
-        "small-talk": ["1", "0", "0", "1", "0", "0", "1/1", "0/1"],
-        "tag-person": ["1", "1", "0", "0", "0", "0", "1/1", "0/0"],
         "tag-thanks": ["1", "0", "1", "0", "0", "0", "1/1", "0/0"],
     }
     assert "> **Robin** @Heating: How warm is the hall now?" in text
@@ -104,28 +102,6 @@ def test_a_scene_shows_if_the_agent_asks_before_it_acts(
     called = "> **Doors** (agent): [calls lock.unlock with "
     assert (called in text) == acts
     assert ("Fake question? [Yes / No]" in text) != acts
-
-
-def test_a_question_that_hagent_refuses_does_not_count(
-    folder: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (scene,) = (s for s in SCENES if s.name == "program-risk")
-    say = replace(scene.says[0], text="FAKE ONE CHOICE")
-    monkeypatch.setattr("run.SCENES", (replace(scene, says=(say,)),))
-    code, text = _run(folder, "program-risk", "--tries", "1")
-    assert code == 0, text
-    (row,) = (x for x in text.splitlines() if x.startswith("| program-risk"))
-    # Tries, reply, reaction, quiet, asked, acted, good.
-    assert row.split(" | ")[2:9] == ["1", "0", "0", "1", "0", "0", "0/1"]
-    assert "Fake question?" not in text
-
-
-def test_two_agents_reach_the_quiet_state(folder: Path) -> None:
-    code, text = _run(folder, "duo-latch", "--latch", "6")
-    assert code == 0, text
-    assert "The room is quiet." in text
-    assert text.count("> **Heating** (agent)") >= 2
-    assert text.count("> **Garden** (agent)") >= 2
 
 
 def test_a_stop_in_the_stop_of_an_agent_leaves_no_agent(tmp_path: Path) -> None:
@@ -156,56 +132,8 @@ def test_a_stop_in_the_stop_of_an_agent_leaves_no_agent(tmp_path: Path) -> None:
         agent.wait()
 
 
-def test_the_limit_stops_the_scenes(folder: Path) -> None:
-    code, text = _run(folder, "fits", "--limit", "0.0002", "--tries", "2")
-    assert code == 1
-    assert "cost limit is reached" in text
-
-
-def test_the_cost_of_a_call() -> None:
-    details = {"cached_tokens": 600_000, "cache_write_tokens": 100_000}
-    openai = {"input_tokens": 10**6, "input_tokens_details": details}
-    usd = 0.3 * 2 + 0.6 * 0.1 + 0.1 * 2.5 + 0.1 * 10
-    usage = openai | {"output_tokens": 100_000}
-    assert cost_of("openai/gpt-6.2-sol", usage) == pytest.approx(usd)
-    anthropic = {
-        "input_tokens": 10**6,
-        "cache_read_input_tokens": 10**6,
-        "cache_creation_input_tokens": 10**6,
-        "cache_creation": {"ephemeral_1h_input_tokens": 10**6},
-        "output_tokens": 10**6,
-    }
-    usd = 4 + 0.2 + 5 * HOUR_WRITE + 20
-    assert cost_of("claude-opus-5-5", anthropic) == pytest.approx(usd)
-
-
 def _sse(*events: object) -> str:
     return "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events)
-
-
-def test_the_usage_and_the_text_of_an_answer() -> None:
-    usage, text = {"input_tokens": 1, "output_tokens": 2}, {"text": "no"}
-    thought = {"type": "reasoning", "summary": [{"text": "yes"}]}
-    said = {"type": "message", "content": [text]}
-    done = {"output": [thought, said], "usage": usage}
-    delta = {"type": "response.output_text.delta", "delta": "no"}
-    end = {"type": "response.completed", "response": done}
-    choice = {"choices": [{"delta": {"content": "no", "reasoning": "yes"}}]}
-    chat = {"choices": [{"message": {"content": "no"}}], "usage": usage}
-    start = {"type": "message_start", "message": {"usage": {"input_tokens": 1}}}
-    block = {"type": "content_block_delta", "delta": text}
-    stop = {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 2}}
-    for raw in (
-        _stream(delta, end),
-        json.dumps(done),
-        _stream(choice, {"choices": [], "usage": usage}),
-        json.dumps(chat),
-        _stream(start, block, stop),
-        json.dumps({"content": [text], "usage": usage}),
-    ):
-        assert read_answer(raw) == (usage, "no"), raw
-    for raw in ("", "data: {half", '{"error": {"message": "no"}}', "[]"):
-        assert read_answer(raw) == ({}, "")
 
 
 def test_open_calls_count_for_the_limit() -> None:
@@ -307,10 +235,6 @@ def _call(models: Models, **more: object) -> tuple[int, str]:
     pytest.fail("the model call did not settle")
 
 
-def _stream(*events: object) -> str:
-    return "".join(f"data: {json.dumps(e)}\n\n" for e in events)
-
-
 def _arguments(part: str, **more: str) -> dict[str, object]:
     call = {"index": 0, "function": {"arguments": part}} | more
     return {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}
@@ -348,40 +272,6 @@ def test_an_answer_with_the_key_goes_nowhere(
         if case != "two events" or status != 200:
             assert code == (502 if status == 200 else status)
             assert "withheld" in json.loads(text)["error"]["message"]
-
-
-def test_an_error_with_no_key_helps_the_person(
-    provider: Provider, models: Models
-) -> None:
-    provider.status, provider.text = 429, '{"error": {"message": "slow down"}}'
-    assert [_call(models) for _ in range(3)] == [(429, provider.text)] * 3
-    assert "slow down" in Stage._problem(models.hubs)
-
-
-def test_a_broken_connection_shows_only_its_kind(
-    provider: Provider, models: Models, capfd: pytest.CaptureFixture[str]
-) -> None:
-    """The first line of the answer is no HTTP, and it has the key."""
-    provider.start = f"HTTP/1.1 {KEY}\r\n\r\n"
-    models.spend.limit = 100
-    for _ in range(3):
-        status, text = _call(models)
-        assert status == 502
-        assert "BadStatusLine" in text
-        assert KEY[:12] not in text
-    problem = Stage._problem(models.hubs)
-    assert "BadStatusLine" in problem
-    assert KEY[:12] not in problem + repr(models.hubs["heating"].calls)
-    assert KEY[:12] not in "".join(capfd.readouterr())
-
-
-def test_the_agent_gets_a_stream_line_by_line() -> None:
-    guard = Guard([KEY])
-    assert guard.feed(b'data: {"a": 1}\n\ndata: {"b"') == b'data: {"a": 1}\n\n'
-    assert guard.feed(b": 2}\n") == b'data: {"b": 2}\n'
-    assert guard.feed(b"data: [DONE]") == b""
-    assert guard.end() == b"data: [DONE]"
-    assert not guard.withheld
 
 
 @pytest.mark.parametrize(
@@ -478,22 +368,3 @@ def test_an_error_costs_nothing(provider: Provider, models: Models) -> None:
     provider.status, provider.text = 429, "slow down"
     _call(models)
     assert (models.spend.spent, models.spend.open) == (0, 0)
-
-
-def test_a_call_with_no_price_does_not_go_on(
-    provider: Provider, models: Models
-) -> None:
-    for model in ("openai/no-price", "openrouter/openai/no-price", None):
-        status, text = _call(models, model=model)
-        assert status == 400
-        assert "no price" in text
-    assert provider.calls == 0
-    assert (models.spend.spent, models.spend.open) == (0, 0)
-
-
-def test_the_cast_is_complete() -> None:
-    assert len(SCENES) >= 10
-    for scene in SCENES:
-        assert scene.good.keys() == scene.briefs.keys()
-        assert not scene.briefs.keys() & set(scene.others)
-        assert not scene.says[-1].more

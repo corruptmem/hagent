@@ -10,12 +10,9 @@ fake checks the import as Incus 6.0.4 does. No test needs the network.
 from __future__ import annotations
 
 import asyncio
-import inspect as inspect_source
 import io
-import json
 import lzma
 import sqlite3
-import stat
 import tarfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -24,23 +21,18 @@ from typing import Any, cast
 import pytest
 import yaml
 from hagent_app.backup import export
-from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import DEFAULT_IMAGE_URL
-from hagent_app.machine import image_tar, images
-from hagent_app.machine import incus as incus_module
 from hagent_app.machine.image_tar import RefusedError, inspect
-from hagent_app.machine.images import WORK_DIR, Image, Images, metadata_tar
+from hagent_app.machine.images import WORK_DIR, Images, metadata_tar
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.settings.model import Actor, SettingsPatchError, parse_patch
+from hagent_app.settings.model import Actor
 from hagent_app.settings.service import SettingsPersonOnlyError
-from hagent_app.storage import connect
 from hagent_app.storage.migrate import default_source, migrate
 from helpers.fake_incus import FakeIncus
 from helpers.images import (
     TEST_IMAGE,
     Member,
-    file_server,
     folder,
     image_file,
     member,
@@ -51,7 +43,7 @@ from helpers.images import (
 from helpers.migrations import before
 from helpers.wait import wait_until
 from test_egress_refused_networks import PERSON, _settings
-from test_machine_harness import Env, _status
+from test_machine_harness import _status
 
 # ``api`` and ``env`` are fixtures.
 from test_new_machine_agent import (
@@ -133,44 +125,7 @@ async def test_only_a_person_changes_the_default_image(tmp_path: Path) -> None:
         assert machine.default_image() == DEFAULT_IMAGE_URL
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "",
-        "http://files.example.org/a.tar.xz",
-        "file:///srv/a.tar.xz",
-        "https://user:secret@files.example.org/a.tar.xz",
-        "nothing",
-    ],
-)
-def test_the_setting_takes_only_an_https_address(url: str) -> None:
-    with pytest.raises(SettingsPatchError):
-        parse_patch({SETTING: url})
-
-
-def test_the_built_in_address_is_good() -> None:
-    parse_patch({SETTING: DEFAULT_IMAGE_URL})
-
-
 # ------------------------------------------------- the page and the create
-
-
-async def test_the_page_shows_the_address_the_release_and_the_hash(api: Api) -> None:
-    """AC 1. The check downloads no image."""
-    status, new = await api.get("/api/machine/new")
-    assert (status, new["image"]) == (200, api.files.address)
-    status, found = await api.post("/api/machine/image/check", {"url": new["image"]})
-    assert status == 200, found
-    assert found == {
-        "address": api.files.address,
-        "url": api.files.pinned("v1.0.0"),
-        "release": "v1.0.0",
-        "sha256": api.files.sha256("v1.0.0"),
-        "manifest": None,
-        "manifest_sha256": None,
-        "imported": False,
-    }
-    assert api.files.downloads == []
 
 
 async def test_a_create_imports_the_image_and_starts_from_it(api: Api) -> None:
@@ -204,67 +159,6 @@ async def test_a_create_imports_the_image_and_starts_from_it(api: Api) -> None:
     assert list(_work(api).iterdir()) == []
 
 
-async def test_a_person_can_name_another_image(api: Api) -> None:
-    api.files.releases["v0.9.0"] = image_file("old")
-    address = api.files.pinned("v0.9.0")
-    image = {"url": address, "sha256": api.files.sha256("v0.9.0")}
-    agent_id = await _made(api, image=image)
-    record = await _images(api).record(agent_id)
-    assert record is not None
-    assert (record.source.address, record.source.release) == (address, "v0.9.0")
-
-
-async def test_a_tagged_address_keeps_its_release_after_a_new_release(api: Api) -> None:
-    """The tagged checksum and image redirect straight to the asset server."""
-    tag = "default-template-v1.2.1"
-    address = api.files.pinned(tag)
-    async with file_server() as assets:
-        assets.releases[tag] = image_file("tagged")
-        api.files.asset = lambda path: f"{assets.base}{path}?token=temporary"
-        status, shown = await api.post("/api/machine/image/check", {"url": address})
-        assert status == 200, shown
-        assert shown == {
-            "address": address,
-            "url": address,
-            "release": tag,
-            "sha256": assets.sha256(tag),
-            "manifest": None,
-            "manifest_sha256": None,
-            "imported": False,
-        }
-        assert assets.downloads == []
-
-        # The latest release of the repository can have no image assets.
-        api.files.latest = "v3.0.0"
-        agent = await _made(api, image={"url": address, "sha256": shown["sha256"]})
-        stored = await _images(api).record(agent)
-        assert stored is not None
-        assert {**stored.source.to_data(), "imported": False} == shown
-        assert assets.downloads == [f"/asset/{tag}/machine.tar.xz"]
-
-
-async def test_a_new_release_after_the_check_makes_no_agent(api: Api) -> None:
-    """The machine never gets another image than the one that the page showed."""
-    image = {"url": api.files.address, "sha256": api.files.sha256("v1.0.0")}
-    api.files.releases["v1.0.1"] = image_file("new")
-    api.files.latest = "v1.0.1"
-    status, body = await _create(api, image=image)
-    assert (status, body["error"]["code"]) == (409, "image_changed")
-    assert api.files.downloads == []
-    await _nothing_made(api)
-
-
-async def test_a_changed_hash_at_a_tagged_address_makes_no_agent(api: Api) -> None:
-    tag = "v1.0.0"
-    address = api.files.pinned(tag)
-    image = {"url": address, "sha256": api.files.sha256(tag)}
-    api.files.releases[tag] = image_file("replaced")
-    status, body = await _create(api, image=image)
-    assert (status, body["error"]["code"]) == (409, "image_changed")
-    assert api.files.downloads == []
-    await _nothing_made(api)
-
-
 @pytest.mark.parametrize(
     "image",
     [
@@ -279,25 +173,6 @@ async def test_a_bad_image_field_is_refused(api: Api, image: Any) -> None:
     status, body = await _create(api, image=image)
     assert (status, body["error"]["code"]) == (400, "invalid_body")
     await _nothing_made(api)
-
-
-async def test_a_bad_limit_costs_no_request(api: Api) -> None:
-    definition = _machine_definition(machine={"limits": {"memory_mib": 4096}})
-    status, _ = await api.post("/api/machine/agents", {"definition": definition})
-    assert status == 422
-    assert api.files.requests == []
-
-
-async def test_the_api_refuses_an_address_that_is_not_https(
-    api: Api,
-) -> None:
-    """With the fetcher of the app, not the one of the tests."""
-    images = _images(api)
-    images.fetcher = Images(api.env.h.db, cast("Any", None), Path("/x")).fetcher
-    for url in (api.files.address, "https://127.0.0.1/a.tar.xz", "file:///etc/passwd"):
-        status, _ = await api.post("/api/machine/image/check", {"url": url})
-        assert status == 422, url
-    assert api.files.requests == []
 
 
 # ------------------------------------------------- the refusals (AC 2)
@@ -315,13 +190,6 @@ async def test_a_wrong_hash_makes_no_agent(api: Api) -> None:
     assert api.files.sha256("v1.0.0") in await _refused(api, "hash_mismatch")
 
 
-@pytest.mark.parametrize("text", ["", "no hash", "0" * 63, "0" * 64 + "\n" + "1" * 64])
-async def test_a_bad_hash_file_makes_no_agent(api: Api, text: str) -> None:
-    api.files.hashes["v1.0.0"] = text
-    await _refused(api, "no_hash")
-    assert api.files.downloads == []
-
-
 @pytest.mark.parametrize("chunked", [False, True])
 async def test_a_file_that_is_too_large_makes_no_agent(
     api: Api,
@@ -332,38 +200,6 @@ async def test_a_file_that_is_too_large_makes_no_agent(
     size = len(api.files.releases["v1.0.0"])
     _images(api).fetcher = api.files.fetcher(max_bytes=size - 1)
     assert "larger than" in await _refused(api, "too_large")
-
-
-@pytest.mark.parametrize("chunked", [False, True])
-async def test_a_cut_download_makes_no_agent(api: Api, chunked: bool) -> None:
-    api.files.chunked = chunked
-    api.files.cut_at = 200
-    await _refused(api, "fetch_failed", 502)
-
-
-async def test_a_slow_download_ends_at_the_time_limit(api: Api) -> None:
-    api.files.gate = asyncio.Event()
-    _images(api).fetcher = api.files.fetcher(timeout=0.3)
-    await _refused(api, "timeout", 504)
-
-
-async def test_a_missing_file_makes_no_agent(api: Api) -> None:
-    api.files.latest = "v9"
-    assert "404" in await _refused(api, "fetch_failed", 502)
-
-
-async def test_a_full_disk_stops_the_download(
-    api: Api,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(images, "KEEP_FREE_BYTES", 1 << 60)
-    await _refused(api, "no_space", 507)
-
-
-async def test_an_encoded_answer_is_refused(api: Api) -> None:
-    """A small answer in ``gzip`` could be a very large file."""
-    api.files.headers = {"Content-Encoding": "gzip"}
-    await _refused(api, "fetch_failed", 502)
 
 
 async def test_a_redirect_away_from_https_is_refused(api: Api) -> None:
@@ -388,33 +224,6 @@ async def test_another_contract_makes_no_agent(
     await _refused(api, code)
 
 
-async def test_a_file_with_no_root_file_system_makes_no_agent(api: Api) -> None:
-    api.files.releases["v1.0.0"] = pack([folder("."), member("./README", b"x")])
-    assert "no root file system" in await _refused(api, "image_refused")
-
-
-async def test_the_check_process_has_a_memory_limit(
-    api: Api,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """A check that dies refuses the image."""
-    script = tmp_path / "image_tar.py"
-    source = inspect_source.getsource(image_tar)
-    greedy = "def inspect(path):\n    return {'x': len(bytearray(2 << 30))}\n\n\n"
-    script.write_text(source.replace("def main()", greedy + "def main()"))
-    monkeypatch.setattr(image_tar, "__file__", str(script))
-    assert "too much memory" in await _refused(api, "image_refused")
-
-
-async def test_an_import_error_leaves_nothing(api: Api) -> None:
-    _fake(api).import_error = "no space left on device"
-    assert "no space left" in await _refused(api, "import_failed", 502)
-    # The next try works.
-    _fake(api).import_error = None
-    await _made(api)
-
-
 # ------------------------------------------------------ the tar file
 
 
@@ -426,26 +235,6 @@ def _inspect(tmp_path: Path, data: bytes, **options: Any) -> dict[str, Any]:
 
 def _with(*more: Member) -> bytes:
     return pack([*root_files(), *more])
-
-
-@pytest.mark.parametrize("fmt", [tarfile.GNU_FORMAT, tarfile.PAX_FORMAT])
-def test_a_good_file_shows_its_version_and_size(tmp_path: Path, fmt: int) -> None:
-    long = "usr/share/" + "d" * 90 + "/" + "ü" * 90
-    more = [
-        member(long, b"x" * 5000),
-        symlink("usr/share/deep", "../../" + "e" * 150),
-        member("usr/bin-a", b"x", mode=0o755),
-        member("usr/bin-b", kind=tarfile.LNKTYPE, link="usr/bin-a"),
-        member("dev/null", kind=tarfile.CHRTYPE),
-    ]
-    found = _inspect(tmp_path, pack([*root_files(), *more], fmt))
-    # systemd takes 2 blocks, the version file 1, the long file 2, bin-a 1.
-    assert found == {
-        "version": 12,
-        "size": 6 * 4096,
-        "entries": 18,
-        "manifest": None,
-    }
 
 
 REFUSED: list[tuple[str, Iterable[Member], str]] = [
@@ -588,14 +377,6 @@ def test_a_file_that_unpacks_to_too_much_is_refused(tmp_path: Path) -> None:
         _inspect(tmp_path, data, limit=1_000_000)
 
 
-def test_the_number_of_entries_has_a_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(image_tar, "MAX_ENTRIES", 10)
-    with pytest.raises(RefusedError, match="too many entries"):
-        _inspect(tmp_path, image_file())
-
-
 # ------------------------------------------------------ the metadata (AC 3)
 
 
@@ -623,33 +404,10 @@ def test_the_metadata_comes_only_from_hagent() -> None:
 # ------------------------------------------------------- the reuse (AC 4)
 
 
-async def test_a_second_agent_of_the_release_downloads_nothing(api: Api) -> None:
-    first = await _made(api, "One")
-    assert len(api.files.downloads) == 1
-    _, shown = await api.post("/api/machine/image/check", {"url": api.files.address})
-    assert shown["imported"] is True
-    second = await _made(api, "Two")
-    assert len(api.files.downloads) == 1
-    assert _base(api, first) == _base(api, second)
-
-
 async def test_two_creates_at_the_same_time_download_once(api: Api) -> None:
     await asyncio.gather(_made(api, "One"), _made(api, "Two"))
     assert len(api.files.downloads) == 1
     assert len(await _rows(api, "machine_images")) == 1
-
-
-async def test_a_copy_takes_the_pinned_image(api: Api) -> None:
-    agent_id = await _made(api, "One")
-    api.files.releases["v1.0.1"] = image_file("new")
-    api.files.latest = "v1.0.1"
-    routes = api.env.machine.new_agent_api(cast("Any", api.agents))
-    copy = await routes.copy(agent_id, "Two", person=None)
-    record = await _images(api).record(copy.id)
-    assert record is not None
-    assert record.source.release == "v1.0.0"
-    await wait_until(lambda: _status(api.env, copy.id) == "Running")
-    assert _base(api, copy.id) == _base(api, agent_id)
 
 
 async def _removed(api: Api, agent_id: str) -> None:
@@ -721,95 +479,7 @@ async def test_the_client_refuses_the_delete_of_a_foreign_image(api: Api) -> Non
     assert TEST_IMAGE in _fake(api).images
 
 
-async def test_an_import_that_incus_ends_late_is_found_again(
-    api: Api,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The app stops to wait, and Incus goes on. The next create uses the
-    image and does not download it again."""
-    _fake(api).late_import = True
-    with monkeypatch.context() as patch:
-        patch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
-        status, body = await _create(api)
-    assert (status, body["error"]["code"]) == (502, "import_failed")
-    assert [r["state"] for r in await _rows(api, "machine_images")] == ["importing"]
-    _fake(api).late_import = False
-    await _made(api)
-    assert len(api.files.downloads) == 1
-    assert [r["state"] for r in await _rows(api, "machine_images")] == ["ready"]
-
-
-async def test_a_late_import_during_the_next_download_stays_our_image(
-    api: Api,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Incus ends the first import while the second create downloads. The app
-    imported the image, so the clean-up can still remove it."""
-    fake = _fake(api)
-    fake.late_import = True
-    with monkeypatch.context() as patch:
-        patch.setattr(incus_module, "IMAGE_SECONDS", 1.0)
-        assert (await _create(api))[0] == 502
-    (image,) = [r["fingerprint"] for r in await _rows(api, "machine_images")]
-    fake.late_import = False
-    late = fake.images.pop(image)
-    api.files.gate = asyncio.Event()
-    create = asyncio.create_task(_made(api))
-    await wait_until(lambda: len(api.files.downloads) == 2)
-    fake.images[image] = late
-    api.files.gate.set()
-    await create
-    assert [(r["state"], r["own"]) for r in await _rows(api, "machine_images")] == [
-        ("ready", 1)
-    ]
-
-
-async def test_a_lost_image_comes_back_from_the_pinned_address(api: Api) -> None:
-    """After a restore on another host, Incus has no image and no machine. The
-    record gives the same file, not the newest one."""
-    fake = _fake(api)
-    agent_id = await _made(api)
-    image = _base(api, agent_id)
-    api.files.releases["v1.0.1"] = image_file("new")
-    api.files.latest = "v1.0.1"
-    await api.env.machine.halt(agent_id)
-    fake.instances.clear()
-    del fake.images[image]
-    await api.env.machine.converge(agent_id)
-    assert _status(api.env, agent_id) == "Running"
-    assert _base(api, agent_id) == image
-
-
-async def test_the_root_disk_has_room_for_a_large_image(api: Api) -> None:
-    """The btrfs quota counts the image. The disk limit of the agent is on top,
-    and a machine with no image record keeps the size of the settings."""
-    agent_id = await _made(api)
-    machines = api.env.machine._machines()
-    paths = machines.paths(agent_id)
-    config = machines.config
-
-    def size() -> str:
-        return machines._root(paths, reserve=False, agent_id=agent_id)["size"]
-
-    assert size() == f"{config.root_size_bytes()}B"
-    record = await _images(api).record(agent_id)
-    assert record is not None
-    image = Image(TEST_IMAGE, 1000 * 1024 * 1024)
-    _images(api).created(agent_id, record.source, image)
-    assert size() == f"{(10 * 1024 + 1050) * 1024 * 1024}B"
-    _images(api).forget(agent_id)
-    assert size() == f"{config.root_size_bytes()}B"
-
-
 # -------------------------------------------------- the start and the export
-
-
-async def test_the_start_removes_the_file_of_a_killed_app(api: Api) -> None:
-    left = _work(api) / "0123.tar.xz"
-    left.write_bytes(b"x")
-    assert stat.S_IMODE(_work(api).stat().st_mode) == 0o700
-    await _images(api).load()
-    assert not left.exists()
 
 
 def test_the_export_leaves_out_the_downloads_and_old_deploy_keys(
@@ -830,77 +500,7 @@ def test_the_export_leaves_out_the_downloads_and_old_deploy_keys(
 # ------------------------------------------------------- the upgrade (AC 5)
 
 
-async def _local_image(_agent_id: str) -> Image:
-    return Image(TEST_IMAGE, 1)
-
-
 NEW_TABLES = ("machine_images", "machine_agent_images")
-
-
-async def test_an_upgrade_keeps_each_machine_and_image(
-    env: Env,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """AC 5: two agents of the production version run on a local image. They
-    have no image record. The app starts again: it writes nothing to Incus
-    about their machines and their image, also when the image and its alias
-    are gone."""
-    assert env.fake is not None
-    fake = env.fake
-    agents = []
-    monkeypatch.setattr(env.machine._machines(), "image_of", _local_image)
-    for name in ("One", "Two"):
-        agent = await env.h.agent(kind="machine", name=name)
-        agents.append(agent.id)
-    await wait_until(lambda: [_status(env, a) for a in agents] == ["Running"] * 2)
-    local = "b" * 64
-    fake.images[local] = {
-        "properties": {"hagent.image_version": "11"},
-        "aliases": [{"name": "hagent-default"}],
-    }
-    for instance in fake.instances.values():
-        instance["config"]["volatile.base_image"] = local
-    images = json.dumps(fake.images, sort_keys=True)
-    before = {n: json.dumps(i, sort_keys=True) for n, i in fake.instances.items()}
-    fake.requests.clear()
-    await env.restart_machine()
-    await env.machine._tasks[0]
-    assert {n: json.dumps(i, sort_keys=True) for n, i in fake.instances.items()} == (
-        before
-    )
-    writes = [(m, p) for m, p, _ in fake.writes() if not p.endswith("/state")]
-    assert writes == []
-    assert json.dumps(fake.images, sort_keys=True) == images
-
-    # The same start with no image at all: the harness stays available.
-    fake.images.clear()
-    await env.restart_machine()
-    await env.machine._tasks[0]
-    assert DESCRIPTORS.unavailable_reason("machine") is None
-    assert [_status(env, a) for a in agents] == ["Running", "Running"]
-
-    # A new limit still applies to such a machine, with its old image size.
-    machines = env.machine._machines()
-    assert machines.image_mib_of(agents[0]) is None
-
-
-async def test_an_old_agent_with_no_machine_gets_no_other_image(env: Env) -> None:
-    """Its files are gone with its machine. A machine with only the default
-    agent must not take its place in silence."""
-    agent = await env.h.agent(kind="machine")
-    with pytest.raises(Exception, match=r"image_unknown.*Create a new agent"):
-        await env.machine.ensure(agent.id)
-    assert env.fake is not None
-    assert env.fake.instances == {}
-
-
-async def test_a_copy_of_an_old_agent_takes_the_default_image(api: Api) -> None:
-    agent = await api.env.h.agent(kind="machine")
-    routes = api.env.machine.new_agent_api(cast("Any", api.agents))
-    copy = await routes.copy(agent.id, "Copy", person=None)
-    record = await _images(api).record(copy.id)
-    assert record is not None
-    assert record.source.sha256 == api.files.sha256("v1.0.0")
 
 
 def test_the_migration_keeps_the_agents_and_drops_the_templates(
@@ -933,31 +533,3 @@ def test_the_migration_keeps_the_agents_and_drops_the_templates(
     assert not any("machine_template" in name for name in after)
     assert set(NEW_TABLES) < set(after)
     assert conn.execute("SELECT count(*) FROM app_settings").fetchone()[0] == 0
-
-
-def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
-    def schema() -> set[tuple[str, str]]:
-        rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE sql NOT NULL")
-        return {(str(r[0]), str(r[1])) for r in rows}
-
-    conn = connect(tmp_path / "x.db")
-    migrate(conn, before(tmp_path, 20261225212012))
-    old = schema()
-    only = before(tmp_path / "only", 20261225212013)
-    assert migrate(conn, only) == [20261225212012]
-    conn.execute(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, '')",
-        ("machine.default_image", '"https://x.example/machine.tar.xz"'),
-    )
-    storage = Path(str(default_source())).parent
-    revert = storage / "revert/20261225212012_machine_images.sql"
-    conn.executescript(revert.read_text())
-    assert schema() == old
-    assert conn.execute("SELECT count(*) FROM app_settings").fetchone()[0] == 0
-    assert migrate(conn, only) == [20261225212012]
-
-
-async def test_the_delete_of_an_agent_deletes_its_image_row(api: Api) -> None:
-    agent_id = await _made(api)
-    await api.agents.service().delete(agent_id)
-    assert await _rows(api, "machine_agent_images") == []

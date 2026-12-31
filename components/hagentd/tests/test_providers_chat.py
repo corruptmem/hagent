@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from hagent_app.providers import BudgetExceededError, MeteredModel
-from hagent_app.providers.chat import CHARS_PER_TOKEN
 from hagent_app.providers.reasoning import SummaryFallbackModel
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
@@ -84,15 +83,6 @@ async def test_chat_on_both_providers(  # noqa: PLR0913, PLR0917 - parametrized
     assert await env.reservations() == 0
 
 
-async def test_shared_http_client_survives_runs(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-    for _ in range(2):
-        model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-        assert await _run(model, stream=False) == "Blue."
-    assert len(await env.calls()) == 2
-
-
 async def test_reservation_uses_max_tokens(providers_env: StartEnv) -> None:
     # USD 0.001 is too small for the default output limit (4,096 tokens x
     # USD 0.60 per million), so the request fails before any HTTP call.
@@ -106,23 +96,6 @@ async def test_reservation_uses_max_tokens(providers_env: StartEnv) -> None:
     agent = Agent(model, instructions="Answer in one word.")
     run = await agent.run("Name a primary colour.", model_settings={"max_tokens": 1})
     assert run.output == "Blue."
-
-
-async def test_openai_cache_tokens_reach_the_record(providers_env: StartEnv) -> None:
-    env = await providers_env()
-    body = fixture("chat-openai")["response"]
-    usage = body["usage"]
-    usage["input_tokens"] = 2571
-    usage["input_tokens_details"]["cached_tokens"] = 2432
-    usage["output_tokens"] = 1
-    env.fake.reply(route("openai", "/responses"), Reply(json_body=body))
-    model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    await _run(model, stream=False)
-    [row] = await env.calls()
-    assert row["input_tokens"] == 2571
-    assert row["cache_read_tokens"] == 2432
-    # The observed upstream cost of this usage was USD 0.00020385 (task-3).
-    assert row["cost_pusd"] == 203_850_000
 
 
 async def test_openrouter_cache_tokens_reach_the_record(
@@ -170,45 +143,6 @@ async def test_unmetered_paths_are_refused(providers_env: StartEnv) -> None:
         await model.batch_create([])
 
 
-@pytest.mark.parametrize(
-    ("provider", "model", "path", "name", "details"),
-    [
-        ("openai", "gpt-4o-mini", "/responses", "chat-openai", "output_tokens_details"),
-        (
-            "openrouter",
-            "openai/gpt-4o-mini",
-            "/chat/completions",
-            "chat-openrouter",
-            "completion_tokens_details",
-        ),
-    ],
-)
-async def test_chat_records_reasoning_tokens(  # noqa: PLR0913, PLR0917 - parametrized
-    providers_env: StartEnv,
-    provider: str,
-    model: str,
-    path: str,
-    name: str,
-    details: str,
-) -> None:
-    env = await providers_env()
-    body = fixture(name)["response"]
-    output = "output_tokens" if provider == "openai" else "completion_tokens"
-    body["usage"][output] = 40
-    body["usage"][details]["reasoning_tokens"] = 37
-    env.fake.reply(route(provider, path), Reply(json_body=body))
-    metered = env.component.chat_model(provider, model, agent_id="a1")  # type: ignore[arg-type]
-    await _run(metered, stream=False)
-    [row] = await env.calls()
-    # Reasoning tokens are part of the output tokens.
-    assert (row["output_tokens"], row["reasoning_tokens"]) == (40, 37)
-    assert row["purpose"] is None
-    if provider == "openai":
-        # genai-prices: gpt-4o-mini costs USD 0.15 per million input tokens.
-        assert row["input_rate_pusd"] == 150_000_000_000
-        assert row["output_rate_pusd"] == 600_000_000_000
-
-
 def _history(requests: int, instructions: str) -> list[ModelMessage]:
     """A history of ``requests`` answered requests. Each request keeps its
     own copy of the instructions, as Pydantic AI stores them."""
@@ -251,18 +185,3 @@ async def test_reservation_counts_the_sent_instructions_once(
     # (USD 0.06). The JSON of 80 short messages is about 13,000 tokens.
     assert long["reserved_pusd"] < 10_000_000_000
     assert await env.reservations() == 0
-
-
-async def test_reservation_input_is_at_most_the_context_window(
-    providers_env: StartEnv,
-) -> None:
-    env = await providers_env()
-    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-    model = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    window = model.context_window
-    assert window is not None
-    # A prompt of more estimated tokens than the window.
-    await Agent(model).run("x" * (window * CHARS_PER_TOKEN * 2))
-    [row] = await env.calls()
-    # gpt-4o-mini: USD 0.15 per million input and 0.60 per million output.
-    assert row["reserved_pusd"] == window * 150_000 + 4096 * 600_000

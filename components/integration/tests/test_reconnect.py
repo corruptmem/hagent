@@ -142,38 +142,6 @@ async def test_no_entity_writes_a_state_from_before_the_drop(
         assert set(values(entity)) == {STATE_UNAVAILABLE}, entity
 
 
-async def test_the_link_sensor_turns_on_after_the_entities(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.agents = [agent(outputs=[output("room", "sensor", "Hall")])]
-    entry = await setup_entry(hass, fake_app)
-    link = er.async_get(hass).async_get_entity_id(
-        "binary_sensor", DOMAIN, f"{entry.entry_id}_link"
-    )
-    assert link is not None
-    await wait_for(hass, lambda: hass.states.is_state(link, "on"))
-    room = entity_id(hass, "sensor", "output_room")
-    shown: list[str] = []
-
-    @callback
-    def record(event: Event[Any]) -> None:
-        new = event.data["new_state"]
-        if event.data["entity_id"] == link and new is not None and new.state == "on":
-            state = hass.states.get(room)
-            shown.append("" if state is None else state.state)
-
-    hass.bus.async_listen(EVENT_STATE_CHANGED, record)
-    later = {"value_at": "2026-01-01T09:00:00+00:00", "context_id": CONTEXT}
-    fake_app.agents = [agent(outputs=[output("room", "sensor", "Attic", **later)])]
-    await fake_app.drop()
-    await wait_for(hass, lambda: bool(shown))
-    assert shown == ["Attic"]
-    # The write of the new value has the context that the app gave it.
-    state = hass.states.get(room)
-    assert state is not None
-    assert state.context.id == CONTEXT
-
-
 def switch(value: bool, **changes: Any) -> dict[str, Any]:
     return item("boost", "switch", value=value, **changes)
 

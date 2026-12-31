@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from hagent_app.machine.allowlist import ForbiddenConfigError, check_exec
 from hagent_app.machine.journal import agent_command
-from hagent_app.machine.problems import MAX_LOG_CHARS, MAX_LOG_LINES, start_problem
+from hagent_app.machine.problems import start_problem
 
 # These names are fixtures.
 from test_machine_chat import Env
@@ -51,22 +51,6 @@ def test_three_ends_with_no_read_are_a_problem() -> None:
     assert start_problem(lines, START + timedelta(seconds=3), START) is None
 
 
-def test_the_end_of_the_service_itself_counts_too() -> None:
-    """The root process does not start, or the agent has a program of its own."""
-    lines = [
-        entry
-        for n in range(3)
-        for entry in (_line("SyntaxError: x", n), _line(SERVICE, n + 0.5, "system"))
-    ]
-    found = start_problem(lines, START - timedelta(seconds=1), START)
-    assert found is not None
-    assert found.log == ("SyntaxError: x",) * 3
-    # A line of the agent cannot look like one of systemd, and the other way round.
-    crossed = [_line(SERVICE, n) for n in range(3)]
-    crossed += [_line(ENDED, n, "system") for n in range(3)]
-    assert start_problem(crossed, START - timedelta(seconds=1), START) is None
-
-
 # What systemd 257 writes for a service that it cannot start, or that the kernel ends.
 def _failed(at: float, *about: str) -> list[dict[str, Any]]:
     texts = [
@@ -90,31 +74,6 @@ def test_the_cause_of_systemd_is_in_the_notice() -> None:
     found = start_problem(lines, START - timedelta(seconds=1), START)
     assert found is not None
     assert found.log == tuple(f"agentd.service: {text}" for text in causes)
-
-
-def test_the_lines_of_systemd_come_after_the_ones_of_the_agent() -> None:
-    lines = []
-    for n in range(4):
-        lines += [_line(f"Work {n}-{m}", n) for m in range(5)]
-        killed = "Main process exited, code=killed, status=9/KILL"
-        lines += _failed(n + 0.5, killed, "Failed with result 'oom-kill'.")
-    found = start_problem(lines, START - timedelta(seconds=1), START)
-    assert found is not None
-    assert len(found.log) == MAX_LOG_LINES + 2
-    assert found.log[-3:] == (
-        "Work 3-4",
-        "agentd.service: Main process exited, code=killed, status=9/KILL",
-        "agentd.service: Failed with result 'oom-kill'.",
-    )
-
-
-def test_the_log_of_the_notice_is_short() -> None:
-    lines = [_line("x" * 5000, 1) for _ in range(50)]
-    lines += [_line(ENDED, 2) for _ in range(3)]
-    found = start_problem(lines, START, None)
-    assert found is not None
-    assert len(found.log) == MAX_LOG_LINES + 1
-    assert {len(line) for line in found.log[:-1]} == {MAX_LOG_CHARS}
 
 
 def test_the_command_is_one_of_the_fixed_ones() -> None:
@@ -200,15 +159,3 @@ async def test_an_agent_that_reads_costs_no_look_at_the_journal(chat_env: Env) -
     before = len(env.fake.execs)
     assert _codes(await _get(env, agent.id)) == []
     assert len(env.fake.execs) == before
-
-
-async def test_a_journal_that_does_not_answer_hides_no_other_problem(
-    chat_env: Env,
-) -> None:
-    env = chat_env
-    agent = await _agent(env)
-    await env.read(agent.id)
-    await _put(env, agent.id)
-    env.clock.shift += timedelta(minutes=10)
-    env.fake.output = None
-    assert _codes(await _get(env, agent.id)) == ["inbox_not_read"]

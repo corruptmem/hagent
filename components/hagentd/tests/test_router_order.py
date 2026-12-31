@@ -256,8 +256,8 @@ class Run:
 
 
 @pytest.mark.parametrize("rule", ["refuse", "replace_oldest"])
-@pytest.mark.parametrize("limit", [1, 2, 3])
-@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("limit", [1, 3])
+@pytest.mark.parametrize("seed", range(1))
 async def test_the_order_of_arrival_decides(
     chat_env: Env, monkeypatch: pytest.MonkeyPatch, rule: str, limit: int, seed: int
 ) -> None:

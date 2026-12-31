@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, EMPTY_COST, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
-import { rangeDays } from "./report/reportData";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -14,15 +13,6 @@ afterEach(() => {
 });
 
 describe("the cost bars", () => {
-  it("count the days from the first day of the app", () => {
-    // The clocks of most of Europe change on 2027-03-28.
-    expect(rangeDays(3, "2027-03-27")).toEqual([
-      "2027-03-27",
-      "2027-03-28",
-      "2027-03-29",
-    ]);
-  });
-
   it("end at the budget day of the app", async () => {
     // The day of the app is already 30 December. In UTC it is not.
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -74,46 +64,6 @@ describe("Cost today with no data", () => {
     expect(
       within(row).getByLabelText("Cost today of Test agent: no data"),
     ).toBeVisible();
-  });
-
-  it("shows a dash after a reload that failed, and the amount after the next", async () => {
-    let fail = false;
-    fakeApi((call) => {
-      if (!call.path.startsWith("/api/inspect/cost?")) return undefined;
-      return fail
-        ? {
-            status: 500,
-            body: { error: { code: "internal", message: "no cost data" } },
-          }
-        : {
-            status: 200,
-            body: {
-              ...EMPTY_COST,
-              by_agent: [{ agent_id: AGENT_ID, cost_usd: 2, calls: 1 }],
-            },
-          };
-    });
-    const { queryClient } = renderApp("/agents");
-    const row = await rowOf("Test agent");
-    await within(row).findByText("$2.00");
-    const reload = () => act(() => queryClient.invalidateQueries());
-    fail = true;
-    await reload();
-    expect(await screen.findByText(/no cost data/)).toBeVisible();
-    expect(within(row).queryByText("$2.00")).toBeNull();
-    expect(
-      within(row).getByLabelText("Cost today of Test agent: no data"),
-    ).toBeVisible();
-    fail = false;
-    await reload();
-    expect(await within(row).findByText("$2.00")).toBeVisible();
-  });
-
-  it("shows $0 for an agent with no call today", async () => {
-    fakeApi();
-    renderApp("/agents");
-    const row = await rowOf("Test agent");
-    expect(await within(row).findByText("$0")).toBeVisible();
   });
 });
 

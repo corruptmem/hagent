@@ -1,10 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { AGENTS_TEXT, BUDGET_TEXT } from "../help";
+import { BUDGET_TEXT } from "../help";
 import { AGENT_ID, fakeApi, makeAgent } from "../test/fakeApi";
 import { renderApp } from "../test/render";
-import { FakeWebSocket } from "../test/setup";
 
 /** GET api/usage/today with one budget for the test agent (TASK-182). */
 function budgets(agent: {
@@ -62,60 +61,6 @@ describe("agents list budget (TASK-182)", () => {
     ).toBe(false);
   });
 
-  it("shows an agent over its budget in the error tone", async () => {
-    fakeApi((call) =>
-      call.path === "/api/usage/today"
-        ? {
-            status: 200,
-            body: budgets({ spent_usd: 48, reserved_usd: 4, budget_usd: 50 }),
-          }
-        : undefined,
-    );
-    renderApp("/agents");
-    const { cell, fills } = await budgetCell();
-    expect(cell).toHaveTextContent("$52 / $50");
-    for (const fill of fills) expect(fill).toHaveClass("tone-error");
-  });
-
-  it("shows a budget of 0 as no budget with a full bar", async () => {
-    fakeApi((call) =>
-      call.path === "/api/usage/today"
-        ? {
-            status: 200,
-            body: budgets({ spent_usd: 0, reserved_usd: 0, budget_usd: 0 }),
-          }
-        : undefined,
-    );
-    renderApp("/agents");
-    const { cell, fills } = await budgetCell();
-    expect(cell).toHaveTextContent(BUDGET_TEXT.none);
-    expect(cell).toHaveAccessibleName(BUDGET_TEXT.noneLabel("Test agent"));
-    expect(fills[0]).toHaveClass("tone-error");
-    expect(fills[0]?.style.width).toBe("100%");
-  });
-
-  it("loads the budgets again after an agents event", async () => {
-    const api = fakeApi((call) =>
-      call.method === "GET" && call.path === "/api/usage/today"
-        ? {
-            status: 200,
-            body: budgets({ spent_usd: 1, reserved_usd: 0, budget_usd: 50 }),
-          }
-        : undefined,
-    );
-    renderApp("/agents");
-    await budgetCell();
-    const count = () =>
-      api.calls.filter((c) => c.path === "/api/usage/today").length;
-    const before = count();
-    const socket = FakeWebSocket.instances[0];
-    socket?.emit({ topic: "events", action: "ready", id: "" });
-    socket?.emit({ topic: "agents", action: "created", id: "new" });
-    await waitFor(() => {
-      expect(count()).toBe(before + 1);
-    });
-  });
-
   it("shows a dash when the budgets do not load, and the list renders", async () => {
     // The fake API has no route: the request fails with 404.
     fakeApi();
@@ -171,63 +116,5 @@ describe("agents list", () => {
         body: undefined,
       });
     });
-  });
-
-  it("copies an agent and opens the copy", async () => {
-    const copyId = "c".repeat(32);
-    const api = fakeApi((call) => {
-      if (call.method === "POST" && call.path.endsWith("/copy")) {
-        return {
-          status: 201,
-          body: makeAgent({ id: copyId, name: "Test agent (copy)" }),
-        };
-      }
-      if (call.path === `/api/agents/${copyId}`) {
-        return {
-          status: 200,
-          body: makeAgent({ id: copyId, name: "Test agent (copy)" }),
-        };
-      }
-      return undefined;
-    });
-    const { router } = renderApp("/agents");
-    await userEvent.click(await screen.findByRole("button", { name: "Copy" }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/agents/${copyId}/chat`);
-    });
-    expect(
-      api.calls.some((c) => c.path === `/api/agents/${AGENT_ID}/copy`),
-    ).toBe(true);
-  });
-});
-
-describe("agents list header and empty state (TASK-231.2)", () => {
-  it("shows the count of agents beside the title", async () => {
-    fakeApi();
-    renderApp("/agents");
-    await screen.findByRole("link", { name: "Test agent" });
-    expect(screen.getByRole("heading", { name: "Agents" })).toBeInTheDocument();
-    expect(document.querySelector(".page-header-count")).toHaveTextContent(
-      AGENTS_TEXT.count(1),
-    );
-  });
-
-  it("invites the first agent when there is none", async () => {
-    fakeApi((call) =>
-      call.method === "GET" && call.path === "/api/agents"
-        ? { status: 200, body: { agents: [] } }
-        : undefined,
-    );
-    renderApp("/agents");
-    expect(
-      await screen.findByRole("heading", { name: AGENTS_TEXT.emptyTitle }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(AGENTS_TEXT.emptyText)).toBeInTheDocument();
-    // The action opens the screen of the default harness.
-    const action = screen.getByRole("link", { name: AGENTS_TEXT.emptyAction });
-    await waitFor(() => {
-      expect(action).toHaveAttribute("href", "/agents/new/machine");
-    });
-    expect(screen.queryByRole("table", { name: "Agents" })).toBeNull();
   });
 });

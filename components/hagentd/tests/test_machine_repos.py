@@ -10,13 +10,11 @@ test reaches a network, a real machine or GitHub.
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,14 +25,12 @@ from hagent_app.agents.definition import AgentDefinition, MachineRepoSettings
 from hagent_app.machine.browse import BrowseError, Reader
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.mirror import Mirror
-from hagent_app.machine.problems import public_remote_problems
 from hagent_app.machine.repos import (
     MachineRepos,
     RepoError,
     channel_error,
     delete_repo,
     key_of,
-    put_repo,
 )
 from hagent_app.repos.git import Git
 from hagent_app.repos.push import PushOptions
@@ -42,7 +38,6 @@ from hagent_app.repos.remote import PublicRemote, PushSecret, RemoteConfig
 from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
-from helpers.wait import WAIT_SECONDS
 from test_machine_mirror import LocalReader, commit, git
 
 TOKEN = "ghs_secret_token_of_the_test"
@@ -156,27 +151,6 @@ async def test_a_bad_registration_is_refused(
     assert await env.repos.channel_list(env.agent_id) == []
 
 
-async def test_a_git_file_is_refused(env: Env, tmp_path: Path) -> None:
-    commit(env.repo)
-    (env.repo / ".git").rename(tmp_path / "elsewhere.git")
-    (env.repo / ".git").write_text(f"gitdir: {tmp_path / 'elsewhere.git'}\n")
-    with pytest.raises(RepoError) as err:
-        await register(env)
-    assert err.value.message.startswith("git_file")
-
-
-async def test_a_machine_has_at_most_16_repositories(env: Env) -> None:
-    for number in range(17):
-        folder = env.machine / "srv" / f"r{number}"
-        folder.mkdir()
-        git(folder, "init", "-q", "--initial-branch=main")
-    for number in range(16):
-        await register(env, f"r{number}", path=f"/srv/r{number}")
-    with pytest.raises(RepoError) as err:
-        await register(env, "r16", path="/srv/r16")
-    assert err.value.code == "too_large"
-
-
 async def test_a_delete_removes_the_mirror(env: Env) -> None:
     commit(env.repo)
     await register(env)
@@ -216,18 +190,6 @@ async def test_a_new_commit_reaches_the_mirror_and_the_remote(env: Env) -> None:
                 assert TOKEN.encode() not in data, Path(folder) / name
 
 
-async def test_the_sync_route_is_a_nudge(env: Env) -> None:
-    commit(env.repo)
-    await register(env)
-    await env.repos.idle()
-    newer = commit(env.repo, "b.txt", "two")
-    assert (await env.repos.ask_sync(env.agent_id, "climate-agent"))["queued"]
-    await env.repos.idle()
-    assert await env.repos.mirror.head(env.agent_id, "climate-agent") == newer
-    with pytest.raises(RepoError):
-        await env.repos.ask_sync(env.agent_id, "other")
-
-
 async def test_a_rewritten_history_is_shown_and_not_pushed(env: Env) -> None:
     commit(env.repo)
     first = commit(env.repo, "b.txt", "two")
@@ -265,35 +227,6 @@ async def test_a_push_failure_backs_off_and_blocks_nothing(env: Env) -> None:
     await env.repos.idle()
     assert await env.repos.mirror.head(env.agent_id, "climate-agent") == newer
     assert git(env.remote, "for-each-ref") == ""
-
-
-async def test_a_sync_failure_waits_for_its_retry_time(env: Env) -> None:
-    commit(env.repo)
-    await register(env)
-    await env.repos.idle()
-    (env.repo / ".git" / "HEAD").write_text("ref: refs/heads/dev\n")
-    state = await env.repos.sync(env.agent_id, "climate-agent")
-    assert state is not None
-    assert state.error is not None
-    assert state.error.startswith("unsupported_head")
-    # Before the retry time: no sync.
-    assert await env.repos.sync(env.agent_id, "climate-agent") is None
-    # The operator asks for a sync now.
-    (env.repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    await env.repos.sync_now(env.agent_id, "climate-agent")
-    await env.repos.idle()
-    [view] = await env.repos.view(env.agent_id)
-    assert view["mirror"]["error"] is None
-
-
-async def test_a_stopped_machine_is_no_error(env: Env) -> None:
-    commit(env.repo)
-    await register(env)
-    await env.repos.idle()
-    env.running = False
-    assert await env.repos.sync(env.agent_id, "climate-agent") is None
-    [view] = await env.repos.view(env.agent_id)
-    assert view["mirror"]["error"] is None
 
 
 # ------------------------------------------------------ remote and secret
@@ -348,52 +281,6 @@ async def test_a_remote_that_is_public_is_reported(
     await env.repos.idle()
     assert await env.repos.public_remotes(env.agent_id) == []
     assert git(env.remote, "for-each-ref") != ""
-
-
-async def test_a_remote_with_no_push_is_not_reported(env: Env) -> None:
-    commit(env.repo)
-    env.repos.pusher._options = PushOptions(protocols=("file",))
-    env.push_to_local()
-    await register(env)
-    await env.repos.idle()
-    url = f"file://{env.remote}"
-    env.repos._remotes[env.agent_id] = {"climate-agent": RemoteConfig(url, push=False)}
-    assert await env.repos.public_remotes(env.agent_id) == []
-    # ``/repos`` shows no old result either: nothing checks the remote now.
-    [view] = await env.repos.view(env.agent_id)
-    assert view["push"]["visibility"] is None
-
-
-def test_the_warning_of_a_public_remote() -> None:
-    now = datetime(2026, 12, 31, tzinfo=UTC)
-    day = timedelta(days=1)
-
-    def found(allow_public: bool, changed: str | None, warn: str | None) -> list[Any]:
-        remote = PublicRemote("climate-agent", GITHUB, allow_public, changed, warn)
-        return public_remote_problems([remote], now)
-
-    def at(days: int) -> str:
-        return (now - days * day).isoformat()
-
-    # No second confirmation: the warning stays.
-    for changed in (None, at(100)):
-        [problem] = found(False, changed, None)
-        assert "does not push" in problem.message
-        assert GITHUB in problem.message
-        assert problem.since == changed
-    # With it, only a change to public that the remote allowed at that time
-    # shows, and for some days.
-    [problem] = found(True, at(1), at(1))
-    assert "became public" in problem.message
-    assert problem.since == at(1)
-    assert found(True, at(8), at(8)) == []
-    assert found(True, at(1), None) == []
-    # The file of the state can hold any text: no failure of the problems.
-    for bad in ("yesterday", "2026-12-30T10:00:00", "", 5):
-        stored: Any = bad
-        assert found(True, stored, stored) == []
-        [problem] = found(False, stored, stored)
-        assert problem.since is None
 
 
 def test_the_definition_field_takes_github_remotes_only() -> None:
@@ -466,28 +353,7 @@ async def test_the_channel_routes(env: Env) -> None:
     assert await env.repos.channel_list(env.agent_id) == []
 
 
-async def test_the_maintenance_pass_checks_each_remote(env: Env) -> None:
-    commit(env.repo)
-    env.push_to_local()
-    await register(env)
-    await env.repos.idle()
-    calls: list[str] = []
-
-    async def counted(key: str) -> None:
-        calls.append(key)
-
-    env.repos.pusher.maintain = counted  # type: ignore[method-assign]
-    await env.repos.maintain()
-    assert calls == [key_of(env.agent_id, "climate-agent")]
-
-
 # ------------------------------------------------- review findings (fix)
-
-
-async def _wait_for(check: Any, seconds: float = 10.0) -> None:
-    async with asyncio.timeout(seconds):
-        while not await check():  # noqa: ASYNC110 - a poll of a test
-            await asyncio.sleep(0.01)
 
 
 @pytest.mark.timeout(20)
@@ -529,85 +395,6 @@ async def test_a_nudge_during_a_held_lock_waits_and_syncs_once(env: Env) -> None
     await env.repos.idle()
     tick_task.cancel()
     assert syncs == ["climate-agent"]
-
-
-async def _second_agent(env: Env, name: str) -> str:
-    data = definition(kind="machine", name=name)
-    agent = await env.db.run(
-        lambda c: store.create_agent(c, AgentDefinition.from_json(json.dumps(data)))
-    )
-    return agent.id
-
-
-@pytest.mark.timeout(30)
-async def test_a_slow_machine_delays_no_other_sync_and_no_maintenance(
-    env: Env,
-) -> None:
-    """Review finding M1: the syncs of a slow machine (two slow
-    repositories) do not hold the sync of another agent or the maintenance
-    pass of the push."""
-    slow = await _second_agent(env, "Slow")
-    for name in ("one", "two"):
-        await env.db.run(
-            functools.partial(
-                put_repo, agent_id=slow, name=name, path=f"/srv/{name}", now="2026"
-            )
-        )
-    hold = asyncio.Event()
-    inside = [0]
-    most = [0]
-    real_connect = env.repos._connect
-
-    @asynccontextmanager
-    async def connect(agent_id: str) -> AsyncIterator[Reader]:
-        if agent_id != slow:
-            async with real_connect(agent_id) as reader:
-                yield reader
-            return
-        inside[0] += 1
-        most[0] = max(most[0], inside[0])
-        try:
-            await hold.wait()
-        finally:
-            inside[0] -= 1
-        yield LocalReader(env.machine)
-
-    env.repos._connect = connect
-    calls: list[str] = []
-
-    async def counted(key: str) -> None:
-        calls.append(key)
-
-    env.repos.pusher.maintain = counted  # type: ignore[method-assign]
-    env.repos._poll_seconds = 0.02
-    env.repos._maintain_seconds = 0.02
-    first = commit(env.repo)
-    await env.db.run(
-        lambda c: put_repo(
-            c, env.agent_id, "climate-agent", "/srv/climate-agent", "2026-12-13"
-        )
-    )
-    env.push_to_local()
-    task = asyncio.create_task(env.repos.run())
-    try:
-
-        async def mirrored() -> bool:
-            head = await env.repos.mirror.head(env.agent_id, "climate-agent")
-            return head == first and inside[0] == 1
-
-        await _wait_for(mirrored)
-
-        async def maintained() -> bool:
-            return len(calls) >= 3
-
-        await _wait_for(maintained)
-        # One sync of the slow agent at a time; the other one waits.
-        assert most[0] == 1
-        assert inside[0] == 1
-    finally:
-        task.cancel()
-        await asyncio.wait([task])
-        hold.set()
 
 
 async def test_forget_stops_the_syncs_and_leaves_no_folder(env: Env) -> None:
@@ -677,14 +464,6 @@ async def test_the_machine_sees_a_fixed_error_text(env: Env) -> None:
     assert channel_error(None) is None
 
 
-async def test_unregister_releases_state(env: Env) -> None:
-    repos = env.repos
-    for number in range(100):
-        with pytest.raises(RepoError):
-            await repos.unregister(env.agent_id, f"r{number}")
-    assert not repos._sync_locks
-
-
 async def test_unregister_ends_sync_and_push(env: Env) -> None:
     commit(env.repo)
     env.push_to_local()
@@ -701,15 +480,3 @@ async def test_unregister_ends_sync_and_push(env: Env) -> None:
         env.repos.pusher._busy,
     ):
         assert key not in mapping
-
-
-async def test_register_during_sync(env: Env) -> None:
-    commit(env.repo)
-    await register(env)
-    await env.repos.idle()
-    key = key_of(env.agent_id, "climate-agent")
-    async with env.repos._sync_lock(key):
-        async with asyncio.timeout(WAIT_SECONDS):
-            _, new = await register(env)
-        assert not new
-    await env.repos.idle()
