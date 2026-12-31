@@ -28,6 +28,8 @@ export class Terminal {
   rows = 24;
   written: string[] = [];
   disposed = false;
+  options: { fontFamily?: string } = {};
+  scrolled: number[] = [];
   private readonly data = new Emitter<string>();
   private readonly binary = new Emitter<string>();
   private readonly resized = new Emitter<{ cols: number; rows: number }>();
@@ -49,6 +51,10 @@ export class Terminal {
 
   focus() {
     // No focus in the fake.
+  }
+
+  scrollLines(amount: number) {
+    this.scrolled.push(amount);
   }
 
   write(data: Uint8Array | string) {
