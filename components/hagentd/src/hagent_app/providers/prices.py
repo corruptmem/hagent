@@ -374,24 +374,40 @@ class PriceTable:
         """The highest rate of each token type over all tiers and cache lifetimes of
         the model, for a bound of the cost. ``None``: a layer that gives no rates. Raise
         ``PriceUnknownError``."""
-        first = self.cost(price_provider, model, TokenUsage(input_tokens=1))
-        found = [first] + [
-            self.cost(price_provider, model, TokenUsage(input_tokens=size))
-            for size in first.starts
-        ]
-        rates = [p.rates for p in found if p.rates is not None]
-        if len(rates) < len(found):
+        rates = self.tiers(price_provider, model)
+        if rates is None:
             return None
         return Rates(
             input=max(r.input for r in rates),
             output=max(r.output for r in rates),
             cache_read=max(r.cache_read_rate for r in rates),
-            cache_write=max(
-                rate
-                for r in rates
-                for rate in (r.cache_write_rate, *r.cache_write_lifetimes.values())
-            ),
+            cache_write=max(r.cache_write_rate for r in rates),
         )
+
+    def tiers(self, price_provider: str, model: str) -> list[Rates] | None:
+        """The rates of the model by the size of the input, the normal ones first. Each
+        cache write has its highest rate over the cache lifetimes of an override.
+        ``None``: a layer that gives no rates. Raise ``PriceUnknownError``."""
+        first = self.cost(price_provider, model, TokenUsage(input_tokens=1))
+        found = [(0, first)] + [
+            (size, self.cost(price_provider, model, TokenUsage(input_tokens=size)))
+            for size in sorted(set(first.starts))
+            if size > 1
+        ]
+        tiers = []
+        for size, priced in found:
+            if priced.rates is None:
+                return None
+            r = priced.rates
+            write = max(
+                r.cache_write_rate, *r.cache_write_lifetimes.values(), Decimal(0)
+            )
+            tiers.append(
+                Rates(
+                    r.input, r.output, r.cache_read_rate, write, min_input_tokens=size
+                )
+            )
+        return tiers
 
     def list_price(self, price_provider: str, model: str) -> PricedCost:
         """The price of the model without its override: the one that an

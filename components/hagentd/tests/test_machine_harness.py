@@ -122,6 +122,10 @@ class _Relay:
     def price(self, key: str) -> dict[str, float] | None:
         return PRICE if key == "openai/gpt-5.2" else None
 
+    def price_tiers(self, key: str) -> list[dict[str, float]] | None:
+        price = self.price(key)
+        return None if price is None else [{"min_input_tokens": 0, **price}]
+
     def context_window(self, key: str) -> int | None:
         return 400_000 if key == "openai/gpt-5.2" else None
 
@@ -435,6 +439,7 @@ async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> N
             "callable": True,
             "effort_cap": None,
             "price": PRICE,
+            "price_tiers": [{"min_input_tokens": 0, **PRICE}],
             "named": False,
             "released": None,
             "retired": False,

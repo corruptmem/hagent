@@ -3469,10 +3469,12 @@ the same order and checks as `GET /self` on the channel (design-machine
 section 5.4). Each row has a model `key`, a boolean `callable`, a
 `problem` if a call cannot start, its `problem_code` (`model_not_callable` or
 `budget_spent`), an optional limit in `effort_cap` and the `price` (USD for one
-million tokens: `input`, `cache_read`, `cache_write`, `output`). `named` is true for a
+million tokens: `input`, `cache_read`, `cache_write`, `output`). `price` is the highest price.
+`price_tiers` has the price for each size of the input, with its start in
+`min_input_tokens`. `named` is true for a
 literal entry of the setting, `released` is the release date or null, and `retired` is
 true when the app knows that the provider ended the model.
-`problem`, `problem_code`, `effort_cap` and `price` are null when they do not apply. A previous choice
+`problem`, `problem_code`, `effort_cap`, `price` and `price_tiers` are null when they do not apply. A previous choice
 that the settings now exclude gives a message in `model_problem`.
 The route makes no provider call. A provider can still reject a request.
 
