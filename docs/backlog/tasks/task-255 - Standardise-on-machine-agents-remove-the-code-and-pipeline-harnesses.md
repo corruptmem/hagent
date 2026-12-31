@@ -1,11 +1,11 @@
 ---
 id: TASK-255
 title: 'Standardise on machine agents: remove the code and pipeline harnesses'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-18 22:21'
-updated_date: '2026-12-31 02:57'
+updated_date: '2026-12-31 05:18'
 labels:
   - machine
   - cleanup
@@ -27,8 +27,8 @@ A removal must not break a load of a database that holds rows of a removed kind.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An ADR records the decision, and docs/design.md, docs/api.md and AGENTS.md describe the machine-only app
-- [ ] #2 The app, the frontend and the integration hold no code that only the code harness, the pipeline harness or the knowledge stores use
+- [x] #1 An ADR records the decision, and docs/design.md, docs/api.md and AGENTS.md describe the machine-only app
+- [x] #2 The app, the frontend and the integration hold no code that only the code harness, the pipeline harness or the knowledge stores use
 - [x] #3 Climate and Occupancy run unchanged on the VM after the deploy
 - [x] #4 mise run check passes
 <!-- AC:END -->
@@ -42,3 +42,9 @@ A removal must not break a load of a database that holds rows of a removed kind.
 
 2026-12-31: criterion 3: Climate and Occupancy run live on the VM since the deployments of December. Open: TASK-255.1 (old words in deploy/machine/README.md) and TASK-255.3 (unused sub-agent code of the app).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+hagent runs only machine agents. All parts of this task are finished. The last clean-up landed as a559fa0e with the full check.
+<!-- SECTION:FINAL_SUMMARY:END -->
