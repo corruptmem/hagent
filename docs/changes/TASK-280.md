@@ -3,3 +3,4 @@
 - A web test of the maths rendering no longer fails on a busy host: it compares two times of the same run, not a time with a fixed limit.
 - Five tests no longer fail on a busy host: the 50 MB frame, the draft change event, the slow reader of a fetch, the signals of the agent during a long command and the `tmux` server that stays after the agent. The slow reader test now has a reader that is slow, so it fails when progress earns no more time.
 - The parent process of the agent now sends `SIGKILL` to the programs that stay after a stop, also when the host is so busy that one look at the processes takes more than 1 second.
+- The full check is shorter on a large host: the agent tests use up to 10 workers and the web tests up to 8.

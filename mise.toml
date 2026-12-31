@@ -144,9 +144,14 @@ run = "npm run typecheck"
 [tasks.frontend-test]
 hide = true
 dir = "components/web"
-# Limit Vitest because it runs with ESLint and the Python suites.
-env = { VITEST_MAX_WORKERS = "{{env.VITEST_MAX_WORKERS | default(value='3')}}" }
-run = "npm run test"
+# Limit Vitest because it runs with ESLint and the Python suites. It takes most
+# of the time of the front end: a small host keeps 3 workers, a large one uses up
+# to 8. Set VITEST_MAX_WORKERS to change it.
+run = """
+cpus=$(nproc)
+workers=$((cpus / 5 < 3 ? 3 : cpus / 5 > 8 ? 8 : cpus / 5))
+VITEST_MAX_WORKERS="${VITEST_MAX_WORKERS:-$workers}" npm run test
+"""
 
 [tasks.frontend-build]
 description = "Build the management UI into components/web/dist"
