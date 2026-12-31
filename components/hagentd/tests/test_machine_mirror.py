@@ -7,7 +7,6 @@ hostile ones. No test reaches a network or a real machine.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import shutil
 import stat
@@ -17,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from hagent_app.backup.gate import GIT_WRITES
 from hagent_app.machine.mirror import (
     INCOMING,
     MAIN,
@@ -158,7 +158,7 @@ async def sync(
     name: str = "climate",
 ) -> Any:
     return await mirror.sync(
-        reader or LocalReader(machine), "a1", name, path, asyncio.Lock()
+        reader or LocalReader(machine), "a1", name, path, GIT_WRITES.write
     )
 
 
@@ -301,11 +301,11 @@ async def test_only_new_object_files_are_copied(mirror: Mirror, machine: Path) -
     repo = machine / "srv" / "climate-agent"
     commit(repo)
     reader = LocalReader(machine)
-    await mirror.sync(reader, "a1", "climate", PATH, asyncio.Lock())
+    await mirror.sync(reader, "a1", "climate", PATH, GIT_WRITES.write)
     first = len(reader.opened)
     commit(repo, "b.txt", "two")
     reader = LocalReader(machine)
-    await mirror.sync(reader, "a1", "climate", PATH, asyncio.Lock())
+    await mirror.sync(reader, "a1", "climate", PATH, GIT_WRITES.write)
     objects = [p for p in reader.opened if b"/objects/" in p]
     # A commit, a tree and a blob: three new loose objects.
     assert len(objects) == 3

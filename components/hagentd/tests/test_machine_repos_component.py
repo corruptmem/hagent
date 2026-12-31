@@ -66,6 +66,40 @@ async def test_an_operator_save_reaches_the_pusher(env: Env) -> None:
     assert body["error"]["code"] == "bad_request"
 
 
+async def test_an_operator_opens_the_origin(env: Env) -> None:
+    """TASK-299.1: the way of the definition reaches the channel of the machine."""
+    agent = await env.machine_agent()
+    status, body = await env.call(agent.id, "PUT", "/self/repos/climate-agent", {})
+    assert (status, body["way"]) == (201, "origin")
+    refs = "/git/climate-agent.git/info/refs?service=git-receive-pack"
+    http = HttpServer(host="127.0.0.1", port=0)
+    http.add_routes(AgentsApi(lambda: env.h.agents).routes())
+    http.add_routes(env.machine.routes())
+    repos = env.machine.repos
+    assert repos is not None
+    async with TestClient(TestServer(http.make_app())) as client:
+        way = {"climate-agent": {"way": "origin"}}
+        assert await _save(client, agent.id, way) == 200
+        await wait_until(lambda: repos._is_origin(f"{agent.id}/climate-agent"))
+        await repos.idle()
+        got = await (await client.get(f"/api/agents/{agent.id}/machine/repos")).json()
+        [view] = got["repos"]
+        assert (view["way"], view["path"]) == ("origin", None)
+        assert view["origin"]["address"].endswith("/git/climate-agent.git")
+        status, _body = await env.call(agent.id, "GET", refs)
+        assert status == 200
+        # The default value is no key in the stored definition.
+        copy = {"climate-agent": {"way": "copy", "remote": {"url": GITHUB}}}
+        assert await _save(client, agent.id, copy) == 200
+        await wait_until(lambda: not repos._is_origin(f"{agent.id}/climate-agent"))
+        found = await (await client.get(f"/api/agents/{agent.id}")).json()
+        assert "way" not in found["definition"]["machine"]["repos"]["climate-agent"]
+        status, _body = await env.call(agent.id, "GET", refs)
+        assert status == 403
+        bad = {"climate-agent": {"way": "both"}}
+        assert await _save(client, agent.id, bad) == 422
+
+
 async def test_a_public_remote_shows_in_the_problems(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

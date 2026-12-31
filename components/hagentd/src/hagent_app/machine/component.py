@@ -622,6 +622,7 @@ class MachineComponent:
             self.browse.reader,
             secret_for=self._repo_secret,
             moved=self._repo_moved,
+            resting=lambda: self.gate.closed,
         )
         self.versions = MachineVersions(
             ctx.db,
@@ -1674,7 +1675,7 @@ class MachineComponent:
             await self.versions.finish_revert(agent_id)
         await self._machines().claim(agent_id)
         if self.repos is not None:
-            self.repos.set_remotes(agent_id, agent.definition.machine.repos)
+            await self.repos.set_remotes(agent_id, agent.definition.machine.repos)
         if self._config is not None:
             self._limits[agent_id] = effective(
                 self._config, agent.definition.machine.limits

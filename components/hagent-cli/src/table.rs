@@ -2366,7 +2366,7 @@ outside address before it opens.",
         about: "Your registered repositories with their mirror.",
         routes: &["GET /self/repos"],
         example: "hagent-cli repo list",
-        show: Show::Rows("repos", &["name", "path", "mirrored", "mirrored_at", "diverged", "error"]),
+        show: Show::Rows("repos", &["name", "way", "origin", "path", "mirrored", "mirrored_at", "diverged", "error"]),
         ..DEFAULT
     },
     Command {
@@ -2382,15 +2382,18 @@ outside address before it opens.",
     Command {
         noun: "repo",
         verb: "set",
-        about: "Register a repository. hagent mirrors its branch main.",
+        about: "Register a repository. With no PATH, hagent is its git origin.",
         routes: &["PUT /self/repos/<name>"],
         args: &[
             pos("name", "NAME", To::Path, Ty::Word, "a-z, 0-9, _ and -, at most 64 characters."),
-            pos("path", "PATH", To::Body("path"), Ty::Word, "The absolute path of the folder that holds .git."),
+            pos("path", "PATH", To::Body("path"), Ty::Word, "The absolute path of the folder that holds .git, for the automatic copy.").opt(),
         ],
         errors: &["bad_request", "too_large", "upstream_error"],
-        example: "hagent-cli repo set climate /srv/climate",
-        notes: "Only the operator sets the remote that hagent pushes to.",
+        example: "hagent-cli repo set climate",
+        notes: "The field way of the answer says how your commits get to hagent. origin: use the \
+address in the field origin with git, for example git remote add origin <origin>, git fetch origin \
+and git push origin main. git needs no credential. copy: hagent reads the branch main from PATH, \
+and the origin is closed. Only the operator changes the way of a repository and sets its remote.",
         ..DEFAULT
     },
     Command {
@@ -2704,6 +2707,9 @@ scope_denied, agent_off and maintenance. So does each failure of the first conne
             "POST /otel/v1/metrics",
             "POST /otel/v1/logs",
             "GET /ha/api/",
+            "GET /git/<name>.git/info/refs",
+            "POST /git/<name>.git/git-upload-pack",
+            "POST /git/<name>.git/git-receive-pack",
         ],
         args: &[
             pos("method", "METHOD", To::Local, Ty::Word, "GET, POST, PUT, PATCH or DELETE."),

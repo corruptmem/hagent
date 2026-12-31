@@ -12,6 +12,7 @@ import {
   DEFINITION_FIELDS,
   HISTORY_LABELS,
   HISTORY_TEXT,
+  MACHINE_REPO_TEXT,
   PERMISSION_TEXT as P,
 } from "../help";
 import {
@@ -56,7 +57,11 @@ const own = <T>(table: Record<string, T>, key: string): T | undefined =>
 
 const REPO = /^machine\.repos\.([^.]+)\.remote(?:\.(.+))?$/;
 
+const WAY = /^machine\.repos\.([^.]+)\.way$/;
+
 export function fieldLabel(path: string): string {
+  const way = WAY.exec(path);
+  if (way) return P.repoField(nameText(way[1] ?? ""), MACHINE_REPO_TEXT.way);
   const repo = REPO.exec(path);
   if (repo) return P.repoField(nameText(repo[1] ?? ""), repo[2] ?? "remote");
   const parts = path.split(".");
@@ -219,6 +224,13 @@ function effect(
       gate(out, old, next, P.publicPush(name));
       return true;
     }
+  }
+  if (WAY.test(path)) {
+    // The app leaves the default out.
+    const text = (v: unknown) =>
+      v === "origin" ? MACHINE_REPO_TEXT.origin : MACHINE_REPO_TEXT.copy;
+    out.changed.push(P.moved(fieldLabel(path), text(old), text(next)));
+    return true;
   }
   return limit(out, path, old, next);
 }

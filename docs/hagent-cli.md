@@ -2455,24 +2455,24 @@ hagent-cli repo get climate
 
 ### hagent-cli repo set
 
-Register a repository. hagent mirrors its branch main.
+Register a repository. With no PATH, hagent is its git origin.
 
 Route: `PUT /self/repos/<name>`
 
 | Argument | Meaning |
 |---|---|
 | `NAME` | a-z, 0-9, _ and -, at most 64 characters. |
-| `PATH` | The absolute path of the folder that holds .git. |
+| `PATH` | The absolute path of the folder that holds .git, for the automatic copy. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
 Errors: `bad_request`, `too_large`, `upstream_error`.
 
-Only the operator sets the remote that hagent pushes to.
+The field way of the answer says how your commits get to hagent. origin: use the address in the field origin with git, for example git remote add origin <origin>, git fetch origin and git push origin main. git needs no credential. copy: hagent reads the branch main from PATH, and the origin is closed. Only the operator changes the way of a repository and sets its remote.
 
 ```sh
-hagent-cli repo set climate /srv/climate
+hagent-cli repo set climate
 ```
 
 ### hagent-cli repo remove
@@ -2893,7 +2893,7 @@ One request to any route of the channel.
 
 Send one request to any route and print the answer as it is.
 
-Routes that only this command reaches: `POST /llm/openai/v1/responses`, `POST /otel/v1/traces`, `POST /otel/v1/metrics`, `POST /otel/v1/logs`, `GET /ha/api/`
+Routes that only this command reaches: `POST /llm/openai/v1/responses`, `POST /otel/v1/traces`, `POST /otel/v1/metrics`, `POST /otel/v1/logs`, `GET /ha/api/`, `GET /git/<name>.git/info/refs`, `POST /git/<name>.git/git-upload-pack`, `POST /git/<name>.git/git-receive-pack`
 
 | Argument | Meaning |
 |---|---|

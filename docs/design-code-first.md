@@ -85,7 +85,10 @@ The pin itself works above the limit.
 
 ## 21. Remote push
 
-The app pushes `main` of each registered repository of a machine to GitHub.
+The app pushes `main` of each registered repository of a machine to GitHub. This section
+describes the push of the automatic copy. With the way `origin`, the agent pushes with git
+through the app (`design-machine.md` section 21.11). The rules for the URL, the secret and
+a public remote are the same.
 The remote comes from the definition (`machine.repos.<name>.remote`), and the
 secret is an installation token of the GitHub App of the operator. The app
 makes a mirror of the repository first (`design-machine.md` section 21). The
@@ -122,8 +125,8 @@ push only when the operator sets `allow_public`.
   An earlier commit waits for the retry time.
 - The public check runs `git ls-remote` with no credential on the HTTPS
   form of the URL (`git@host:owner/repo` gives
-  `https://host/owner/repo`), before the first push to a URL and then
-  once a day. A public remote gets a push only when the operator sets
+  `https://host/owner/repo`), directly before each push and at least
+  once a day. With no result, the app does not push. A public remote gets a push only when the operator sets
   `allow_public`. A change of the result logs a warning, and the UI shows a
   warning (design-machine section 21.7).
   The check has three results (TASK-66.11.1). A read that works: public.

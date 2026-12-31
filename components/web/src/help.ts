@@ -989,11 +989,33 @@ export const REMOTE_FIELDS = {
 /** The repositories of a machine (TASK-241.7). */
 export const MACHINE_REPO_TEXT = {
   intro:
-    "The git repositories that the machine registered. The app copies the commits of main from the machine and pushes them to the GitHub repository that you set. The machine never gets the GitHub token.",
+    "The git repositories that the machine registered. The commits of main go to the GitHub repository that you set. The machine never gets the GitHub token.",
+  way: "How the commits get to the app",
+  copy: "Automatic copy",
+  copyHelp:
+    "The app reads main from the machine after each new commit and pushes it to GitHub.",
+  origin: "Origin",
+  originHelp:
+    "The app is the git origin of the repository. The agent uses git fetch, git merge and git push. It gets each branch of the GitHub repository.",
+  noPath:
+    "The machine registered no folder, so the app cannot copy this repository.",
+  whoCanPush:
+    "Each person who can push to main of the GitHub repository can offer code to this agent. The agent can merge and run this code.",
+  otherHistory:
+    "The GitHub repository has another history than the app. The app waits: it changes nothing until you confirm.",
+  otherTitle: "GitHub has another history",
+  otherQuestion:
+    "GitHub wins: main of the GitHub repository replaces main of the app. The app keeps the old commit, but the agent and the programs do not see it any more. The files in the machine do not change.",
+  otherConfirm: "Use the history of GitHub",
+  replaced: "GitHub replaced main. The old commit of the app:",
+  noMain:
+    "The GitHub repository has no branch main any more. The app keeps the last one. Fetch now sends it to GitHub again.",
+  besideMain:
+    "The GitHub repository has no branch main, but branches with names such as main/topic. git cannot keep these beside main. The app keeps its last main and hides them. Rename them on GitHub, then use Fetch now. Hidden branches:",
   empty:
     "The machine registered no git repository. The runner registers the git repository of each agent folder when it starts.",
   remoteHelp:
-    "Use https://github.com/<owner>/<repository>. Install the GitHub App on it. The app pushes main after each new commit. Only you change the remote: the agent cannot.",
+    "Use https://github.com/<owner>/<repository>. Install the GitHub App on it. Only you change the remote: the agent cannot.",
   allowPublicHelp:
     "The repository can hold notes and data of your home. The app pushes to a public repository only when this is on.",
   diverged:
