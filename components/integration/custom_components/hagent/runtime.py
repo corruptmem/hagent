@@ -131,6 +131,7 @@ sends. It keeps HA in step with the app:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Iterable, Mapping
@@ -558,6 +559,8 @@ class HagentRuntime:
         self._sent: set[tuple[str, str]] = set()
         self.events = EventInbox(self)
         self.config_files = ConfigFilesLink(self)
+        # The read of the true ``last_reported`` that runs now (TASK-303).
+        self._reported: asyncio.Task[None] | None = None
 
     # ------------------------------------------------------------ state
 
@@ -629,6 +632,7 @@ class HagentRuntime:
             self.radio.apply(None)
         if not connected:
             self.events.drop()
+            self._stop_reported()
         async_dispatcher_send(
             self.hass, signal_connection(self.entry.entry_id), connected
         )
@@ -788,9 +792,19 @@ class HagentRuntime:
         if msg["type"] == CONFIG_FILES:
             self.config_files.receive(msg)
         elif text(msg.get("id")) is not None:
-            self.hass.async_create_background_task(
-                self._tell_reported(msg), "hagent last reported"
+            # One read at a time. The app asks again only when it waits no more
+            # for the old answer. The unload of the entry ends the task too.
+            self._stop_reported()
+            self._reported = self.entry.async_create_background_task(
+                self.hass, self._tell_reported(msg), "hagent last reported"
             )
+
+    @callback
+    def _stop_reported(self) -> None:
+        """End the read that runs: its answer is for no one."""
+        if self._reported is not None:
+            self._reported.cancel()
+            self._reported = None
 
     async def _tell_reported(self, msg: Mapping[str, Any]) -> None:
         """Send the true ``last_reported`` times (TASK-303)."""

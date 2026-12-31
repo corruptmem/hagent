@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import { api } from "../../api/client";
+import { integrationKey } from "../../api/integration";
 import { keys } from "../../api/queries";
 import { budgetsKey } from "../../api/usage";
 import type {
@@ -15,13 +16,17 @@ export const ViewContext = createContext<ScopedSettings | null>(null);
 
 /** Put a saved settings response in the query cache. Fetch the budgets
  * again: they hold the credit line, and its "low" state follows the
- * threshold and the OpenRouter key. */
+ * threshold and the OpenRouter key. Fetch the state of the integration again:
+ * it says which report times the agents get. */
 export async function settingsSaved(
   client: ReturnType<typeof useQueryClient>,
   result: SettingsResponse,
 ) {
   client.setQueryData(keys.settings, result);
-  await client.invalidateQueries({ queryKey: budgetsKey });
+  await Promise.all([
+    client.invalidateQueries({ queryKey: budgetsKey }),
+    client.invalidateQueries({ queryKey: integrationKey }),
+  ]);
 }
 
 /** The changes of a save, or a function that makes them from the newest

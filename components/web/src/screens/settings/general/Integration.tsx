@@ -54,7 +54,8 @@ export function Integration({ data }: { data: ScopedSettings }) {
         </>
       ) : null}
       <PlainSwitch data={data} name="true_last_reported" />
-      {data.settings.true_last_reported && reported ? (
+      {/* "off" is the state from before the save. */}
+      {data.settings.true_last_reported && reported && reported !== "off" ? (
         <p role="status">{INTEGRATION.reported[reported]}</p>
       ) : null}
       {open ? (

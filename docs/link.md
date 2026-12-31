@@ -1247,6 +1247,8 @@ The app asks only while the setting `true_last_reported` is on (`docs/api.md`,
 - A part has at most 1,000 rows. That is about 80 KB with entity IDs of 40 characters.
   The last part has `"done": true`. The parts get no response.
 - The integration reads 500 states in one step. HA does its other work between two steps.
+- The integration does one read at a time. A new question ends the read of the old one, and
+  the old question gets no more parts. A read also ends when the link closes.
 - With `since` `null`, or later than the clock of HA, the integration uses no `since`.
 
 **The use in the app.** The app asks when the setting goes on, after each new link, after

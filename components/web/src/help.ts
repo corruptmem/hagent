@@ -629,7 +629,6 @@ export const INTEGRATION = {
   /** Which report times the agents get (TASK-303). */
   reported: {
     on: "The agents get the true report times.",
-    off: "The report times are as before.",
     refresh_off:
       "The report times are as before: the app option states.report_refresh_seconds is 0.",
     no_link:

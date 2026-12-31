@@ -58,7 +58,7 @@ describe("the true report times", () => {
           body: {
             connections: 1,
             config_files: "off",
-            last_reported: "old_integration",
+            last_reported: on ? "old_integration" : "off",
           },
         };
       if (call.path !== "/api/settings") return undefined;
