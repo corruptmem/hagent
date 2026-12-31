@@ -1,6 +1,6 @@
 """The settings of the default agent, from the environment of its unit.
 
-``template.py`` adds the choices of the operator and names the settings that they can
+``options.py`` adds the choices of the operator and names the settings that they can
 choose."""
 
 from __future__ import annotations

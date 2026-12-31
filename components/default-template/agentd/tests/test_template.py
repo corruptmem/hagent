@@ -11,19 +11,15 @@ from typing import Any
 
 import pytest
 from fake_channel import FakeChannel
+from manifest import manifest
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
 from test_agent import FakeModel, Reply, _do, _metadata, settings
 
 from agent_cli import app
 from agent_cli.args import parse
+from agent_cli.options import Choices, choices, settings_of
 from agent_cli.settings import INSTRUCTIONS, SKILLS, Settings
-from agent_cli.template import (
-    Choices,
-    choices,
-    manifest,
-    settings_of,
-)
 from agent_cli.terminal import Front
 
 __all__ = ["settings"]

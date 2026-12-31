@@ -7,7 +7,7 @@ description: >-
   for a trigger or reads an inbox, and wakes you only when it is necessary. A plain job at
   a time or for a file does not need it.
 metadata:
-  title: Its own code and events
+  title: Self-modification
   summary: >-
     Changes to its own program and settings in safe steps, and programs that watch events
     and wake the model only when it is necessary.

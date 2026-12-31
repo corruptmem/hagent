@@ -20,9 +20,9 @@ from agent_cli.args import Options, parse
 from agent_cli.channel import Channel
 from agent_cli.journal import JournalFormatter, SafeFormatter
 from agent_cli.models import build_model, model_client
+from agent_cli.options import settings_of
 from agent_cli.status import Source, of_stdin
 from agent_cli.store import DEFAULT_INBOX, StoreError
-from agent_cli.template import settings_of
 from agent_cli.terminal import Front, InputError, lines_of, whole_prompt
 
 
