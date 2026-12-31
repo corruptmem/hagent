@@ -6,7 +6,7 @@ description: >-
   today is high, before a new long task after another one, or when the operator speaks of
   your context, your history, your memory or your cost.
 metadata:
-  title: Its own context
+  title: Context management
   summary: >-
     Keeps its own history short, so that long work costs less and it does not lose the
     important facts.
