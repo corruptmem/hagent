@@ -170,7 +170,9 @@ class Stage:
                     )
             if fresh:
                 self._wait(agents, place, end)
-        if talk.to_latch and not home.app(place)["quiet"]:
+        # The scripted model cannot keep a talk going.
+        goes_on = talk.to_latch and not self.options.fake
+        if goes_on and not home.app(place)["quiet"]:
             msg = "the talk ended before the room was quiet"
             raise RuntimeError(msg)
 
