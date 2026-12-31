@@ -36,9 +36,8 @@ from hagent_app.http.server import _error_middleware
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.mirror import INCOMING, MIB
 from hagent_app.machine.repos import delete_repo, put_repo
-from hagent_app.outside import git_http
 from hagent_app.outside.access import PERMISSIONS, PROPOSE, Access, Accesses
-from hagent_app.outside.git_http import MAX_OF_ACCESS, GitEndpoint
+from hagent_app.outside.git_http import GitEndpoint
 from hagent_app.outside.mcp import McpEndpoint
 from hagent_app.outside.proposals import (
     NO_CHANGE,
@@ -47,9 +46,12 @@ from hagent_app.outside.proposals import (
     Proposals,
     _select,
 )
-from hagent_app.outside.push import branch_problem, packet, read_push
+from hagent_app.outside.push import branch_problem, rule
 from hagent_app.outside.service import OutsideService
 from hagent_app.outside.stores import StoreLimits
+from hagent_app.repos import serve as git_http
+from hagent_app.repos.serve import MAX_OF_CLIENT
+from hagent_app.repos.wire import packet, read_push
 from hagent_app.skills import fetch
 from helpers.fake_incus import short_dir
 from helpers.git_bombs import delta_bomb
@@ -983,11 +985,11 @@ async def test_the_open_requests_of_a_program_have_a_limit(out: Git) -> None:
         )
         return response.status
 
-    tasks = [asyncio.create_task(send()) for _ in range(MAX_OF_ACCESS + 1)]
+    tasks = [asyncio.create_task(send()) for _ in range(MAX_OF_CLIENT + 1)]
     done, _ = await asyncio.wait(tasks, timeout=10, return_when=asyncio.FIRST_COMPLETED)
     assert [t.result() for t in done] == [429]
     gate.set()
-    assert sorted(await asyncio.gather(*tasks)) == [200] * MAX_OF_ACCESS + [429]
+    assert sorted(await asyncio.gather(*tasks)) == [200] * MAX_OF_CLIENT + [429]
 
 
 # ------------------------------------------------------- the agent
@@ -1482,7 +1484,7 @@ def test_the_probe_is_no_push(tmp_path: Path) -> None:
     path = tmp_path / "x"
     path.write_bytes(b"0000")
     with path.open("rb") as body:
-        assert read_push(body, 10) is None
+        assert read_push(body, 10, rule) is None
 
 
 # ------------------------------------------------------- the security review
@@ -1661,8 +1663,8 @@ async def test_a_reader_that_stops_gives_its_place_back(
         await wait_until(
             lambda: any(
                 record.name == git_http.__name__
-                and record.msg == "a fetch of a connected program stopped: %s"
-                and record.args == (TimeoutError,)
+                and record.getMessage()
+                == f"a fetch of a connected program stopped: {TimeoutError}"
                 for record in caplog.records
             )
         )
@@ -1756,7 +1758,7 @@ async def test_a_reader_that_stops_at_the_end(
             type(self) is web.StreamResponse
             and request is not None
             and agent.id in request.path
-            and not git_http._gone(request)
+            and not git_http.gone(request)
         ):
             waiting.add(id(request))
             await release.wait()
