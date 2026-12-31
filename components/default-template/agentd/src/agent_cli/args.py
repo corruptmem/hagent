@@ -11,6 +11,8 @@ from pathlib import Path
 from agent_cli.store import Fork, StoreError, checked_name
 
 EPILOG = """\
+agent-cli context lists the parts of the context of this turn: agent-cli context --help
+
 Without --prompt and --inbox, each line of stdin is one prompt, and the session goes on
 until stdin ends. With --json, a line of stdin is {"type": "prompt", "text": "..."} or
 {"type": "stop"}, and each line of stdout is one event.

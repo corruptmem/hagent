@@ -13,7 +13,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import replace
 
-from agent_cli import telemetry
+from agent_cli import context, telemetry
 from agent_cli.alive import Alive, take
 from agent_cli.app import FAILED, REFUSED, WORKED, run
 from agent_cli.args import Options, parse
@@ -96,7 +96,10 @@ def _log(options: Options) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     # First, before this program can start another one.
     alive = take(os.environ)
-    options = parse(sys.argv[1:] if argv is None else argv)
+    words = sys.argv[1:] if argv is None else argv
+    if words[:1] == ["context"]:
+        sys.exit(context.main(words[1:]))
+    options = parse(words)
     # After a crash, the journal has the place in the code, and no text of a turn. The
     # parent asks for it with SIGUSR1 when this program hangs.
     with contextlib.suppress(OSError, ValueError):

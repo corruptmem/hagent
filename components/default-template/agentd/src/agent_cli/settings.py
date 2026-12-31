@@ -18,7 +18,7 @@ METADATA = Path("/hagent/run")
 INSTRUCTIONS = Path(__file__).parent / "instructions.md"
 
 
-def _number(env: Mapping[str, str], name: str, default: int) -> int:
+def _number[D](env: Mapping[str, str], name: str, default: D) -> int | D:
     """A whole number above 0. The agent can edit its settings, and a wrong value
     must not stop its start."""
     raw = env.get(name)
@@ -30,7 +30,7 @@ def _number(env: Mapping[str, str], name: str, default: int) -> int:
         value = 0
     if value > 0:
         return value
-    log.warning("%s is %r, not a whole number above 0; using %d", name, raw, default)
+    log.warning("%s is %r, not a whole number above 0; using %s", name, raw, default)
     return default
 
 
@@ -59,7 +59,8 @@ class Settings:
       from the budget: more than the default daily budget of 0.50 USD.
     - ``history_tokens``: the size of the chat history that a model call
       gets (``AGENTD_HISTORY_TOKENS``, an estimate in tokens). The
-      agent drops the oldest part past it.
+      agent drops the oldest part past it. ``None``: ``context.target_tokens``
+      takes it from the context window of the model.
     - ``cache``: the lifetime of the prompt cache of an Anthropic model
       (``AGENTD_CACHE``: ``1h``, ``5m`` or ``off``). Another value
       counts as the default.
@@ -79,7 +80,7 @@ class Settings:
     openai_base_url: str = "http://127.0.0.1:3180/llm/openai/v1"
     anthropic_base_url: str = "http://127.0.0.1:3180/llm/anthropic"
     max_tokens: int = 4096
-    history_tokens: int = 60_000
+    history_tokens: int | None = None
     cache: CacheLifetime = "1h"
     max_requests: int = 500
     turn_seconds: int = 7200

@@ -81,6 +81,7 @@ class Record:
     tells why the turn failed."""
 
     folder: TurnFolder
+    started: datetime = field(default_factory=lambda: datetime.now(UTC), kw_only=True)
     listener: Listener = field(default_factory=Listener)
     context: Path | None = None
     used: Used = field(default_factory=Used)

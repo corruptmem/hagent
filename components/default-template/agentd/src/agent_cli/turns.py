@@ -34,12 +34,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
-from pydantic_ai_harness.compaction import (
-    ClearToolResults,
-    SlidingWindowCompaction,
-    TieredCompaction,
-    pin,
-)
+from pydantic_ai_harness.compaction import pin
 
 from agent_cli import metadata
 from agent_cli.answer import Answer
@@ -52,21 +47,32 @@ from agent_cli.channel import (
     Item,
 )
 from agent_cli.check import must_read
+from agent_cli.context import (
+    CONTENT_REFUSED,
+    FILE_VAR,
+    ContextFile,
+    compaction,
+    target_tokens,
+)
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
 from agent_cli.files import attach_file
 from agent_cli.history import (
     Briefs,
     RoomReads,
+    after_cut,
     after_failure,
     after_stop,
+    open_turn,
     smaller,
 )
 from agent_cli.journal import log_cause
+from agent_cli.meter import RULE, Meter, context_window
 from agent_cli.models import (
     BlockedError,
     CallState,
     NoModelError,
     budget_spent,
+    cache_mark,
     call_refused,
     call_state,
     error_text,
@@ -120,9 +126,6 @@ log = logging.getLogger(__name__)
 MAX_CAUSE = 500
 # The tries for a result that the schema of the caller refuses.
 RESULT_TRIES = 3
-# The statuses that the content of a call can cause: the saved history, the
-# prompt or a tool output.
-CONTENT_REFUSED = frozenset({400, 413, 422})
 # What the history holds in place of the content that the provider refused.
 NO_PROMPT = (
     "[The model provider refused the text of this inbox item ({kind} {id}), so"
@@ -137,6 +140,8 @@ LEARNED = (
     "[The {kind} {id}. The process stopped at the end of its turn {turn}, so this"
     " history has only my answer. The folder of the turn has its steps.]"
 )
+# The answer of a turn whose process died before its end.
+CUT = "[The process stopped in this turn, so nobody got an answer.]"
 # ``metadata.skills`` of a session that gets none.
 NO_SKILLS: tuple[list[Any], dict[str, Any], str] = ([], {}, "")
 SKILLS_HEAD = "# Skills from other sources"
@@ -183,29 +188,13 @@ def cause_of(err: BaseException) -> str:
     return f"{err or type(err).__name__}"[:MAX_CAUSE]
 
 
-def build_agent(settings: Settings) -> Agent[Turn, str]:
-    target = settings.history_tokens
+def build_agent() -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
         tools=[attach_file],
         retries=2,
-        capabilities=[
-            # No tier calls a model, so a long chat never costs more and a
-            # spent budget never stops the compaction.
-            TieredCompaction(
-                tiers=[
-                    ClearToolResults(keep_pairs=3),
-                    SlidingWindowCompaction(
-                        keep_tokens=target // 2, preserve_first_user_message=False
-                    ),
-                ],
-                target_tokens=target,
-            ),
-            SHELL,
-            Steps(),
-            EmptyEnd(),
-        ],
+        capabilities=[SHELL, Steps(), EmptyEnd()],
     )
 
 
@@ -317,7 +306,7 @@ class Turns:
         self._settings = settings
         self._channel = channel
         self._models = models
-        self._agent = build_agent(settings)
+        self._agent = build_agent()
         self._session = session
         self._spending = Spending(session)
         # The agent of the operator: it has the brief, the skills and the steps in the
@@ -335,6 +324,8 @@ class Turns:
         self._deliveries = session.deliveries
         self._briefs = Briefs(session.folder)
         self._reads = RoomReads(session.folder)
+        # What the next meter tells about an edit of the context.
+        self._notes: list[str] = []
         # The runs that ended well. A higher number proves that the model
         # takes calls again.
         self.worked = 0
@@ -416,7 +407,7 @@ class Turns:
         # turn, so it does not end the prompt cache inside a turn.
         path = self._settings.instructions
         starter = await asyncio.to_thread(starter_instructions, path)
-        extra = [starter] if starter else []
+        extra = [f"{starter.rstrip()}\n\n{RULE}".lstrip()]
         extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
         extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
 
@@ -429,6 +420,27 @@ class Turns:
             if answer is not None:
                 await answer.stream(events)
 
+        alone = turn.answer is None
+        window = context_window(basis.facts, key, model.context_window)
+        target = target_tokens(self._settings, window)
+        folder = turn.record.folder.name
+        # An invocation runs beside the chat, and no session keeps its messages.
+        file = (
+            None
+            if alone
+            else ContextFile(self._history, folder, text, target, self._notes)
+        )
+        meter = Meter(
+            folder.partition("-")[0].lstrip("0"),
+            turn.record.started,
+            key,
+            window,
+            lambda: turn.record.used.cost_usd,
+            self._channel.facts,
+            first=basis.facts,
+            notes=[] if file is None else self._notes,
+            mark=cache_mark(model, self._settings, alone=alone),
+        )
         async with _in_time(turn):
             result = await self._agent.run(
                 # The compaction keeps a pinned part. Without the pin, a turn
@@ -436,13 +448,13 @@ class Turns:
                 pin(text).content,
                 output_type=output,
                 message_history=history,
-                model=self._metered(basis, turn.record.used, key, model),
+                model=self._metered(basis, turn.record.used, key, model, meter),
                 model_settings=run_settings(
                     key,
                     model,
                     effort,
                     self._settings,
-                    alone=turn.answer is None,
+                    alone=alone,
                     capped=has_cap(basis.facts, key),
                 ),
                 deps=turn,
@@ -450,7 +462,11 @@ class Turns:
                 capabilities=[
                     # The first one: it sees each result as the model gets it.
                     Recorder[Turn](turn.record, self._session.folder),
-                    workspace(place, levels),
+                    compaction(target) if file is None else file,
+                    # With no file, the variable of a parent must not stay.
+                    workspace(
+                        place, levels, {FILE_VAR: ""} if file is None else file.env
+                    ),
                     *skills,
                 ],
                 # A history from another folder (for example after a move) must
@@ -461,9 +477,20 @@ class Turns:
                 usage_limits=UsageLimits(request_limit=None),
                 event_stream_handler=None if answer is None else stream,
             )
-        return result.output, result.all_messages()
+        messages = result.all_messages()
+        if file is not None:
+            # An edit in the last step of the turn counts too.
+            messages = await asyncio.to_thread(file.changed, messages) or messages
+        return result.output, messages
 
-    def _metered(self, basis: Basis, used: Used, key: str, model: Model) -> Model:
+    def _metered(
+        self,
+        basis: Basis,
+        used: Used,
+        key: str,
+        model: Model,
+        meter: Meter | None = None,
+    ) -> Model:
         price = price_of(basis.facts, key, self._settings.cache)
         most = self._settings.max_requests
         return MeteredModel(
@@ -474,6 +501,7 @@ class Turns:
             used,
             max_requests=most,
             hour=self._settings.cache == "1h",
+            meter=meter,
         )
 
     async def chat(self, item: Item, *, reply: bool) -> None:
@@ -581,6 +609,8 @@ class Turns:
         reply, view = turn.reply, turn.view
         room = turn.item.kind in ROOM_KINDS
         history = await asyncio.to_thread(self._history.load)
+        if open_turn(history) is not None:
+            history = after_cut(history, CUT)
         turn.past = history
         question = await self._question(turn.item)
         item = await bring_files(turn.item, self._channel, turn.record.folder)
@@ -622,7 +652,7 @@ class Turns:
         a try."""
         output = REPLY_OUTPUT if turn.reply else QUIET_OUTPUT
         more = smaller(history)
-        past, lost = history, ""
+        past, turn.lost = history, ""
         while True:
             # One capture holds the messages of one run only.
             with capture_run_messages() as seen:
@@ -636,11 +666,11 @@ class Turns:
                     # worked.
                     blocked = isinstance(err, BlockedError)
                     if not (more and blocked and _content_refused(err)):
-                        return ChatRun(None, seen, past, lost, err)
+                        return ChatRun(None, seen, past, turn.lost, err)
                     log.warning("try a smaller chat history: %s", log_cause(err))
                 else:
-                    return ChatRun(said, messages, past, lost)
-            past, lost = more.pop(0)
+                    return ChatRun(said, messages, past, turn.lost)
+            past, turn.lost = more.pop(0)
 
     async def _failed(
         self,
@@ -741,7 +771,11 @@ class Turns:
             history = await asyncio.to_thread(self._history.load)
             about = _asked(LEARNED.format(kind=kind, id=found.id, turn=found.turn))
             text = found.text or "I sent no text."
-            await self._write_history(after_failure([*history, about], text), "")
+            if open_turn(history) == found.turn:
+                history = after_cut(history, text)
+            else:
+                history = after_failure([*history, about], text)
+            await self._write_history(history, "")
         found.state = READY
         await asyncio.to_thread(self._deliveries.save, found)
 

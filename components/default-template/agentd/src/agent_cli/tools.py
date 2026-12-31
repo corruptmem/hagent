@@ -74,6 +74,7 @@ class Turn:
     the one post that waited for newer messages. ``steps`` is true when the chat shows
     the steps. ``past`` is the history before the turn, ``text`` the prompt, ``seen``
     the messages of the run so far, and ``kept`` the history of a turn that ended.
+    ``lost`` is what the run lost of ``past``, while no file tells it yet.
     ``deadline`` is the end of the turn (``time.monotonic``), with all its checks and
     repairs."""
 
@@ -89,6 +90,7 @@ class Turn:
     steps: bool = True
     seen: Sequence[ModelMessage] = ()
     past: Sequence[ModelMessage] = ()
+    lost: str = ""
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
@@ -278,12 +280,17 @@ def _leads(pid: int, job_id: str) -> bool:
 
 
 def workspace(
-    folder: Path, levels: Mapping[str, Authority] | None = None
+    folder: Path,
+    levels: Mapping[str, Authority] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> LocalWorkspace[Turn]:
     """The place where the commands run, with the whole environment of the
-    agent. ``levels`` has the paths of the texts that the operator wrote."""
+    agent and ``env``. ``levels`` has the paths of the texts that the operator wrote."""
     return LocalWorkspace(
-        folder, env=dict(os.environ), authority="none", path_authority=levels or None
+        folder,
+        env={**os.environ, **(env or {})},
+        authority="none",
+        path_authority=levels or None,
     )
 
 

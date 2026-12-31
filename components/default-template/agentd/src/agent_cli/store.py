@@ -922,7 +922,7 @@ def _start(old: Path, turns: list[Path], fork: Fork) -> tuple[Path | None, bytes
     with contextlib.suppress(FileNotFoundError):
         data = gzip.decompress((old / BASE).read_bytes())
         return before[-1] if before else None, data
-    if not (old / "context.json").exists():
+    if not (old / "context.json").exists() or History(old).first_turn_runs():
         return None, b"[]"
     msg = f"the session {fork.old} has no finished turn with a saved history"
     raise StoreError(msg)
