@@ -9,30 +9,18 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from openai import APIStatusError
-from pydantic_ai.exceptions import (
-    ModelAPIError,
-    ModelConnectionError,
-    ModelHTTPError,
-    ModelQuotaExceededError,
-    ModelRateLimitError,
-    ModelRequestRejectedError,
-    ModelRequestTimeout,
-)
+from pydantic_ai.exceptions import ModelHTTPError
 
 # The response header with the request ID of OpenAI and of OpenRouter.
 REQUEST_ID_HEADER = "x-request-id"
 # The response header with the request ID of Anthropic (TASK-195).
 ANTHROPIC_REQUEST_ID_HEADER = "request-id"
-# The exception attribute that holds a request ID that the app attaches.
-_REQUEST_ID_ATTR = "hagent_request_id"
 # The longest request ID that the app keeps.
 MAX_REQUEST_ID = 200
 # The HTTP status range of a request that the provider refused (TASK-169).
 _HTTP_CLIENT_ERROR = range(400, 500)
 # A request timeout is no refusal: the provider can have done work.
 _HTTP_REQUEST_TIMEOUT = 408
-_HTTP_TOO_MANY = 429
 _HTTP_PAYMENT_REQUIRED = 402
 
 
@@ -65,11 +53,6 @@ class ProviderHTTPError(ProviderError):
         self.sent = sent
         # The provider request ID of the response (``x-request-id``).
         self.request_id = request_id
-
-    @property
-    def retryable(self) -> bool:
-        """True for a connection error, a rate limit or a server error."""
-        return self.status is None or self.status == 429 or self.status >= 500  # noqa: PLR2004
 
 
 class ProviderResponseError(ProviderError):
@@ -129,58 +112,6 @@ def _clean(value: object) -> str | None:
     return value[:MAX_REQUEST_ID] or None
 
 
-def attach_request_id(err: BaseException, request_id: str | None) -> None:
-    """Attach ``request_id`` to ``err``, unless it already has one.
-
-    Pydantic AI gives an error inside an open stream no headers.
-    ``MeteredModel`` attaches the request ID of the stream to it.
-    """
-    if request_id is None or provider_request_id(err) is not None:
-        return
-    try:
-        setattr(err, _REQUEST_ID_ATTR, request_id)
-    except AttributeError:
-        return
-
-
-def provider_request_id(err: BaseException) -> str | None:
-    """The provider request ID of the failed request ``err``, or ``None``.
-
-    It looks at ``err``, its causes and contexts, and the errors of an
-    exception group. Sources, in order: an attached ID
-    (``attach_request_id``), ``ProviderHTTPError.request_id``, the
-    ``x-request-id`` in the headers of a Pydantic AI ``ModelHTTPError``,
-    and the ``request_id`` of an OpenAI SDK ``APIStatusError``. Other
-    errors give no ID, also when they have such an attribute.
-    """
-    seen: set[int] = set()
-    todo: list[BaseException] = [err]
-    while todo:
-        current = todo.pop(0)
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        found = _own_request_id(current)
-        if found is not None:
-            return found
-        if isinstance(current, BaseExceptionGroup):
-            todo.extend(current.exceptions)
-        todo.extend(e for e in (current.__cause__, current.__context__) if e)
-    return None
-
-
-def _own_request_id(err: BaseException) -> str | None:
-    """The request ID of ``err`` itself (see ``provider_request_id``)."""
-    found = _clean(getattr(err, _REQUEST_ID_ATTR, None))
-    if found is not None:
-        return found
-    if isinstance(err, ProviderHTTPError | APIStatusError):
-        return _clean(err.request_id)
-    if isinstance(err, ModelHTTPError):
-        return request_id_of(err.headers)
-    return None
-
-
 def provider_refused(err: BaseException) -> bool:
     """True when the provider refused the request ``err`` before it
     processed it (TASK-169), so it bills nothing: a spent quota, a rate
@@ -192,18 +123,9 @@ def provider_refused(err: BaseException) -> bool:
     reasoned before it (review S1)."""
     if getattr(err, "in_stream", False):
         return False
-    if isinstance(
-        err, ModelQuotaExceededError | ModelRateLimitError | ModelRequestRejectedError
-    ):
-        return True
-    status: int | None
-    if isinstance(err, ModelHTTPError):
-        status = err.status_code
-    elif isinstance(err, ProviderHTTPError):
-        status = err.status
-    else:
+    if not isinstance(err, ProviderHTTPError) or err.status is None:
         return False
-    return status is not None and refusal_status(status)
+    return refusal_status(err.status)
 
 
 def refusal_status(status: int) -> bool:
@@ -212,27 +134,17 @@ def refusal_status(status: int) -> bool:
     return status in _HTTP_CLIENT_ERROR and status != _HTTP_REQUEST_TIMEOUT
 
 
-# The transport phases of a ``ModelConnectionError`` after which the
-# request reached the provider, in part or in full (TASK-175).
-_SENT_PHASES = frozenset({"write", "read"})
-
-
 def billed_unknown(err: BaseException) -> bool:
     """True when a call that ended with ``err`` and with no usage can have
     cost money (TASK-175), so the meter records an estimate
     (``MeteredCall.usage_unknown``):
 
-    - a cancel or a timeout (``asyncio.CancelledError``, ``TimeoutError``,
-      ``ModelRequestTimeout``). The request can be at the provider, and the
-      app cannot tell if it is. The provider can bill the input.
-    - a transport error after the request left the app
-      (``ModelConnectionError`` in the phase ``write`` or ``read``, for
-      example a read timeout, or a ``ProviderHTTPError`` with ``sent``). A
-      failure in the phase ``pool`` or ``connect`` sent nothing, so it
-      costs nothing.
-    - an error event inside an open stream (``in_stream``): the provider
-      read the input, and it can have reasoned before the error with no
-      visible output.
+    - a cancel or a timeout (``asyncio.CancelledError``, ``TimeoutError``).
+      The request can be at the provider, and the app cannot tell if it is.
+      The provider can bill the input.
+    - a transport error after the request left the app (a
+      ``ProviderHTTPError`` with ``sent``), for example a read timeout. A
+      failed connection sent nothing, so it costs nothing.
     - a ``ProviderResponseError``: the app raises it only for a 2xx
       response that does not parse, so the provider billed the call.
 
@@ -242,24 +154,18 @@ def billed_unknown(err: BaseException) -> bool:
     example a cancel while the request waits for a pool connection, or a
     ``ReadError`` on a keep-alive connection that the server closed. The
     app cannot tell these cases apart, so the cost can go up, never down."""
-    if isinstance(err, asyncio.CancelledError | TimeoutError | ModelRequestTimeout):
-        return True
-    if isinstance(err, ModelConnectionError):
-        return err.phase in _SENT_PHASES
     if isinstance(err, ProviderHTTPError):
         return err.sent
-    if isinstance(err, ProviderResponseError):
-        return True
-    return isinstance(err, ModelAPIError) and getattr(err, "in_stream", False) is True
+    return isinstance(
+        err, asyncio.CancelledError | TimeoutError | ProviderResponseError
+    )
 
 
-def retry_after(err: ModelAPIError | ProviderHTTPError) -> float | None:
+def retry_after(err: ModelHTTPError) -> float | None:
     """The wait in seconds that the provider asked for with ``err``, or
     ``None``."""
-    value = getattr(err, "retry_after", None)
-    if isinstance(value, int | float) and value > 0:
-        return float(value)
-    return None
+    value = err.retry_after
+    return float(value) if value is not None and value > 0 else None
 
 
 # The codes of an OpenAI HTTP 429 for an account with no credit or quota. Each
@@ -279,47 +185,24 @@ QUOTA_CODES = (
 IN_FLIGHT_REASON = "in_flight_budget_exhausted"
 
 
-def quota_reason(err: BaseException) -> str | None:
-    """The ``metadata.reason`` of the HTTP 402 error ``err``, or ``None``.
+def in_flight_exhausted(err: ModelHTTPError) -> bool:
+    """True when ``err`` is an HTTP 402 that refuses the request only for
+    the cost of the other open requests (``IN_FLIGHT_REASON``). A retry
+    after those requests end can succeed.
 
-    Pydantic AI keeps the error object of the response as the ``body``: a
-    mapping with ``metadata``, or a mapping that holds it as ``error``. An
-    error inside an open stream keeps only the message, so it has no
-    reason.
+    The body is the error object of the response (a mapping with
+    ``metadata``), or a mapping that holds it as ``error``.
     """
-    if not isinstance(err, ModelHTTPError) or err.status_code != _HTTP_PAYMENT_REQUIRED:
-        return None
+    if err.status_code != _HTTP_PAYMENT_REQUIRED:
+        return False
     body: Any = err.body
     if isinstance(body, dict) and isinstance(body.get("error"), dict):
         body = body["error"]
     metadata = body.get("metadata") if isinstance(body, dict) else None
     reason = metadata.get("reason") if isinstance(metadata, dict) else None
-    return _clean(reason)
-
-
-def in_flight_exhausted(err: BaseException) -> bool:
-    """True when ``err`` is an HTTP 402 that refuses the request only for
-    the cost of the other open requests (``IN_FLIGHT_REASON``). A retry
-    after those requests end can succeed."""
-    return quota_reason(err) == IN_FLIGHT_REASON
-
-
-def error_label(err: BaseException) -> str:
-    """The class name of ``err``, with the reason of an HTTP 402 when the
-    provider sent one, for example ``ModelQuotaExceededError
-    (in_flight_budget_exhausted)``. A turn error starts with it, so the
-    reason stays when the app cuts a long error."""
-    reason = quota_reason(err)
-    name = type(err).__name__
-    return name if reason is None else f"{name} ({reason})"
+    return _clean(reason) == IN_FLIGHT_REASON
 
 
 def payment_required(err: BaseException) -> bool:
-    """True when ``err`` is an HTTP 402 or a spent provider quota."""
-    if isinstance(err, ModelQuotaExceededError):
-        return True
-    if isinstance(err, ModelHTTPError):
-        return err.status_code == _HTTP_PAYMENT_REQUIRED
-    if isinstance(err, ProviderHTTPError):
-        return err.status == _HTTP_PAYMENT_REQUIRED
-    return False
+    """True when ``err`` is an HTTP 402."""
+    return isinstance(err, ProviderHTTPError) and err.status == _HTTP_PAYMENT_REQUIRED

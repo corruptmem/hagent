@@ -87,25 +87,17 @@ class ProvidersConfig:
       reservation uses when the model settings set no ``max_tokens``. For a
       call of a machine with no limit, it is the lowest limit that the relay
       puts into the request (``output_limits.py``).
-    - ``anthropic_max_output_tokens``: the ``max_tokens`` of each request
-      of an ``anthropic`` chat model (TASK-195). The reservation of the
-      meter uses the same value. Thinking tokens count against it, so the
-      default (32,000) leaves room for thinking and the reply. A value
-      above the maximum output of the model is cut to that maximum.
-    - ``compaction_max_output_tokens``: the ``max_tokens`` of each
-      on-demand compaction request of an ``anthropic`` chat model
-      (TASK-195). The meter reserves the same value. The default is
-      16,000.
+    - ``anthropic_max_output_tokens``, ``compaction_max_output_tokens`` and
+      ``default_cache_lifetime``: no part of the app reads them. A machine
+      names these values in its own requests. They stay, so that a stored
+      option or setting still loads.
     - ``chat_read_timeout_seconds``: the longest wait for the next chunk of
-      a streamed chat request (TASK-76). It is the read timeout of the SDK
-      client of each chat model; the connect timeout is 10 s. The default
+      a streamed chat request (TASK-76). The connect timeout is 10 s. The default
       is 120 s. A value above ``chat_request_timeout_seconds`` is cut to
       that limit, with a warning at start.
     - ``chat_request_timeout_seconds``: the longest time for one chat
-      request, all retries and the read of the whole reply included. It is
-      900 s (15 minutes). It also limits a native compaction request
-      (``/responses/compact``), which does not stream: it is its read
-      timeout and its deadline. The install guide does not name it since
+      request. It is 900 s (15 minutes). It is the read timeout of a
+      request that does not stream. The install guide does not name it since
       TASK-82.1. Tests set it, and an old stored option value still loads,
       so an upgrade does not fail.
     - ``drift_warn_ratio``: log a warning when the reported cost and the
@@ -117,11 +109,8 @@ class ProvidersConfig:
       model catalogue lists a new OpenAI model without a release.
     - ``openrouter_anthropic_first_party``: send each OpenRouter call of an
       ``anthropic/*`` model to the first-party Anthropic upstream only, with
-      no fallback to another upstream (TASK-198, ``service.routing_settings``).
+      no fallback to another upstream (TASK-198, ``service.openrouter_pins``).
       On by default.
-    - ``default_cache_lifetime``: the prompt cache lifetime of chat models
-      for agents whose definition sets none (``cache.py``). It applies only
-      to models that support it. ``None`` uses the provider default.
     - ``cache_lifetime_overrides``: entries of the lifetime table, keyed by
       ``"<provider>:<model>"``. They add to or replace the built-in entries.
 

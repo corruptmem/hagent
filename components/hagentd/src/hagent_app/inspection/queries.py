@@ -235,7 +235,7 @@ def provider_call(row: sqlite3.Row) -> dict[str, Any]:
     ``reasoning_effort`` is the reasoning effort of the model reference
     (task-40), or ``None``; ``reasoning_effort_sent`` says whether the
     request carried it. ``stream`` is the stream statistics of the call
-    (TASK-110, ``providers/chat.py``), or ``None``. ``upstream`` is the
+    (TASK-110, ``providers/relay.py``), or ``None``. ``upstream`` is the
     upstream provider that OpenRouter named for the call (TASK-198), or
     ``None``. ``web_searches`` counts the web searches of the provider: their fee is
     in ``cost_usd``, and not in ``costs`` (TASK-293.5).

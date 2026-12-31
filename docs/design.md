@@ -2457,29 +2457,20 @@ describes the rule.
   (`api_key.anthropic`), the environment (`HAGENT_ANTHROPIC_API_KEY`) or
   the options (`anthropic_api_key`). It has no decision models.
 
-Pydantic AI supplies the chat model adapters: `OpenAIResponsesModel` for
-OpenAI, `OpenRouterModel` for OpenRouter and `AnthropicModel` for
-Anthropic. The app uses them for the model tools of section 8. A machine
-agent calls the model APIs of the channel, and the app relays the request
-(`design-machine.md` section 5.1). Both paths use the same meter, price table
-and catalogue.
-Each adapter reports token use, cache-read and
-cache-write tokens, and cost for each call. Pydantic AI reports a cost for
-each run on both providers, also where the provider response has no cost.
+The app itself calls no chat model. A machine agent calls the model APIs of the
+channel, and the **relay** (`providers/relay.py`) sends the request to the
+provider (`design-machine.md` section 5.1). The app itself calls only the
+decision models. Both use the same meter, price table and catalogue. The meter
+records the token use, the cache-read and cache-write tokens, and the cost of
+each call.
 
-Streamed requests (TASK-76). Each chat request of the app is a streamed
-request, also when the caller wants one complete response. The metered
-model reads the stream to the end and gives back the response. A reasoning
-model can think for minutes before its first output. A read timeout on the
-whole reply then ended the request. With a stream, the read timeout applies
-to the wait for each chunk. OpenRouter sends keep-alive comments while the
-model thinks. Two limits apply to a request: the option
-`chat_read_timeout_seconds` (the longest silent gap, default 120 s) and the
-fixed request limit `chat_request_timeout_seconds` (the whole request with
-its retries, 900 s; TASK-82.1 removed it from the options). The read timeout is on the SDK client of each chat model, with a
-10 s connect timeout. Pydantic AI enforces the request limit
-(`request_timeout`). The runtime retries a streamed request only before
-its first event.
+Time limits. A reasoning model can think for minutes before its first output.
+Two limits apply to a request of the relay, both with a 10 s connect timeout:
+
+- A streamed request: the longest silent gap is the option
+  `chat_read_timeout_seconds` (default 120 s).
+- An unstreamed request: the longest wait is the fixed limit
+  `chat_request_timeout_seconds` (900 s; TASK-82.1 removed it from the options).
 
 The meter records a successful streamed request with the same fields as an
 unstreamed one. A failed stream is recorded as follows:
@@ -2489,7 +2480,7 @@ unstreamed one. A failed stream is recorded as follows:
 - The stream fails before the first chunk of the provider with an HTTP
   error, or a connection that never sent the request: no cost, as for an
   unstreamed request that fails.
-- A read timeout, a cancel, the request limit, an error event inside the
+- A read timeout, a cancel, an error event inside the
   open stream or an error after the first chunk, with no usage, or a
   stream that ends with no usage event: the provider can bill the tokens
   that it got and made. The meter records an estimate (TASK-169): the
@@ -2511,9 +2502,9 @@ inside an open stream is not a refusal either: the provider read the
 input and can have reasoned. With no output, such a call records an
 estimate (TASK-175).
 
-An unstreamed request (a chat request with streaming off, a decision, a
-native compaction) that a cancel, a timeout or a transport
-error after the send ends with no usage records the same estimate
+An unstreamed request (a chat request with no stream, or a decision) that a
+cancel, a timeout or a transport error after the send ends with no usage
+records the same estimate
 (TASK-175): the input of the reservation at the uncached input rate, with
 no output part.
 The provider can have read the input, and the app cannot tell if it did.
@@ -2528,12 +2519,7 @@ tell these cases apart. The estimate errs high, never low, so the budget
 stays safe.
 
 Decision requests do not stream. They keep the 60 s read
-timeout of the shared HTTP client. A native compaction request
-(`/responses/compact`) does not stream either. Its read timeout is the
-request limit, and the request limit is also its deadline. An Anthropic
-compaction request (the `compaction` parameter of the Messages API) has
-the same read timeout. Pydantic AI can stream it when the default output
-limit is large, but the caller still gets one response.
+timeout of the shared HTTP client.
 
 Direct Anthropic provider (TASK-195). OpenRouter sends a Claude model the
 OpenAI-style chat API, which cannot carry the Anthropic **on-demand
@@ -2543,10 +2529,10 @@ request is a request of the conversation, so it can read the prompt cache.
 Later requests send the summary in place of the messages before it. The
 provider has no balance endpoint, so the low credit warning (TASK-186) stays
 an OpenRouter warning. The meter records an Anthropic call as any other call.
-Pydantic AI gives the input as the sum of the uncached input, the cache reads
+The relay gives the input as the sum of the uncached input, the cache reads
 and the cache writes, as the price table expects.
 
-Pydantic AI also has decision model classes. `OpenAIDecisionsModel` calls
+Pydantic AI has decision model classes. `OpenAIDecisionsModel` calls
 the OpenAI Decisions API. `SystemOneModel` calls Jev through a second
 OpenRouter route, `POST /api/v1/systemone`. A probe ran both. These classes
 build the questions from the fields of a Pydantic output type, and put the
@@ -2568,7 +2554,7 @@ does not include the Jev decision models.
 
 Cost source (task-3). OpenRouter returns the cost of each call in
 `usage.cost`, for chat and decision calls. OpenAI returns token
-counts only. The OpenAI adapter therefore calculates the cost from a price
+counts only. The app therefore calculates the cost from a price
 table. A price table is a list of prices per million tokens for each model,
 including cache read and cache write rates. The runtime also needs the price
 table for OpenRouter, because it reserves the expected cost before each call.
@@ -2577,7 +2563,7 @@ AI uses. A daily refresh from the OpenRouter models endpoint updates it. A
 person can override a price in the management UI. The runtime compares
 calculated costs with `usage.cost` and records a difference.
 The app names the standard tier of OpenAI (`service_tier: default`) in each chat
-request and in each compaction (TASK-292.2). Without it, OpenAI takes the tier of the
+request (TASK-292.2). Without it, OpenAI takes the tier of the
 project of the operator, and the price table does not have the price of that tier.
 
 Model catalogue (TASK-156). The **model catalogue** lists the chat models
@@ -2634,8 +2620,8 @@ OpenRouter prompt caching guides):
 | Anthropic, Claude 3 and later (TASK-195) | `cache_control` with `ttl` | `5m`, `1h` | 1.25x input (5m), 2x (1h) |
 
 A cache read costs 0.1x input (0.05x on some GPT-6.x models). The OpenRouter
-guide does not mention `prompt_cache_retention`, so the app never sends it
-through OpenRouter.
+guide does not mention `prompt_cache_retention`, so the lifetime table does not
+give it for OpenRouter.
 
 The **lifetime table** holds these facts, keyed by `<provider>:<model>`:
 the request form, the lifetimes with their cache-write multiplier, and the
@@ -2671,53 +2657,12 @@ how much to think before it answers. The provider bills the reasoning
 tokens as output tokens, and on a busy agent they can be more than half of
 the output cost. A program in a machine chooses its effort. The
 relay checks the request against the optional cap for that model
-(see design-machine section 5.1). A model adapter can take `minimal`,
-`low`, `medium` or `high`. With no setting, the provider default applies
-if the relay permits it.
+(see design-machine section 5.1). With no effort in the request, the provider
+default applies if the relay permits it.
 
-The chat adapter sends the effort as the unified Pydantic AI `thinking`
-setting. Pydantic AI writes it in the form of each provider:
-
-| Provider | Request form | Notes |
-|---|---|---|
-| OpenAI (Responses API) | `reasoning.effort` | A model without reasoning (for example `gpt-4.1`) gets no `reasoning` field. A level that the model does not accept goes out as the nearest level that it accepts (for example `minimal` as `low` on GPT-5.6). |
-| OpenRouter | `reasoning: {"effort": ..., "enabled": true}` | Sent for every model. `minimal` goes out as `low`. OpenRouter and the routed model decide what to do with the field. |
-
-The adapter does not use the provider-specific settings
-`openai_reasoning_effort` and `openrouter_reasoning`. A probe showed that
-Pydantic AI sends `openai_reasoning_effort` also to a model without
-reasoning, and OpenAI refuses such a request.
-
-The meter records the requested effort of each call
-(`provider_calls.reasoning_effort`), not the level after the mapping, and
-whether the request carried an effort (`reasoning_effort_sent`). The trace of
-an invocation shows it. The Cost view shows the reasoning tokens next to the
-output tokens.
-
-Reasoning summaries (TASK-81, TASK-103). A **reasoning summary** is a
-readable summary of the reasoning of a model. Without it, OpenAI returns
-the reasoning only in encrypted form. Each chat request therefore carries
-the unified Pydantic AI setting `thinking_summary=True`. Pydantic AI sends
-it to OpenAI (Responses API) as `reasoning.summary="auto"`, only when the
-request reasons: the model reference sets an effort, or the model reasons by
-default. GPT-5.1 and later
-do not reason by default, so with no effort they get no summary.
-OpenRouter gets nothing for it.
-
-With `auto`, OpenAI often returns no summary text. So an OpenAI request
-that reasons also carries the provider-specific setting
-`openai_reasoning_summary="detailed"`. Pydantic AI sends that setting also
-to a request that does not reason, so the chat adapter adds it only when
-the request reasons. It uses the same test as Pydantic AI, from public data.
-
-OpenAI refuses a summary when the organization is not verified, and a
-model can refuse `detailed`. The refusal is an HTTP 400 error that names
-the summary. The chat adapter then sends the request again: first with
-`auto`, then without a summary. When a request gets past the error, the
-adapter remembers the provider, the model and the refused level until the
-app restarts, so later requests to that model do not ask for that level.
-The meter records one call for the request, and a refused request costs
-nothing.
+The meter no longer records a requested effort. The columns
+`provider_calls.reasoning_effort` and `reasoning_effort_sent` hold the values of
+old calls. The Cost view shows the reasoning tokens next to the output tokens.
 
 The user enters API keys in the management UI settings. The app never sends
 keys to HA and never writes them to logs.
@@ -2758,12 +2703,12 @@ keys to HA and never writes them to logs.
 | The app stops. | `hagent.invoke` and the AI Task entities fail with an error. The connectivity sensor turns off. The machines run on, without the channel. When the app starts again, it runs the queued invocations and resumes the items of the inbox (section 9.6). |
 | The event loop of the app is blocked for good (TASK-293.2). | The stall watch writes the stack of the loop to the log. The health command of the image gets no answer from `GET api/health` in 30 s. After 5 such checks in a row (5 to 8 minutes), Podman kills the container, and systemd starts it again. The next start goes on as after a stop of the app. A start, a stop and a migration count as no failure, because the app has no open port then. So a long migration never ends in a restart. |
 | HA Core restarts. | The app reconnects and restores its subscriptions. The machines run on. A call to HA fails with an error until the connection is back. |
-| A chat model call fails. | The runtime retries the request with backoff. It never repeats the whole turn. An agent run retries with the Pydantic AI capability `RetryOnModelErrors`. A model that a Pydantic AI capability gives to an agent of its own retries in `RetryingModel`. The wait doubles after each attempt. In an agent run, the wait has jitter. When the provider sends `retry_after`, an agent run waits that long. It does not retry when that wait is longer than `retry_max_delay`. `RetryingModel` adds no jitter to this wait. It reads `retry_after` only for an in-flight 402 (next row). In an agent run, one `chat_request_timeout_seconds` deadline covers all attempts and waits. This row applies to the model tools of section 8. The channel retries a request of a machine only for an in-flight 402 (next row). |
-| OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | A second `RetryOnModelErrors` retries only this error. It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s with jitter. The random part spreads the retries of agents that got the error at the same moment. It has its own limits: `retry_in_flight_attempts` (default 8) and `retry_in_flight_max_delay` (default 120 s). In an agent run, the `chat_request_timeout_seconds` deadline limits the total wait. `RetryingModel` follows the same rule, with the same jitter, but it has no deadline: the attempt limit and the longest wait limit it. The two capabilities count the attempts of one step together. For example, after 3 in-flight 402s, a 503 is not retried, because the transient retry allows 3 attempts in all. The attempts do not multiply. For a model call of a machine, the relay of the channel retries it (design-machine section 5.1). Every other HTTP 402 fails at once. The turn error and the log name the reason of the 402. |
+| A chat model call fails. | The relay passes the error to the agent, and the agent decides on a retry. The relay sends a request again only for an in-flight 402 (next row). |
+| OpenRouter refuses a chat model call with HTTP 402 for the cost of the other open requests (`in_flight_budget_exhausted`, TASK-186). | The relay sends the request again, at most 8 times, with at most 120 s of waits in all (design-machine section 5.1). It waits for the `Retry-After` of the error plus a random part of up to half of it, else for a backoff from 5 s. The random part spreads the retries of agents that got the error at the same moment. Every other HTTP 402 goes to the agent at once. |
 | The OpenRouter credit balance is low (TASK-186). | The app reads the balance every 15 minutes, and soon after an OpenRouter HTTP 402. OpenAI and Anthropic have no balance endpoint, so they give no warning (TASK-195). Below the setting `low_credit_threshold_usd` (default 5 USD), HA shows the repair issue `low_credit` through the link. A balance at or above the threshold clears it. |
 | OpenRouter reports a higher spend than the app recorded (TASK-293.12). | Each read of the credit balance also gives `total_usage`, the spend of the account. The app stores its change for each budget day (table `provider_spend`) and compares it with the cost of the OpenRouter calls that it recorded in the same time. Above the setting `spend_difference_usd` (default 1 USD) for today or yesterday, HA shows the repair issue `spend_difference` with both numbers through the link. The report of an agent and the provider settings show both numbers for each day. OpenAI and Anthropic have no endpoint for the spend, so the app does not compare them. |
 | The database is large (TASK-219). | The app reads the size of the database every 15 minutes. Above the setting `database_warning_mb` (default 4,096 MiB of used pages), HA shows the repair issue `database_size` through the link. A prune of old rows, or a higher threshold, clears it. The file keeps its size after a prune; SQLite uses the free pages again. |
-| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout and the runtime retries it. A request that runs longer than `chat_request_timeout_seconds` fails with `ModelRequestTimeout`, with no retry. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
+| A chat model stream stops. | No chunk for `chat_read_timeout_seconds`: the call fails with a timeout. The relay does not send it again. After the first chunk, a stopped stream with no usage costs an estimate from the input and the streamed output, at most the reservation (section 16). |
 | A service call fails. | The tool returns the error to the model. |
 | The budget is spent. | The channel refuses model calls until the next day. The programs of the agent go on. |
 | The provider quota is spent, or the provider rate limit stops the calls. | A refused call costs nothing. The channel passes the error to the agent (`design-machine.md` section 4). |

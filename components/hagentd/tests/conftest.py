@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import copy
-import dataclasses
 import functools
 import gc
 import os
 import socket
 import sqlite3
-import types
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +25,6 @@ from hagent_app.storage.migrate import migrate
 from helpers.fake_ha import FakeHA
 from helpers.images import TEST_IMAGE
 from helpers.providers_env import ProvidersEnv
-from pydantic_ai import _function_schema
 
 
 @pytest.fixture
@@ -169,36 +165,6 @@ def _one_catalogue_build() -> Iterator[None]:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalogue.ModelCatalogue, "_build", build_once)
-        yield
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _one_schema_for_each_method() -> Iterator[None]:
-    """pydantic-ai makes the schema of each tool method again for each new
-    agent, and each turn of a code agent makes a new agent (TASK-236). The
-    schema depends on the method, not on its object. So the tests make it
-    once, and each caller gets its own copy of the JSON schemas."""
-    make = _function_schema.function_schema
-    made: dict[Any, _function_schema.FunctionSchema] = {}
-
-    def make_once(
-        function: Callable[..., Any], schema_generator: Any, **options: Any
-    ) -> _function_schema.FunctionSchema:
-        if not isinstance(function, types.MethodType):
-            return make(function, schema_generator, **options)
-        key = (function.__func__, schema_generator, *sorted(options.items()))
-        if key not in made:
-            made[key] = make(function, schema_generator, **options)
-        found = made[key]
-        return dataclasses.replace(
-            found,
-            function=function,
-            json_schema=copy.deepcopy(found.json_schema),
-            return_schema=copy.deepcopy(found.return_schema),
-        )
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(_function_schema, "function_schema", make_once)
         yield
 
 
