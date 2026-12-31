@@ -391,7 +391,11 @@ class Images:
         try:
             manifests.parse(found.data)
         except ManifestError as err:
-            msg = f"the manifest of the image is not valid: {err}"
+            msg = (
+                "This image cannot be used: its list of skills and settings is not"
+                " valid. Ask the maker of the image, or use the default image."
+                f" The cause: {err}"
+            )
             raise ImageError("manifest_invalid", msg) from err
         return found.data
 

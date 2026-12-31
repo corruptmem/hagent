@@ -200,6 +200,20 @@ def test_an_older_app_gives_the_order_by_the_version() -> None:
     ]
 
 
+def test_a_price_with_tiers_shows_the_normal_one_and_its_end() -> None:
+    normal = {**PRICE, "input": 0.1, "output": 0.5}
+    tiers = [
+        {"min_input_tokens": 0, **normal},
+        {"min_input_tokens": 272_001, **PRICE},
+    ]
+    facts = _facts(_row(LUNA, price_tiers=tiers), _row(TERRA, price_tiers=tiers[:1]))
+    choices = _by_key(declaration(Settings(), facts, []))[MODEL]["choices"]
+    hints = [c["hint"] for c in choices]
+    text = "$0.1 in, $0.5 out per 1M tokens"
+    assert hints[0].endswith(f"{text}, more above 272k")
+    assert hints[1].endswith(text)
+
+
 def test_a_model_with_no_price_says_so() -> None:
     old = _row(TERRA)
     del old["price"]
