@@ -2806,9 +2806,13 @@ run.
    "allow_public": false},
   "push": {"pushed": "3f1c...", "pushed_at": "2026-12-13T18:01:05+00:00",
    "error": null, "retry_at": null, "visibility": "private",
-   "checked_at": "2026-12-13T18:01:03+00:00"}}]}
+   "checked_at": "2026-12-13T18:01:03+00:00"},
+  "template": {"version": "v1.3.0", "state": "offered"}}]}
 ```
 
+- `template`: the last release of its template that the app offered to the agent
+  (design-machine 21.13), or `null`. `state`: `offered`, `taken` (it is in `main`) or
+  `refused` (the agent deleted the branch).
 - `path`: `null` when the machine gave no path. Then the app cannot copy.
 - `way`: how the commits get to the app, `copy` or `origin`.
 - `origin`: `null` with the way `copy`. `address`: the remote for git in the machine.

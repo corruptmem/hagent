@@ -9465,6 +9465,7 @@ agent itself gives none. Nor does the first contact with a remote. With the auto
 
 - `main` is `null` when it did not move. `rewritten` says that the old commits are not in the
   new `main`. `commits` has the newest 20, and `count` is the number of all.
+- `template` is there only for a release of the template (section 21.13).
 - `branches` has at most 20. `count` is the number of commits that `main` does not have.
   `program`, `connected_by` and `title` are `null` when the access ended.
 - The titles, the authors and the names are data of other writers, and `note` says so. The
@@ -9480,6 +9481,52 @@ too, so a new branch with the same name is news. The app waits 30 s after the fi
 and looks once in a minute, so several changes give one item. It puts the item into the inbox
 first, and then moves the refs. When the inbox is full, it tries again. A stop between the
 two steps can give the same item twice. `machine/origin_news.py` holds these rules.
+
+### 21.13 A new release of the template (TASK-299.3)
+
+An agent that exists takes a newer version of its program with git, and keeps its changes.
+
+**Terms.**
+
+- **Template**: the program in `/srv/agent` of a machine image.
+- **Release**: the first commit of this repository in an image: the clean files of one
+  version. Its subject is `Start from <source> <version>`.
+- **Bundle**: a file that holds the commits of a git repository. The publisher puts the
+  release beside the image, at the address of the image with `.template.bundle` at its end.
+
+**The offer.** The app compares the image for new agents (the setting `default_image`) with
+each repository in the app. It makes a branch when all of this is true:
+
+- The image of the agent came from the same address. Only the tag of a GitHub release can
+  differ. The app sends no request when no agent has such an image, or when each one started
+  from this release.
+- `main` has a release of the same source. Then the repository is the program of the agent.
+- The commit date of the new release is later than each release that the agent has.
+
+The branch is `template/<version>`. The app makes its commit in the store: the files of the
+release, with the last offer and the release in `main` as parents. So git finds the clean
+old files as the common base. The merge changes only what the publisher changed. An agent
+can leave out a release.
+
+**Rules.**
+
+- The app changes no file of the machine. The agent merges and starts its program again.
+- The rules of the branches of programs (section 21.10) apply: nobody pushes to `template/`,
+  the agent deletes it, and it never goes to a remote. The automatic copy shows it too.
+- One offer at a time. The hidden ref `refs/hagent/offered/template` keeps the last one, so a
+  deleted offer does not come back.
+- The request is a plain GET of a public file with the `User-Agent` of the app. It says
+  nothing about the installation. The app asks once a day, and one hour after a fault.
+- The bundle has at most 32 MiB. git checks each object. It is data of the publisher whom the
+  operator chose, and no signature proves it.
+- The item `origin_moved` (section 21.12) has a field `template` with the command for the
+  guide. It is a fixed text, because an older agent does not know the event.
+- The page Repositories shows the version, and if the agent took it or deleted it.
+
+**The parts outside `/srv/agent`.** The release has them in `image/rootfs`: the service of the
+agent, its variables, `tmux.conf` and the login shell. `image/update.sh apply` writes them and
+the packages. It keeps the old files, and it never starts the agent again. `image/update.sh
+back` is the way back. `components/default-template/image/template/UPDATE.md` is the guide.
 
 ## 22. Planned stop and maintenance mode (TASK-288)
 

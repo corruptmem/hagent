@@ -985,6 +985,12 @@ export const REMOTE_FIELDS = {
 
 /** The repositories of a machine (TASK-241.7). */
 export const MACHINE_REPO_TEXT = {
+  template: "New version of the template",
+  templateState: {
+    offered: "the agent can take it from its git origin",
+    taken: "the agent took it",
+    refused: "the agent deleted the offer",
+  },
   intro:
     "The git repositories that the machine registered. The commits of main go to the GitHub repository that you set. The machine never gets the GitHub token.",
   way: "How the commits get to the app",

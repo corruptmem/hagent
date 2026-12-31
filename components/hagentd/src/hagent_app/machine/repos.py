@@ -62,6 +62,7 @@ from hagent_app.machine.client_dir import CHANNEL_URL
 from hagent_app.machine.mirror import Mirror, MirrorError, MirrorState, read_tip
 from hagent_app.machine.origin import OriginError, Origins, OriginState, Way
 from hagent_app.machine.origin_news import NewsDesk, OriginNews
+from hagent_app.machine.releases import TemplateReleases
 from hagent_app.repos.git import Git
 from hagent_app.repos.push import PushOptions, RemoteChangedError, RemotePusher
 from hagent_app.repos.remote import (
@@ -349,6 +350,8 @@ class MachineRepos:
             options=push_options,
             clock=clock,
         )
+        # The app sets it after its start (``component.py``).
+        self.releases: TemplateReleases | None = None
         self.news = None if news is None else OriginNews(self.origins, news)
 
     # -------------------------------------------------------- remotes
@@ -664,17 +667,28 @@ class MachineRepos:
                         await self._sync(agent_id, name)
             except Exception:
                 _LOG.exception("machine repository %s: the sync failed", key)
-            try:
-                await self._tell(agent_id, name)
-            except RepoError:
-                # The registration went, or the app starts.
-                pass
-            except (OriginError, MirrorError) as err:
-                _LOG.warning("machine repository %s: no news: %s", key, err)
-            except Exception:
-                _LOG.exception("machine repository %s: the news failed", key)
+            for step in (self._offer, self._tell):
+                try:
+                    await step(agent_id, name)
+                except RepoError:
+                    # The registration went, or the app starts.
+                    pass
+                except (OriginError, MirrorError) as err:
+                    _LOG.warning("machine repository %s: no news: %s", key, err)
+                except Exception:
+                    _LOG.exception("machine repository %s: the news failed", key)
             if key not in self._again:
                 return
+
+    async def _offer(self, agent_id: str, name: str) -> None:
+        """Give the agent a newer release of its template as a branch."""
+        if self.releases is None or self._resting():
+            return
+        await self.registered(agent_id, name)
+        key = key_of(agent_id, name)
+        if (release := await self.releases.newest(agent_id, key)) is not None:
+            async with self._sync_lock(key):
+                await self.releases.offer(key, self.pusher.revision(key), release)
 
     async def _tell(self, agent_id: str, name: str) -> None:
         """Tell the agent what other writers changed, when it is time."""
@@ -908,9 +922,19 @@ class MachineRepos:
                         "allow_public": remote.allow_public,
                     },
                     "push": _push_view(push, remote),
+                    "template": await self._template_view(key),
                 }
             )
         return out
+
+    async def _template_view(self, key: str) -> dict[str, Any] | None:
+        if self.releases is None:
+            return None
+        try:
+            return await self.releases.view(key)
+        except MirrorError as err:
+            _LOG.warning("machine repository %s: no template: %s", key, err)
+            return None
 
     async def public_remotes(self, agent_id: str) -> list[PublicRemote]:
         """The remotes of an agent that are public, by the last check. Only a

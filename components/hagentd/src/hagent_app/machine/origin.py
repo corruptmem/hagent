@@ -109,11 +109,15 @@ REPLACED: Final = HIDDEN + "replaced/"
 OTHERS: Final = HIDDEN + "others/main"
 # The branches of the connected programs (TASK-299.2). A remote cannot have them.
 PROGRAMS: Final = "program"
+# The newer releases of the template of the agent (``releases.py``). The same rules.
+TEMPLATES: Final = "template"
+# The last release that the app offered.
+OFFERED: Final = HIDDEN + "offered/template"
 # What the agent sees with the way ``copy``.
-SHOWN_OF_COPY: Final = (MAIN, HEADS + PROGRAMS)
+SHOWN_OF_COPY: Final = (MAIN, HEADS + PROGRAMS, HEADS + TEMPLATES)
 ONLY_DELETES: Final = (
     "hagent copies main of this repository from the machine; here you can only delete "
-    "a branch of a program"
+    "a branch of a program or of the template"
 )
 STATE_FILE: Final = "origin.json"
 WORK_DIR: Final = ".work"
@@ -298,12 +302,20 @@ def rule(push: Push) -> str | None:
     if push.branch.lower() in {"main", "head"}:
         return f"hagent takes no branch with the name {push.branch}"
     if of_program(push.branch) and push.new != ZERO:
-        return f"the names below {PROGRAMS}/ are for the connected programs"
+        return (
+            f"the names below {PROGRAMS}/ and {TEMPLATES}/ are for the connected "
+            "programs and for hagent"
+        )
     return None
 
 
 def of_program(branch: str) -> bool:
-    return branch == PROGRAMS or branch.startswith(PROGRAMS + "/")
+    """A branch that the app keeps for the agent: of a program or of the template."""
+    return branch.partition("/")[0] in {PROGRAMS, TEMPLATES}
+
+
+def of_template(branch: str) -> bool:
+    return branch.startswith(TEMPLATES + "/")
 
 
 def _taken(sent: dict[str, str], refs: Refs) -> dict[str, str]:
@@ -326,6 +338,7 @@ class Refs:
     told: dict[str, str]
     replaced: str | None
     others: str | None
+    offered: str | None
 
 
 class Origins:
@@ -421,6 +434,7 @@ class Origins:
             _below(refs, TOLD),
             refs.get(REPLACED + "main"),
             refs.get(OTHERS),
+            refs.get(OFFERED),
         )
 
     def _same(self, key: str, revision: Revision) -> None:
