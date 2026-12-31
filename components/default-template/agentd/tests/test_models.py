@@ -14,7 +14,15 @@ from typing import Any, cast
 import httpx2
 import pytest
 from fake_channel import TRACE, FakeChannel
-from fake_provider import CHAT, MESSAGES, RESPONSES, SECRET, SIGNATURE, Provider
+from fake_provider import (
+    CHAT,
+    MESSAGES,
+    RESPONSES,
+    SECRET,
+    SIGNATURE,
+    Provider,
+    without_meter,
+)
 from folders import main_turns
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
@@ -238,6 +246,7 @@ async def test_an_open_result_schema_goes_into_the_prompt(
             await main_turns(settings, channel, make).invocation(item)
     (body,) = seen
     assert ("format" in body.get("output_config", {})) != is_open
+    body, _ = without_meter(body)
     asked = body["messages"][-1]["content"][-1]["text"]
     assert (json.dumps(schema) in asked) == is_open
 

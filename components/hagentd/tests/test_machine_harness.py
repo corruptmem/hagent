@@ -117,6 +117,9 @@ class _Relay:
     def price(self, key: str) -> dict[str, float] | None:
         return PRICE if key == "openai/gpt-5.2" else None
 
+    def context_window(self, key: str) -> int | None:
+        return 400_000 if key == "openai/gpt-5.2" else None
+
     def model_problem(self, key: str, agent_id: str) -> str | None:
         assert agent_id
         if key in self.keys:
@@ -427,6 +430,7 @@ async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> N
             "callable": True,
             "effort_cap": None,
             "price": PRICE,
+            "context_window": 400_000,
         }
 
 
@@ -490,6 +494,9 @@ async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
         "day_ends": "2026-12-10T00:00:00+00:00",
         "spent": False,
     }
+    # The meter of the default agent asks for the budget alone before each model call.
+    status, only = await _get(sock, "/self?only=budget")
+    assert (status, only) == (200, {"agent_id": agent.id, "budget": facts["budget"]})
     assert facts["ha"] == {"level": "control", "entities": 2}
     status, scope = await _get(sock, "/self/scope")
     assert status == 200

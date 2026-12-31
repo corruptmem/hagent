@@ -42,7 +42,7 @@ from pydantic_ai.tools import ToolDefinition
 from agent_cli import store
 from agent_cli.channel import Channel, ChannelError, Item
 from agent_cli.delivery import NOWHERE, Delivery
-from agent_cli.spending import Used
+from agent_cli.meter import Used
 from agent_cli.store import TurnFolder
 
 log = logging.getLogger(__name__)
@@ -81,6 +81,7 @@ class Record:
     tells why the turn failed."""
 
     folder: TurnFolder
+    started: datetime = field(default_factory=lambda: datetime.now(UTC), kw_only=True)
     listener: Listener = field(default_factory=Listener)
     context: Path | None = None
     used: Used = field(default_factory=Used)

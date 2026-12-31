@@ -230,6 +230,8 @@ class ChannelServices:
     # The names of everything in HA (TASK-289).
     directory: Directory | None = None
     scope: Scope | None = None
+    # The budget of ``GET /self`` alone (TASK-297.4).
+    budget: Scope | None = None
     # The ports (TASK-210.5).
     ui: MachineUi | None = None
     # The OpenTelemetry traces (TASK-210.18).
@@ -704,6 +706,14 @@ class ChannelServer:
 
     async def _self(self, request: web.Request) -> web.Response:
         agent_id = request.app[AGENT]
+        budget = self._services.budget
+        if request.query.get("only") == "budget" and budget is not None:
+            # An agent asks for it before each model call. All facts can need more
+            # than a second when the operator allows 1,000 models.
+            found = await budget(agent_id)
+            if found is None:
+                return channel_error("not_found", "the agent does not exist")
+            return json_response({"agent_id": agent_id, "budget": found})
         facts = await self._facts(agent_id)
         if facts is None:
             return channel_error("not_found", "the agent does not exist")

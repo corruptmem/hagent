@@ -1710,6 +1710,12 @@ entity and answers with the field `warning` with the code `integration_too_old`.
 `GET /self` returns facts about the agent. It shows no secret. The
 budget shows the daily budget, the spend of today and the end of the
 budget day from the meter (TASK-210.4).
+`GET /self?only=budget` returns only `agent_id` and `budget` (TASK-297.4). It is fast,
+so a program can ask before each model call. An older app ignores `only` and returns all
+facts.
+The default agent does this for its meter: a block with the cost and the size of the
+context at the end of each model call of a turn. The quick check of a room is no turn, so
+it has no meter.
 
 ```json
 {
@@ -1721,8 +1727,8 @@ budget day from the meter (TASK-210.4).
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}, "context_window": 400000},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null, "context_window": null}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1778,6 +1784,9 @@ budget day from the meter (TASK-210.4).
   Then `price` gives the highest price, so a small request can cost less. It is
   null when the app knows no price. With it, a program can hold a cost limit of
   its own. The budget of hagent uses the exact cost of each call.
+  `context_window` gives the most tokens that one call of the model can have, or
+  null when the catalogue of the app has no number (TASK-297.4). An older app does
+  not send it.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
   It must also report a problem on the first row. Never switch to a

@@ -101,6 +101,20 @@ TEXT = "text"
 SILENT: Reply = {"end_silently": {}}
 
 
+def without_meter(messages: list[ModelMessage]) -> tuple[list[ModelMessage], str]:
+    """The messages of a call as the history has them, and the meter at their end. The
+    quick check of a room has none."""
+    *before, last = messages
+    assert isinstance(last, ModelRequest)
+    *parts, end = last.parts
+    if not isinstance(end, UserPromptPart) or isinstance(end.content, str):
+        return messages, ""
+    text = end.content[-1]
+    if not isinstance(text, str) or not text.startswith("<meter>"):
+        return messages, ""
+    return [*before, replace(last, parts=parts)], text
+
+
 class CountingModel(FunctionModel):
     """Reports the input tokens of a streamed call, as a real provider does.
     The compaction measures the history with them."""
@@ -120,18 +134,21 @@ class CountingModel(FunctionModel):
 class FakeModel:
     """A model with a script: text, text in pieces, ``{tool: arguments}`` or
     an error. The tool ``TEXT`` is the text beside the calls. It records each
-    request."""
+    request without its meter, and the meters apart."""
 
     def __init__(self, script: Script) -> None:
         self.script = script
         self.seen: list[list[ModelMessage]] = []
+        self.meters: list[str] = []
         self.info: list[AgentInfo] = []
         self.keys: list[str] = []
 
     def _next(
         self, messages: list[ModelMessage], info: AgentInfo
     ) -> str | list[str] | dict[str, Any]:
-        self.seen.append(list(messages))
+        messages, meter = without_meter(messages)
+        self.meters.append(meter)
+        self.seen.append(messages)
         self.info.append(info)
         reply = self.script(messages, info)
         if isinstance(reply, Exception):
@@ -1272,7 +1289,7 @@ async def test_a_full_disk_keeps_the_refused_history(
         nonlocal writes
         if path.name.startswith("context."):
             writes += 1
-            if writes == step:
+            if writes >= step:
                 raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
         return real(path, data)
 
@@ -3512,7 +3529,10 @@ async def test_model_keys_pick_the_api_family() -> None:
         assert base.startswith(settings.anthropic_base_url)
         # The cap keeps the reservation of an Anthropic call below the
         # default budget.
-        assert anthropic.settings == {"max_tokens": 4096, "cache": "1h"}
+        assert anthropic.settings == {
+            "max_tokens": 4096,
+            "cache": {"retention": "1h", "messages": False},
+        }
         openai = build_model("openrouter/anthropic/claude-sonnet-5.5", settings, http)
         assert isinstance(openai, OpenAIChatModel)
         assert str(openai.client.base_url).rstrip("/") == settings.openai_base_url
