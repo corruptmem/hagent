@@ -39,3 +39,6 @@
   of the default agent with "the turn took too long". The model gets the cause and decides
   if the command runs again. This text now comes only when the time of the turn is over
   (TASK-295.5).
+- The default agent can give work to sub-agents: a second `agent-cli`, Codex, Claude Code or
+  pi, each in `tmux`. The end of a sub-agent wakes the agent, also after a failure. Its
+  instructions have the commands, the settings and the limits (TASK-295.5).
