@@ -8,15 +8,11 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, get_type_hints
+from typing import Any
 
 import pytest
-from anthropic.types.beta import message_create_params as anthropic_params
-from hagent_app.json_fields import FIELDS, findings
+from hagent_app.json_fields import findings
 from hagent_app.json_media import Family
-from openai.types import decision_create_params as decision_params
-from openai.types.chat import completion_create_params as chat_params
-from openai.types.responses import response_create_params as responses_params
 
 # These names are fixtures.
 from test_machine_models import (  # noqa: F401
@@ -111,40 +107,6 @@ async def _refused(
 
 
 # --------------------------------------------------------------- the lists
-
-
-# The fields of the SDK types that no list has.
-_LEFT_OUT = {
-    OPENAI_CHAT: set[str](),
-    OPENAI_RESPONSES: {
-        "access_programs",
-        "background_options",
-        "storage_routing",
-    },
-    ANTHROPIC: {
-        "betas",  # a header
-        "billing_policy",
-        "compaction",
-        "fallback_credit_token",
-        "user_profile_id",
-        "workspace_id",
-    },
-    OPENAI_DECISIONS: set[str](),
-}
-
-
-@pytest.mark.parametrize(
-    ("form", "params"),
-    [
-        (OPENAI_CHAT, chat_params.CompletionCreateParamsStreaming),
-        (OPENAI_RESPONSES, responses_params.ResponseCreateParamsStreaming),
-        (ANTHROPIC, anthropic_params.MessageCreateParamsStreaming),
-        (OPENAI_DECISIONS, decision_params.DecisionCreateParams),
-    ],
-)
-def test_each_field_of_the_sdk_has_a_decision(form: str, params: Any) -> None:
-    """An update of an SDK that adds a field fails here."""
-    assert set(get_type_hints(params)) - FIELDS[form] <= _LEFT_OUT[form]
 
 
 @pytest.mark.parametrize("form", SURFACES)

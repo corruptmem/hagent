@@ -4,7 +4,6 @@ See ``components/hagentd/README.md`` (section "Providers and cost") and design s
 10.3, 13.3, 16 and 17.
 """
 
-from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
     ConfigKeySource,
     KeySource,
@@ -16,7 +15,6 @@ from hagent_app.providers.decisions import (
     Answer,
     ChoiceAnswer,
     ChoiceQuestion,
-    DecisionClient,
     DecisionModel,
     DecisionRequest,
     DecisionResult,
@@ -35,7 +33,6 @@ from hagent_app.providers.errors import (
     ProviderError,
     ProviderHTTPError,
     ProviderResponseError,
-    provider_request_id,
 )
 from hagent_app.providers.meter import BudgetState, CallSpec, Meter
 from hagent_app.providers.prices import PriceTable, TokenUsage
@@ -49,14 +46,12 @@ __all__ = [
     "ChoiceAnswer",
     "ChoiceQuestion",
     "ConfigKeySource",
-    "DecisionClient",
     "DecisionModel",
     "DecisionRequest",
     "DecisionResult",
     "KeySource",
     "Level",
     "Meter",
-    "MeteredModel",
     "MissingKeyError",
     "PriceTable",
     "PriceUnknownError",
@@ -74,7 +69,5 @@ __all__ = [
     "TokenUsage",
     "YesNoAnswer",
     "YesNoQuestion",
-    "build_chat_model",
     "current_invocation",
-    "provider_request_id",
 ]

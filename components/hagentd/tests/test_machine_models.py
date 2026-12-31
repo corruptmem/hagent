@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-import anthropic
 import httpx2
 import pytest
 from hagent_app.json_media import Family
@@ -201,6 +200,8 @@ async def test_a_chat_call_goes_out_with_the_app_key_and_is_metered(
     assert str(sent.url) == f"{OPENAI_BASE}/chat/completions"
     assert sent.headers["authorization"] == f"Bearer {OPENAI_KEY}"
     assert env.upstream.body()["model"] == "gpt-4o-mini"
+    # The price table has only the price of the standard tier (TASK-292.2).
+    assert env.upstream.body()["service_tier"] == "default"
     [row] = await env.rows()
     assert (row["agent_id"], row["provider"], row["model"]) == (
         AGENT,
@@ -363,7 +364,7 @@ async def test_a_stream_without_usage_costs_an_estimate(
     [row] = await env.rows()
     assert row["cost_source"] == "estimated"
     stats = json.loads(row["stream_stats"])
-    # The shape of chat.py (TASK-110), so the trace view can show it.
+    # The trace view shows this shape (TASK-110).
     assert stats["streamed"] is True
     assert stats["events"] == 3
     assert stats["parts"] == {"text": 1, "tool-call": 1}
@@ -449,9 +450,6 @@ async def test_an_openrouter_fallback_list_is_refused(
     assert env.upstream.seen == []
 
 
-# ---------------------------------------------------------- stock clients
-
-
 # ------------------------------------------------------- Anthropic (TASK-195)
 
 ANTHROPIC_MODEL = "claude-opus-5-5"
@@ -515,10 +513,10 @@ def _anthropic_events(*, delta: bool = True) -> list[tuple[str, dict[str, Any]]]
     return events
 
 
-async def test_the_stock_anthropic_sdk_works_with_the_real_provider(
+async def test_an_anthropic_call_has_the_app_key_and_is_metered(
     make_env: Callable[..., Awaitable[Env]],
 ) -> None:
-    """The Anthropic path with the provider of TASK-195 and the stock SDK."""
+    """The Anthropic path (TASK-195), with the headers of the stock SDK."""
     env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
     text = _sse(_anthropic_events())
     message = {
@@ -542,35 +540,25 @@ async def test_the_stock_anthropic_sdk_works_with_the_real_provider(
         return _json(200, message)
 
     env.upstream.reply = reply
-    http = anthropic.DefaultAsyncHttpxClient(
-        transport=httpx2.AsyncHTTPTransport(uds=str(env.sock))
+    path = "/llm/anthropic/v1/messages"
+    body = {
+        "model": ANTHROPIC_MODEL,
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "Name a colour."}],
+    }
+    own = {"x-api-key": "hagent", "anthropic-version": "2023-06-01"}
+    status, raw, _ = await env.call("POST", path, body, own)
+    assert (status, json.loads(raw)) == (200, message)
+    beta = {"anthropic-beta": "output-128k-2025-02-19"}
+    status, raw, _ = await env.call(
+        "POST", path, {**body, "stream": True}, {**own, **beta}
     )
-    client = anthropic.AsyncAnthropic(
-        base_url=f"{URL}/llm/anthropic", api_key="hagent", http_client=http
-    )
-    try:
-        reply_message = await client.messages.create(
-            model=ANTHROPIC_MODEL,
-            max_tokens=64,
-            messages=[{"role": "user", "content": "Name a colour."}],
-        )
-        assert reply_message.content[0].text == "Blue."  # type: ignore[union-attr]
-        async with client.messages.stream(
-            model=ANTHROPIC_MODEL,
-            max_tokens=64,
-            messages=[{"role": "user", "content": "Name a colour."}],
-            extra_headers={"anthropic-beta": "output-128k-2025-02-19"},
-        ) as stream:
-            streamed = await stream.get_final_message()
-        assert streamed.content[0].text == "Blue. " * 40  # type: ignore[union-attr]
-    finally:
-        await http.aclose()
+    assert (status, raw.decode()) == (200, text)
     for sent in env.upstream.seen:
         assert str(sent.url) == f"{ANTHROPIC_BASE}/v1/messages"
         assert sent.headers["x-api-key"] == KEYS[2]
         assert "authorization" not in sent.headers
-    beta = env.upstream.seen[1].headers["anthropic-beta"]
-    assert beta == "output-128k-2025-02-19"
+    assert env.upstream.seen[1].headers["anthropic-beta"] == beta["anthropic-beta"]
     rows = await env.rows()
     assert [
         (

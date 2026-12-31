@@ -39,9 +39,11 @@ from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import LEGACY_KIND, MACHINE
 from hagent_app.providers.provider_tools import ProviderTool
-from hagent_app.providers.reasoning import ReasoningEffort
 
 _LOG = logging.getLogger(__name__)
+
+# How much a reasoning model thinks before it answers.
+ReasoningEffort = Literal["minimal", "low", "medium", "high"]
 
 # Patterns. HA object IDs use lower-case letters, digits and underscores.
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -180,9 +182,8 @@ class ModelRef(_Model):
     The chat providers include ``anthropic``, the direct Anthropic API
     (TASK-195). It has no decision endpoint.
 
-    ``reasoning_effort`` is the reasoning effort of the calls to the model
-    (``providers/reasoning.py``). ``None`` sends nothing, so the provider
-    default applies.
+    ``reasoning_effort`` is the reasoning effort of the calls to the model.
+    ``None`` names no effort, so the provider default applies.
     """
 
     provider: Literal["openai", "openrouter", "anthropic"]
