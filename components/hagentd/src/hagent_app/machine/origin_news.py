@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from hagent_app.machine.origin import TOLD, Origins, Refs, of_program
+from hagent_app.machine.origin import OTHERS, TOLD, Origins, Refs, of_program
 from hagent_app.repos.push import Revision
 from hagent_app.repos.wire import ZERO
 
@@ -109,6 +109,9 @@ class OriginNews:
         # An agent from before this feature knows its ``main``.
         silent = news.get("main") is not None and "main" not in refs.told
         shown = {b: c for b, c in news.items() if not (silent and b == "main")}
+        if "main" in shown and refs.others and refs.marks.get("main") == news["main"]:
+            # The agent pushed after the others.
+            shown["main"] = refs.others
         if shown:
             event = await self._event(agent_id, key, refs, shown)
             if not await self._desk.tell(agent_id, {"event": EVENT, **facts, **event}):
@@ -116,6 +119,7 @@ class OriginNews:
         gone = [b for b in refs.told if b != "main" and b not in refs.heads]
         moves = [(TOLD + b, refs.told[b], ZERO) for b in gone]
         moves += [(TOLD + b, refs.told.get(b, ZERO), c) for b, c in news.items()]
+        moves.append((OTHERS, refs.others or ZERO, ZERO))
         await origins.move(key, revision, moves)
         self._looked.add(key)
         if origins.changed.get(key) == since:

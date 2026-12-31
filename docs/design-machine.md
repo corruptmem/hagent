@@ -9256,8 +9256,11 @@ uploads, fetches and pushes, and frees their places.
 
 **The older version.** Before TASK-299.2, a pushed branch was a **proposal** with a state, and
 the agent read it as a file. At its start, the app makes a branch of each open proposal in
-`machine-proposals/`, and the agent gets the message once. A repository with no copy in
-hagent keeps its proposals until the copy is there. The way back is a backup of the data
+`machine-proposals/`, and the agent gets the message once. When the name is taken, or a
+program cannot push it today (for example `main/sub` or a very long name), the branch gets a
+safe name with the start of its commit: `main-sub-0123456789ab`. The app deletes the folder of
+a repository only when each commit is in the store. So a repository with no copy in hagent,
+and one that is not registered any more, keeps its proposals. The way back is a backup of the data
 folder from before the update.
 
 **Known gaps.**
@@ -9469,7 +9472,11 @@ agent itself gives none. Nor does the first contact with a remote. With the auto
 
 **Told**: a hidden ref (`refs/hagent/told/<branch>`) with the commit that the agent knows. The
 news is the difference between the branches and these refs, so a stop of the app loses
-none. A push of the agent moves `told` with `main`. The app waits 30 s after the first change
+none. A push of the agent moves `told` with `main`. When the agent did not get the message
+about older commits of others yet, `told` stays, and the hidden ref `refs/hagent/others/main`
+keeps the last of these commits for the message. After an update from a version without
+`told`, the agent knows the last `main` of the store. When a branch goes, its `told` goes
+too, so a new branch with the same name is news. The app waits 30 s after the first change
 and looks once in a minute, so several changes give one item. It puts the item into the inbox
 first, and then moves the refs. When the inbox is full, it tries again. A stop between the
 two steps can give the same item twice. `machine/origin_news.py` holds these rules.

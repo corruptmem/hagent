@@ -29,12 +29,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import re
 import shutil
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,7 @@ from hagent_app.machine.mirror import MAIN, MIB, MirrorError
 from hagent_app.machine.origin import PROGRAMS, OriginError
 from hagent_app.machine.repos import MachineRepos, RepoError, key_of
 from hagent_app.outside.access import PROPOSE, READ, Access, Accesses
+from hagent_app.outside.push import branch_problem
 from hagent_app.outside.service import OutsideError, OutsideService
 from hagent_app.repos.store import (
     LOCAL,
@@ -100,6 +102,17 @@ def namespace(access_id: str, program: str) -> str:
     return f"{PROGRAMS}/{name}-{access_id[:8]}"
 
 
+def _names_of_old(name: str, commit: str) -> Iterator[str]:
+    """The names for a branch of an older version: its own, when a program can push it
+    today, and then safe ones."""
+    if branch_problem(name) is None:
+        yield name
+    safe = re.sub(r"[^A-Za-z0-9_]+", "-", name)[:90].strip("-")
+    yield f"{safe}-{commit[:12]}"
+    for number in itertools.count(2):
+        yield f"{safe}-{commit[:12]}-{number}"
+
+
 @dataclass(slots=True)
 class _Live:
     """The parts of a running app."""
@@ -118,6 +131,8 @@ class ProgramBranches:
         self.limits = limits or BranchLimits()
         self._live: _Live | None = None
         self._task: asyncio.Task[None] | None = None
+        # The folders of old proposals that the log named.
+        self._waits: set[Path] = set()
         self._locks: defaultdict[Path, asyncio.Lock] = defaultdict(asyncio.Lock)
         # The end and the git seconds of each push of an access.
         self._spent: dict[str, deque[tuple[float, float]]] = {}
@@ -175,7 +190,7 @@ class ProgramBranches:
 
     async def take_old(self) -> None:
         """Make a branch of each open proposal of an older version. The folder of a
-        repository goes when all its branches are in the store. Its table is gone, but
+        repository goes only when each commit is in the store. Its table is gone, but
         the refs of its stores are the open proposals."""
         repos, live = self._machine.repos, self._live
         if repos is None or live is None or not live.old.is_dir():
@@ -188,9 +203,10 @@ class ProgramBranches:
                         if (found := _OLD_STORE.fullmatch(source.name)) is not None:
                             await self._take_old(repos, key, source, found[1])
             except (RepoError, OriginError, MirrorError) as err:
-                if getattr(err, "code", "") != "not_found":
+                if folder not in self._waits:
+                    self._waits.add(folder)
                     _LOG.warning("old proposals of %s/%s wait: %s", agent_id, name, err)
-                    continue
+                continue
             await run_to_end(shutil.rmtree, folder, ignore_errors=True)
         if not await asyncio.to_thread(lambda: [*live.old.glob("[!.]*/*")]):
             await run_to_end(shutil.rmtree, live.old, ignore_errors=True)
@@ -206,15 +222,28 @@ class ProgramBranches:
         await asyncio.to_thread(
             (source / "objects" / "info" / "alternates").write_text, f"{lent}\n"
         )
-        store = repos.origins.store
-        there = (await repos.origins.refs(repos.origins.repo(key))).heads
-        place = self._place(access_id)
-        for ref in await store.refs(source, HEADS):
-            branch = f"{place}/{ref.removeprefix(HEADS)}"
-            if branch not in there:
-                await repos.origins.take_of_program(
-                    key, repos.pusher.revision(key), source, ref, branch, ZERO
-                )
+        origins, place = repos.origins, self._place(access_id)
+        repo = origins.repo(key)
+        for ref, commit in (await origins.store.refs(source, HEADS)).items():
+            there = (await origins.refs(repo)).heads
+            for name in _names_of_old(ref.removeprefix(HEADS), commit):
+                branch = f"{place}/{name}"
+                now = there.get(branch)
+                if now is not None:
+                    # From a start that did not end, or the program went on with it.
+                    if await self._forward(origins.store, repo, commit, now):
+                        break
+                elif not any(
+                    b.startswith(f"{branch}/") or branch.startswith(f"{b}/")
+                    for b in there
+                ):
+                    if not await origins.take_of_program(
+                        key, repos.pusher.revision(key), source, ref, branch, ZERO
+                    ):
+                        raise MirrorError("git_failed", f"no copy of {ref}")
+                    break
+            # A later start does not bring back a branch that the agent deleted.
+            await origins.store.move(source, [(ref, commit, ZERO)])
 
     def _place(self, access_id: str) -> str:
         accesses = None if self._live is None else self._live.accesses

@@ -105,6 +105,8 @@ MARK: Final = HIDDEN + "agent/"
 TOLD: Final = HIDDEN + "told/"
 # The old commit of a branch that a remote with another history replaced.
 REPLACED: Final = HIDDEN + "replaced/"
+# ``main`` of another writer, below a push of the agent, that is no news yet.
+OTHERS: Final = HIDDEN + "others/main"
 # The branches of the connected programs (TASK-299.2). A remote cannot have them.
 PROGRAMS: Final = "program"
 # What the agent sees with the way ``copy``.
@@ -323,6 +325,7 @@ class Refs:
     stages: dict[str, str]
     told: dict[str, str]
     replaced: str | None
+    others: str | None
 
 
 class Origins:
@@ -417,6 +420,7 @@ class Origins:
             _below(refs, STAGE),
             _below(refs, TOLD),
             refs.get(REPLACED + "main"),
+            refs.get(OTHERS),
         )
 
     def _same(self, key: str, revision: Revision) -> None:
@@ -816,8 +820,14 @@ class Origins:
             for b in refs.marks.keys() | marks.keys()
         ]
         moves += [(STAGE + b, c, ZERO) for b, c in refs.stages.items()]
-        if new is not None and (first or marks.get("main") == new):
-            moves.append(_told(refs, new))
+        if new is not None:
+            if first:
+                moves.append(_told(refs, new))
+            elif marks.get("main") == new:
+                moves += _own_main(refs, new)
+            elif old is not None and "main" not in refs.told:
+                # The first fetch after an update: the agent knows the last ``main``.
+                moves.append(_told(refs, old))
         await self.move(key, revision, moves)
         if "main" in wanted:
             # Also after a stop between the move and the state.
@@ -934,12 +944,15 @@ class Origins:
         """The agent or the program deletes a branch of the program. No remote has it,
         so the app asks none. Return why not."""
         try:
-            now = (await self.refs(self.repo(key))).heads.get(push.branch)
+            refs = await self.refs(self.repo(key))
+            now, told = refs.heads.get(push.branch), refs.told.get(push.branch, ZERO)
             if now is None:
                 return "hagent has no such branch"
             if now != push.old:
                 return FETCH_FIRST
-            await self.move(key, revision, [(push.ref, now, ZERO)])
+            # A new branch with this name is news again.
+            moves = [(push.ref, now, ZERO), (TOLD + push.branch, told, ZERO)]
+            await self.move(key, revision, moves)
         except MirrorError as err:
             _LOG.warning("origin %s: git failed (%s)", key, err.code)
             return TEXTS["git_failed"]
@@ -1146,7 +1159,7 @@ class Origins:
             (ref, old, push.new),
             (MARK + push.branch, refs.marks.get(push.branch, ZERO), push.new),
             *([] if push.new == ZERO else [(STAGE + push.branch, push.new, ZERO)]),
-            *([_told(refs, push.new)] if push.branch == "main" else []),
+            *(_own_main(refs, push.new) if push.branch == "main" else []),
         ]
         try:
             await self.move(key, revision, moves)
@@ -1249,6 +1262,17 @@ def _shown(way: Way) -> tuple[str, ...] | None:
 def _told(refs: Refs, main: str) -> tuple[str, str, str]:
     """The agent knows this ``main``."""
     return TOLD + "main", refs.told.get("main", ZERO), main
+
+
+def _own_main(refs: Refs, new: str) -> list[tuple[str, str, str]]:
+    """The agent itself moved ``main`` to ``new``, so that is no news. ``OTHERS`` keeps
+    the commits of others below it that the agent got no message about yet."""
+    old, told = refs.heads.get("main"), refs.told.get("main")
+    if told is None or told == old:
+        return [_told(refs, new)]
+    if old is None or old in {new, refs.marks.get("main")}:
+        return []
+    return [(OTHERS, refs.others or ZERO, old)]
 
 
 def _beside_main(branches: Iterable[str]) -> list[str]:

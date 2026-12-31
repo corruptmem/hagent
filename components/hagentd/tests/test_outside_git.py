@@ -24,6 +24,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.common.people import Person
 from hagent_app.machine.mirror import MIB
+from hagent_app.machine.origin import TOLD
 from hagent_app.machine.origin_news import NewsDesk, OriginNews
 from hagent_app.outside.access import PERMISSIONS, PROPOSE, READ, Access, Accesses
 from hagent_app.outside.branches import (
@@ -307,6 +308,40 @@ async def test_one_message_for_the_changes_of_others(out: Out) -> None:
     assert await out.heads() == {"main": await world.github()}
 
 
+@pytest.mark.parametrize("case", ["update", "own push", "same name"])
+async def test_no_news_is_lost(out: Out, case: str) -> None:
+    world, one = out.world, out.world.one
+    program = await out.program()
+    clone = await program.clone()
+    change = await clone.commit("a")
+    (await clone.git("push", "-q", "origin", "HEAD:fix")).ok()
+    await out.told()
+    theirs, branches = None, []
+    if case == "update":
+        # The version before this feature did not note what the agent knows.
+        store = world.repos.origins.repo(world.key())
+        (await one.git(f"--git-dir={store}", "update-ref", "-d", f"{TOLD}main")).ok()
+        theirs = await world.person("while the app was off")
+    elif case == "own push":
+        theirs = await world.person("theirs")
+        out.full = True
+        await out.told()
+        (await one.git("pull", "-q", "--rebase", "origin", "main")).ok()
+        for name in ("mine", "mine too"):
+            await one.commit(name)
+            (await one.git("push", "-q", "origin", "main")).ok()
+        out.full = False
+    else:
+        (await clone.git("push", "-q", "origin", "--delete", "fix")).ok()
+        (await clone.git("push", "-q", "origin", "HEAD:fix")).ok()
+        branches = [change]
+    (event,) = await out.told()
+    main = event["main"]
+    assert (main and [c["commit"] for c in main["commits"]]) == (theirs and [theirs])
+    assert [b["commit"] for b in event["branches"]] == branches
+    assert await out.told() == []
+
+
 # ------------------------------------------------------------ what a push can change
 
 
@@ -488,7 +523,14 @@ async def test_an_open_proposal_becomes_a_branch(out: Out) -> None:
     lent = store / "objects" / "info" / "alternates"
     lent.write_text(f"{folder / 'main.git' / 'objects'}\n")
     (await clone.git("push", "-q", str(store), "HEAD:refs/heads/fix")).ok()
+    # The old version took names that git cannot keep beside ``main``, and long ones.
+    for name in ("main/sub", "a" * 200):
+        (await clone.git("push", "-q", str(store), f"HEAD:refs/heads/{name}")).ok()
     lent.unlink()
+    # The program pushed another change with the same name after the update.
+    (await clone.git("reset", "-q", "--hard", "origin/main")).ok()
+    other = await clone.commit("other.txt")
+    (await clone.git("push", "-q", "origin", "HEAD:fix")).ok()
     # The app has no copy of the repository yet: the proposal waits.
     ways = dict(world.repos._origin_names)
     world.repos._origin_names.clear()
@@ -496,10 +538,17 @@ async def test_an_open_proposal_becomes_a_branch(out: Out) -> None:
     assert store.is_dir()
     world.repos._origin_names.update(ways)
     await out.branches.take_old()
-    assert (await out.heads())[f"{program.place}/fix"] == change
     assert not (world.data / OLD_DIR).exists()
+    end = change[:12]
+    want = {f"fix-{end}", f"main-sub-{end}", f"{'a' * 90}-{end}"}
+    branches = {f"{program.place}/{b}": change for b in want}
+    branches[f"{program.place}/fix"] = other
     (event,) = await out.told()
-    assert [b["commit"] for b in event["branches"]] == [change]
+    assert {b["branch"]: b["commit"] for b in event["branches"]} == branches
+    (await clone.git("fetch", "-q", "origin")).ok()
+    for branch in branches:
+        (await world.one.git("push", "-q", "origin", "--delete", branch)).ok()
+    assert list(await out.heads()) == ["main"]
     # The store has all objects itself.
     store = world.repos.origins.repo(world.key())
     (await clone.git(f"--git-dir={store}", "fsck", "--full")).ok()
