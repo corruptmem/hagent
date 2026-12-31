@@ -341,6 +341,79 @@ file system, so it can have an older version (section 3.2).
 The [default template](../components/default-template/README.md) describes
 the image, its build and its agent.
 
+#### 3.5.1 The manifest of an image (TASK-297.1)
+
+A **template** is the agent program that an image holds. The **manifest** is a small
+JSON file that tells which skills and settings the template has. The operator then
+picks them on the New machine agent page, and can change them later. The manifest is
+optional, so the contract version stays 12. An image with no manifest works as before.
+
+The file is in the image at `/etc/hagent-manifest.json`. The same bytes are beside the
+image, at the address of the image with `.manifest.json` at its end. So the page can
+read it without the download of the image.
+
+```json
+{"manifest": 1,
+ "name": "Default agent",
+ "description": "An agent for the home.",
+ "skills": [
+   {"name": "systemd-services", "title": "Services",
+    "description": "Runs a program as a service.", "default": true}],
+ "settings": [
+   {"key": "AGENTD_HISTORY_TOKENS", "type": "choice", "label": "Length of the history",
+    "help": "How much of the chat the model reads.", "default": "60000",
+    "choices": [{"value": "20000", "label": "Short", "hint": "Costs less"},
+                {"value": "60000", "label": "Normal", "hint": ""}]},
+   {"key": "STEPS", "type": "number", "label": "Steps", "default": 20,
+    "min": 1, "max": 100}]}
+```
+
+`manifest` is the version of the format. `name` is necessary. The other fields of the
+file can be missing. A skill needs `name` and `default`. A setting needs `key`, `type` and `label`.
+
+| Type | Value | Default |
+|---|---|---|
+| `choice` | The `value` of one of the `choices` | necessary |
+| `toggle` | `true` or `false` | necessary |
+| `text` | One line of text, or null | null |
+| `number` | A number from `min` to `max`, or null. Each limit is optional. With `"integer": true`, only a whole number. | null |
+| `model` | A model key, or null | null |
+| `effort` | `minimal`, `low`, `medium` or `high`, or null | null |
+
+A default of null means that the template decides.
+
+**The manifest is untrusted**, as the image is. The app (`machine/manifest.py`) has
+these rules:
+
+- It ignores a field that it does not know. A type that it does not know is an error,
+  because the page has no control for it.
+- Each text is one line of plain text. A control character, a line break or a hidden
+  character is an error. The UI shows each text as text, never as HTML or Markdown.
+- A name of a skill has the form of a skill name. A key has letters, digits and `_`, and
+  starts with a letter. Each name and each key is there once.
+- A model setting gives no right. The model relay checks `allowed_models` at each call.
+
+| Limit | Value |
+|---|---|
+| The file | 64 KiB |
+| Skills | 50 |
+| Settings | 50 |
+| Choices of one setting | 50 |
+| The name of the template, a title or a label | 100 characters |
+| A description, a help text or a hint | 1,024 characters |
+| A value | 1,000 characters |
+
+**The choices.** The definition field `machine.template` holds them:
+`{"skills": {"<name>": true}, "settings": {"<key>": <value>}}`. It holds only what
+differs from the defaults. So versions, exports and copies of the agent keep the
+choices. The app gives them to the machine in `template.json` (section 3.6). A create
+refuses a choice that the manifest does not have. A later save does not look at the
+manifest, as a save does not look whether a skill exists. The app then leaves such a
+choice out of `template.json`.
+
+**Only the operator changes the choices.** The channel has no route for them, and no
+harness request has a kind for them.
+
 ### 3.6 The metadata directory: `/hagent/run` (TASK-210.21, TASK-256)
 
 The app gives a machine agent its metadata as files. The agent decides
@@ -359,6 +432,7 @@ them: the channel checks each call against the definition.
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
 | `outputs.json` | The HA entities that the agent writes, and its managed outputs, inputs and devices. | `tools.ha.control.entities` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
+| `template.json` | The choices of the operator for the template (section 3.5.1). | `machine.template` and the manifest of the image |
 
 Each JSON file is one object in UTF-8. `definition_version` is the version
 of the definition that the file shows. It is the same number as `version`
@@ -461,6 +535,21 @@ that it does not know. A later task can add fields.
 
 - The file does not hold the spend, because the spend changes with each
   model call. `live` names the channel path that gives it.
+
+`template.json` (TASK-297.1):
+
+```json
+{"definition_version": 7,
+ "skills": {"systemd-services": false},
+ "settings": {"AGENTD_HISTORY_TOKENS": "20000"}}
+```
+
+- The file holds only what the operator chose. For an entry that is missing, the
+  default of the manifest applies. The same is true when the file is missing, for
+  example with an older app.
+- The app leaves out a choice that the manifest of the image does not have or does not
+  take. With no manifest, both objects are empty.
+- These skills are in the image. They are not in `skills/` and not in `skills.json`.
 
 **No secrets.** The app builds each file from a fixed list of fields. No
 file holds a key, a token or the source URL of a skill. The brief, the
@@ -2654,6 +2743,7 @@ read.
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
 | `machine.egress_ends` | The same readers. The ends of the entries (section 10.1, TASK-293.16). |
 | `machine.provider_tools` | The model relay (section 5.1), `GET /self` and `permissions.json`. The definition view does not show it: the permissions panel edits it (TASK-293.5). |
+| `machine.template` | `template.json` (section 3.6). The definition view does not show it: the skills panel and the settings panel edit it (TASK-297.1). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
 | `guardrails.max_ha_changes` | The HA path (section 5.2). The executor limits service calls that can change HA and admin changes. |
@@ -2676,7 +2766,7 @@ nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
 wake. A change of `machine.egress` wakes the agent: it can then use the host.
 The wake names this field as `machine.egress`. The same is true for
-`machine.provider_tools`.
+`machine.provider_tools` and `machine.template`.
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
@@ -7163,8 +7253,18 @@ error of the app. Only the operator reads them.
 
 ### 18.12 Skills panel (TASK-210.29)
 
-The panel shows the skills of the definition, in their order. The operator
-adds a skill, switches it on or off, and removes it.
+The panel shows two groups (TASK-297.1):
+
+- **Skills of the template**: the skills in the image of the agent, from its manifest
+  (section 3.5.1). Each has a switch. A switch saves `machine.template` at once. The
+  group is not there for an image with no manifest.
+- **Installed**: the skills of the definition, in their order. The operator adds a
+  skill, switches it on or off, and removes it. The rules below are for this group.
+
+The **Settings panel** (`/settings`) shows a control for each setting of the manifest. A
+switch and a list save at once. A text and a number have a Save button. An empty field
+takes the choice away, so the default applies. A save makes its change on the newest
+definition, so it keeps the changes of another person.
 
 - **Only the operator changes the skills.** Each change is a save of the
   definition through `PUT api/agents/{id}`. The channel has no route for it,
@@ -8028,7 +8128,8 @@ machine agents from published images" gives the reasons.
 ### 19.2 The pinned hash
 
 The page shows the address, the release and the hash before Create. The create
-request names the address and the hash. When the address has another hash by
+request names the address, the hash, and the SHA-256 of the manifest that the page
+showed. When the address has another hash or another manifest by
 then, the create fails with `image_changed`, and the page checks the address
 again. The agent record keeps the address, the file address, the release
 and the hash (table `machine_agent_images`).
@@ -8058,6 +8159,15 @@ agent and removes the file:
    metadata (`metadata.yaml`, `templates/`).
 5. The process checks the rules of the image contract. An image with another
    contract version fails with `contract_mismatch`.
+6. The process reads the manifest of the image (section 3.5.1). It must be a regular
+   file of 1 byte to 64 KiB. The app compares its bytes with the file beside the image.
+   Any difference fails with `manifest_mismatch`. An image with a manifest that its
+   release does not show fails too: the operator did not see it.
+
+**The manifest beside the image.** The image check reads it with the network rules of the
+hash file. The statuses 403, 404 and 410 mean that the image has none, because a file
+store can answer 403 for a missing file. Each other fault fails the check, so that a
+fault cannot hide a manifest.
 
 | Limit | Value |
 |---|---|
@@ -8078,7 +8188,12 @@ agent and removes the file:
   import, and `ready` after it. After a stop of the app in between, the next
   start of the app finds the row.
 - A second agent of the same release uses the imported image. The app then
-  downloads only the hash file.
+  downloads only the hash file and the manifest.
+- The tables `machine_images` and `machine_agent_images` keep the bytes of the
+  manifest. An app from before TASK-297.1 did not look for it. When the release of such
+  an image shows a manifest, the app downloads the image again and compares the bytes.
+- A copy of an agent takes the image with the same hash, and so the same manifest. The
+  app does not compare it with the release again.
 - One lock covers the import and the write of the agent. So two creates of the
   same release make one download.
 - The root disk of a machine is its disk limit plus the size of its image, with a
@@ -8115,12 +8230,19 @@ when it applies the limits. Only a person sets `machine.limits`.
 A machine loads only installed skills (shared skills of the library). The
 setting `library_skills_default` of the machine type names the default
 skills. Its default is empty. The page shows the default skills
-as chips; "Customise skills" shows the finder and a switch for each
+as chips; "Customise installed skills" shows the finder and a switch for each
 installed skill. The metadata writer puts each skill into
 `/hagent/run/skills/<name>/` (section 3.6).
 
+The image can have skills and settings of its own (section 3.5.1). The page shows them in
+two other groups, with the defaults of the manifest. Both groups are folded, so a person
+can make an agent with a name only. The page sends only the choices that differ from the
+defaults. Another image starts with its own defaults.
+
 ### 19.9 Known gaps
 
+- An agent that an app from before TASK-297.1 made has no manifest in its record. Its page
+  shows no skills and no settings of the template, also when its image has them.
 - The create request stays open during the download and the import. A proxy
   between the browser and the app can end it first. The app can then still make
   the agent, and the agent list shows it.

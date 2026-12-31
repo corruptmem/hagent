@@ -4,6 +4,8 @@ import {
   machineNewApi,
   machineNewKeys,
   type ImageCheck,
+  type ImageManifest,
+  type TemplateSetting,
   type MachineNew,
 } from "../../api/machineNew";
 import { ApiError } from "../../api/client";
@@ -14,14 +16,32 @@ import { nameText } from "../../components/plainText";
 import { SkillFinder } from "../../components/skills/SkillFinder";
 import { sourceLabel } from "../../components/skills/skillSource";
 import { Loading } from "../../components/ui";
+import type { MachineTemplate } from "../../api/types";
 import {
   NEW_AGENT_TEXT,
   NEW_MACHINE_FIELD_LABELS,
   NEW_MACHINE_TEXT as TEXT,
+  TEMPLATE_TEXT,
 } from "../../help";
 import { BriefGuide } from "../BriefGuide";
 import { NewAgentForm } from "../NewAgentForm";
 import type { NewAgentProps } from "../registry";
+import { PickControl, SettingRow, TemplateSkills } from "./TemplateOptions";
+import {
+  NO_CHOICES,
+  choiceLabels,
+  choiceOf,
+  inputOf,
+  numberProblem,
+  onlyChosen,
+  typedValue,
+  valueOf,
+  withSkill,
+  withValue,
+  isPick,
+  settingNote,
+  skillTitle,
+} from "./templateChoices";
 import "./newMachine.css";
 
 /** The text values of the limit inputs. */
@@ -41,7 +61,8 @@ function numberOf(text: string): number | null {
 
 /**
  * The creation screen of a machine agent (TASK-210.3, TASK-264.2): the
- * name, the brief, the image, the skills and the limits. The page shows the
+ * name, the brief, the image, the skills, the settings of the template
+ * (TASK-297.1) and the limits. The page shows the
  * release and the hash of the image before Create. The create names that
  * hash, and the app refuses another one.
  */
@@ -57,6 +78,10 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   const [asked, setAsked] = useState<string | null>(null);
   const [customSkills, setCustomSkills] = useState(false);
   const [chosen, setChosen] = useState<readonly string[] | null>(null);
+  const [template, setTemplate] = useState<{
+    image: string;
+    draft: TemplateDraft;
+  } | null>(null);
   const [customLimits, setCustomLimits] = useState(false);
   const [limits, setLimits] = useState<LimitDraft | null>(null);
   const [pypi, setPypi] = useState(true);
@@ -84,6 +109,15 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
     url === address && !check.isFetching && !check.error
       ? (check.data ?? null)
       : null;
+  // The choices and the open groups belong to one image, so the page always shows
+  // what it sends. Another image starts with its defaults. A new check of the same
+  // image keeps both.
+  const manifest = image?.manifest ?? null;
+  const imageId = image
+    ? `${image.sha256} ${String(image.manifest_sha256)}`
+    : "";
+  const templateDraft =
+    template?.image === imageId ? template.draft : NO_TEMPLATE_DRAFT;
   const runCheck = () => {
     if (!url) return;
     if (url === address) void check.refetch();
@@ -111,6 +145,9 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
         ...d.machine,
         ...(custom ? { limits: custom } : {}),
         ...(pypi ? {} : { egress: [] }),
+        ...(manifest
+          ? { template: onlyChosen(manifest, templateDraft.choices) }
+          : {}),
       },
     };
   };
@@ -122,7 +159,10 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       aside={<BriefGuide />}
       createLabel={TEXT.create}
       namePlaceholder={TEXT.namePlaceholder}
-      fieldLabels={NEW_MACHINE_FIELD_LABELS}
+      fieldLabels={{
+        ...choiceLabels(manifest),
+        ...NEW_MACHINE_FIELD_LABELS,
+      }}
       blocked={image === null}
       pendingText={image?.imported ? TEXT.creating : TEXT.importing}
       submit={async (definition) => {
@@ -130,7 +170,11 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
         try {
           return await machineNewApi.create({
             definition,
-            image: { url: image.address, sha256: image.sha256 },
+            image: {
+              url: image.address,
+              sha256: image.sha256,
+              manifest_sha256: image.manifest_sha256,
+            },
           });
         } catch (error) {
           // Show the current hash and release, if the address names one.
@@ -225,6 +269,17 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
         </label>
         <p className="new-machine-note">{TEXT.pypiNote}</p>
       </div>
+
+      {manifest ? (
+        <TemplateGroups
+          key={imageId}
+          manifest={manifest}
+          draft={templateDraft}
+          onChange={(draft) => {
+            setTemplate({ image: imageId, draft });
+          }}
+        />
+      ) : null}
 
       <div className="new-machine-group">
         <label className="new-machine-check">
@@ -332,6 +387,180 @@ function ImageLine({
         {` · ${image.imported ? TEXT.imported : TEXT.notImported}`}
       </span>
     </div>
+  );
+}
+
+/** The choices for the template, and the groups that are open. */
+interface TemplateDraft {
+  skills: boolean;
+  settings: boolean;
+  choices: MachineTemplate;
+}
+
+const NO_TEMPLATE_DRAFT: TemplateDraft = {
+  skills: false,
+  settings: false,
+  choices: NO_CHOICES,
+};
+
+/** The skills and the settings of the template (TASK-297.1). Each group is folded:
+ * a person can make an agent with the defaults of the image. To fold a group again
+ * brings its defaults back. */
+function TemplateGroups({
+  manifest,
+  draft,
+  onChange,
+}: {
+  manifest: ImageManifest;
+  draft: TemplateDraft;
+  onChange: (draft: TemplateDraft) => void;
+}) {
+  const { skills, settings, choices } = draft;
+  const choose = (next: MachineTemplate) => {
+    onChange({ ...draft, choices: next });
+  };
+  const on = manifest.skills.filter((s) => s.default);
+  return (
+    <>
+      {manifest.skills.length ? (
+        <div className="new-machine-group">
+          <label className="new-machine-check">
+            <input
+              type="checkbox"
+              checked={skills}
+              onChange={(e) => {
+                onChange({
+                  ...draft,
+                  skills: e.target.checked,
+                  choices: { ...choices, skills: {} },
+                });
+              }}
+            />
+            {TEXT.templateSkills}
+          </label>
+          {skills ? (
+            <div className="new-machine-skills">
+              <div className="setting-table new-machine-template">
+                <TemplateSkills
+                  skills={manifest.skills}
+                  choices={choices}
+                  onTurn={(name, value) => {
+                    choose(withSkill(choices, name, value));
+                  }}
+                />
+              </div>
+            </div>
+          ) : on.length ? (
+            <ul
+              className="new-machine-chips"
+              aria-label={TEXT.templateSkillsOn}
+            >
+              {on.map((skill) => (
+                <li key={skill.name}>
+                  <code>{skillTitle(skill)}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="new-machine-note">{TEXT.noTemplateSkills}</p>
+          )}
+        </div>
+      ) : null}
+      {manifest.settings.length ? (
+        <div className="new-machine-group">
+          <label className="new-machine-check">
+            <input
+              type="checkbox"
+              checked={settings}
+              onChange={(e) => {
+                onChange({
+                  ...draft,
+                  settings: e.target.checked,
+                  choices: { ...choices, settings: {} },
+                });
+              }}
+            />
+            {TEXT.templateSettings}
+          </label>
+          {settings ? (
+            <ul
+              className="template-settings new-machine-template"
+              aria-label={TEMPLATE_TEXT.settings}
+            >
+              {manifest.settings.map((setting) => (
+                <DraftSetting
+                  key={setting.key}
+                  setting={setting}
+                  choices={choices}
+                  onChange={choose}
+                />
+              ))}
+            </ul>
+          ) : (
+            <p className="new-machine-note">
+              {TEXT.templateSettingsNote(
+                manifest.settings.map((s) => nameText(s.label, 100)).join(", "),
+              )}
+            </p>
+          )}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function DraftSetting({
+  setting,
+  choices,
+  onChange,
+}: {
+  setting: TemplateSetting;
+  choices: MachineTemplate;
+  onChange: (choices: MachineTemplate) => void;
+}) {
+  // The typed text: "1." is no other number than "1", but it is another text.
+  const [text, setText] = useState(() =>
+    String(choiceOf(setting, choices) ?? ""),
+  );
+  const value = valueOf(setting, choices);
+  const problem = numberProblem(setting, text);
+  return (
+    <SettingRow setting={setting} note={problem ?? settingNote(setting, value)}>
+      {(ids) =>
+        isPick(setting) ? (
+          <PickControl
+            {...ids}
+            setting={setting}
+            value={value}
+            onPick={(next) => {
+              onChange(withValue(choices, setting.key, next));
+            }}
+          />
+        ) : (
+          <input
+            {...ids}
+            {...inputOf(setting)}
+            data-path={`machine.template.settings.${setting.key}`}
+            autoComplete="off"
+            placeholder={
+              setting.default === null ? "" : String(setting.default)
+            }
+            aria-invalid={problem !== null}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              onChange(
+                withValue(
+                  choices,
+                  setting.key,
+                  typedValue(setting, e.target.value),
+                ),
+              );
+            }}
+          />
+        )
+      }
+    </SettingRow>
   );
 }
 

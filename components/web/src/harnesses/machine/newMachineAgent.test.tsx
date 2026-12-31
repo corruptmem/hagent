@@ -8,9 +8,17 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { ImageCheck, MachineCreate } from "../../api/machineNew";
+import type {
+  ImageCheck,
+  ImageManifest,
+  MachineCreate,
+} from "../../api/machineNew";
 import type { Skill } from "../../api/types";
-import { NEW_AGENT_TEXT, NEW_MACHINE_TEXT as TEXT } from "../../help";
+import {
+  NEW_AGENT_TEXT,
+  NEW_MACHINE_TEXT as TEXT,
+  TEMPLATE_TEXT,
+} from "../../help";
 import {
   AGENT_ID,
   MACHINE_NEW,
@@ -19,6 +27,7 @@ import {
   makeSkill,
   type Call,
 } from "../../test/fakeApi";
+import { MANIFEST } from "../../test/fixtures/manifest";
 import { renderApp } from "../../test/render";
 
 const OTHER = "https://files.example.com/v2/machine.tar.xz";
@@ -37,6 +46,7 @@ interface Host {
   broken: boolean;
   hash: string;
   imported: boolean;
+  manifest: ImageManifest | null;
   /** The details of a `definition_invalid` answer to the create, or null. */
   refuse: unknown;
 }
@@ -46,6 +56,7 @@ function setUp(change: Partial<Host> = {}) {
     broken: false,
     hash: HASH,
     imported: false,
+    manifest: null,
     refuse: null,
     ...change,
   };
@@ -66,6 +77,8 @@ function setUp(change: Partial<Host> = {}) {
         release: url === DEFAULT ? DEFAULT_RELEASE : null,
         sha256: host.hash,
         imported: host.imported,
+        manifest: host.manifest,
+        manifest_sha256: host.manifest ? NEW_HASH : null,
       };
       return { status: 200, body };
     }
@@ -152,7 +165,15 @@ describe("the New machine agent page (TASK-210.30)", () => {
       expect(router.state.location.pathname).toBe(`/agents/${AGENT_ID}/chat`);
     });
     const body = posted(api.calls);
-    expect(body.image).toEqual({ url: DEFAULT, sha256: HASH });
+    expect(body.image).toEqual({
+      url: DEFAULT,
+      sha256: HASH,
+      manifest_sha256: null,
+    });
+    // An image with no manifest: no group and no field (TASK-297.1).
+    expect(within(el).queryByLabelText(TEXT.templateSkills)).toBeNull();
+    expect(within(el).queryByLabelText(TEXT.templateSettings)).toBeNull();
+    expect(body.definition.machine).not.toHaveProperty("template");
     expect(body.definition.kind).toBe("machine");
     expect(body.definition.skills).toEqual([
       { name: "tariff-math", version: null },
@@ -200,7 +221,10 @@ describe("the New machine agent page (TASK-210.30)", () => {
     expect(within(el).getByText(new RegExp(TEXT.noRelease))).toBeVisible();
     await userEvent.click(create);
     await waitFor(() => {
-      expect(posted(api.calls).image).toEqual({ url: OTHER, sha256: HASH });
+      expect(posted(api.calls).image).toMatchObject({
+        url: OTHER,
+        sha256: HASH,
+      });
     });
   });
 
@@ -336,5 +360,180 @@ describe("the New machine agent page (TASK-210.30)", () => {
       disk_gib: 8,
     });
     expect(body.definition.budget.daily_usd).toBe(0.25);
+  });
+});
+
+describe("the skills and the settings of the template (TASK-297.1)", () => {
+  async function open(change: Partial<Host> = {}) {
+    const { api, host } = setUp({ manifest: MANIFEST, ...change });
+    const { container } = renderApp("/agents/new/machine");
+    const el = await form(container);
+    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
+    await within(el).findByText(HASH);
+    const create = async () => {
+      await userEvent.click(
+        within(el).getByRole("button", { name: TEXT.create }),
+      );
+      await waitFor(() => posted(api.calls));
+      return posted(api.calls);
+    };
+    return { el: within(el), host, create };
+  }
+
+  it("needs only a name, and folds the choices away", async () => {
+    const { el, create } = await open();
+    const chips = el.getByRole("list", { name: TEXT.templateSkillsOn });
+    expect(chips).toHaveTextContent("Services");
+    expect(chips).not.toHaveTextContent("Charts");
+    expect(el.getByText(/Length of the history, Search/)).toBeVisible();
+    expect(el.queryByRole("list", { name: TEMPLATE_TEXT.settings })).toBeNull();
+    const body = await create();
+    expect(body.image.manifest_sha256).toBe(NEW_HASH);
+    expect(body.definition.machine.template).toEqual({
+      skills: {},
+      settings: {},
+    });
+  });
+
+  it("sends only what differs from the defaults", async () => {
+    const { el, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
+    // Off and on again is no choice.
+    await userEvent.click(el.getByRole("switch", { name: "Services on" }));
+    await userEvent.click(el.getByRole("switch", { name: "Services on" }));
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    const history = el.getByLabelText("Length of the history");
+    expect(history).toHaveValue("60000");
+    await userEvent.selectOptions(history, "20000");
+    expect(history).toHaveAccessibleDescription(/Costs less/);
+    await userEvent.click(el.getByRole("switch", { name: "Search" }));
+    const steps = el.getByLabelText("Steps");
+    await userEvent.type(steps, "500");
+    expect(steps).toHaveAccessibleDescription(/Give at most 100/);
+    await userEvent.clear(steps);
+    await userEvent.type(steps, "35");
+    await userEvent.type(el.getByLabelText("Tone"), "calm");
+    await userEvent.selectOptions(el.getByLabelText("Effort"), "high");
+    const body = await create();
+    expect(body.definition.machine.template).toEqual({
+      skills: { charts: true },
+      settings: {
+        AGENTD_HISTORY_TOKENS: "20000",
+        SEARCH: false,
+        STEPS: 35,
+        EFFORT: "high",
+      },
+    });
+  });
+
+  it("forgets the choices when a person folds a group or takes another image", async () => {
+    const { el, host, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.click(el.getByRole("switch", { name: "Search" }));
+    host.manifest = null;
+    const field = el.getByLabelText(TEXT.image);
+    await userEvent.clear(field);
+    await userEvent.type(field, `${OTHER}{Enter}`);
+    await el.findByText(HASH);
+    expect(el.queryByLabelText(TEXT.templateSettings)).toBeNull();
+    const body = await create();
+    expect(body.definition.machine).not.toHaveProperty("template");
+  });
+
+  it("shows the defaults again for another image with the same manifest", async () => {
+    const { el, host, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.click(el.getByRole("switch", { name: "Search" }));
+    host.hash = NEW_HASH;
+    const field = el.getByLabelText(TEXT.image);
+    await userEvent.clear(field);
+    await userEvent.type(field, `${OTHER}{Enter}`);
+    await el.findByText(NEW_HASH);
+    // What the page shows and what it sends are the same.
+    const chips = el.getByRole("list", { name: TEXT.templateSkillsOn });
+    expect(chips).not.toHaveTextContent("Charts");
+    expect(el.getByLabelText(TEXT.templateSkills)).not.toBeChecked();
+    expect(el.getByLabelText(TEXT.templateSettings)).not.toBeChecked();
+    const body = await create();
+    expect(body.image.sha256).toBe(NEW_HASH);
+    expect(body.definition.machine.template).toEqual({
+      skills: {},
+      settings: {},
+    });
+  });
+
+  it("keeps the choices on the page after a new check of the same image", async () => {
+    const { el, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.type(el.getByLabelText("Steps"), "35");
+    const field = el.getByLabelText(TEXT.image);
+    await userEvent.type(field, "x");
+    expect(el.queryByLabelText(TEXT.templateSkills)).toBeNull();
+    await userEvent.type(field, "{Backspace}{Enter}");
+    expect(await el.findByRole("switch", { name: "Charts on" })).toBeChecked();
+    expect(el.getByLabelText("Steps")).toHaveValue(35);
+    const body = await create();
+    expect(body.definition.machine.template).toEqual({
+      skills: { charts: true },
+      settings: { STEPS: 35 },
+    });
+  });
+
+  it("sends an empty value of a choice, and asks for whole numbers", async () => {
+    const { el, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.selectOptions(el.getByLabelText("Prefix"), "No prefix");
+    expect(el.getByLabelText("Prefix")).toHaveValue("");
+    await userEvent.type(el.getByLabelText("Steps"), "1.5");
+    expect(el.getByLabelText("Steps")).toBeValid();
+    const tokens = el.getByLabelText("Tokens");
+    await userEvent.type(tokens, "1200.5");
+    expect(tokens).toHaveAccessibleDescription(/Give a whole number/);
+    await userEvent.clear(tokens);
+    await userEvent.type(tokens, "1200");
+    expect(tokens).toBeValid();
+    const body = await create();
+    expect(body.definition.machine.template?.settings).toEqual({
+      PREFIX: "",
+      STEPS: 1.5,
+      TOKENS: 1200,
+    });
+  });
+
+  it("names the setting that the app refuses", async () => {
+    const { el } = await open({
+      refuse: [
+        {
+          loc: ["machine", "template", "settings", "STEPS"],
+          msg: "the number must be at most 100",
+          type: "template_choice",
+        },
+      ],
+    });
+    await userEvent.click(el.getByRole("button", { name: TEXT.create }));
+    const alert = await el.findByRole("alert");
+    expect(alert).toHaveTextContent(/Steps: the number must be at most 100/);
+  });
+
+  it("shows the texts of the image as plain text", async () => {
+    const [first, ...others] = MANIFEST.skills;
+    if (!first) throw new Error("no skill");
+    const bad = { ...first, title: "<img src=x>\u202eevil" };
+    const { el } = await open({
+      manifest: { ...MANIFEST, skills: [bad, ...others] },
+    });
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    const list = el.getByRole("list", { name: TEMPLATE_TEXT.skills });
+    expect(list).toHaveTextContent("<img src=x>");
+    expect(list.querySelector("img")).toBeNull();
+    expect(list.textContent).not.toContain("\u202e");
   });
 });

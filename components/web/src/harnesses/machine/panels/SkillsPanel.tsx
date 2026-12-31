@@ -3,18 +3,30 @@
  * each skill of the definition with its switch and its bin. A skill that is
  * off stays in the list, but it is not in `/hagent/run/skills`. The bin takes the
  * skill from this agent only. `agentSkills.ts` makes the changes.
+ *
+ * The skills of the template of the machine are a group of their own
+ * (TASK-297.1): they are in the image, not in the skill library.
  */
 import { useQuery } from "@tanstack/react-query";
 import { agentQuery, skillsQuery } from "../../../api/queries";
-import type { Skill, SkillRef } from "../../../api/types";
+import type { Agent, Skill, SkillRef } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { SkillFinder } from "../../../components/skills/SkillFinder";
 import { sourceLabel } from "../../../components/skills/skillSource";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
-import { AGENT_SKILLS as TEXT } from "../../../help";
+import { AGENT_SKILLS as TEXT, TEMPLATE_TEXT } from "../../../help";
+import { TemplateSkills } from "../TemplateOptions";
 import { isOn, useSkillChanges } from "../agentSkills";
+import { imageQuery } from "../imageQuery";
 import { useRowFocus } from "../rowFocus";
+import {
+  NO_CHOICES,
+  changeChoices,
+  choiceLabels,
+  withSkill,
+} from "../templateChoices";
+import { useSave } from "../useSave";
 import type { PanelProps } from "./registry";
 
 export default function SkillsPanel({ agentId }: PanelProps) {
@@ -31,6 +43,7 @@ export default function SkillsPanel({ agentId }: PanelProps) {
   const { failure } = changes;
   return (
     <div className="machine-skills" {...rows}>
+      <OfTheTemplate agent={agent.data} />
       <SkillFinder
         agent={{ names, onAdd: changes.add }}
         onInstalled={(skill) => {
@@ -90,6 +103,34 @@ export default function SkillsPanel({ agentId }: PanelProps) {
         ) : null}
       </div>
     </div>
+  );
+}
+
+/** The skills in the image of the agent. An image with no manifest, and an agent
+ * of an older app, show nothing here. */
+function OfTheTemplate({ agent }: { agent: Agent }) {
+  const image = useQuery(imageQuery(agent.id));
+  const saving = useSave(agent.id);
+  const manifest = image.data?.image?.manifest;
+  if (image.error) return <ErrorMessage error={image.error} />;
+  if (!manifest?.skills.length) return null;
+  return (
+    <section className="machine-template-skills">
+      <h3 className="machine-previous">{TEMPLATE_TEXT.skills}</h3>
+      <p className="meta">{TEMPLATE_TEXT.skillsNote}</p>
+      <ErrorMessage error={saving.error} labels={choiceLabels(manifest)} />
+      <TemplateSkills
+        skills={manifest.skills}
+        choices={agent.definition.machine.template ?? NO_CHOICES}
+        busy={saving.busy}
+        onTurn={(name, on) => {
+          void saving.save(
+            name,
+            changeChoices(manifest, (c) => withSkill(c, name, on)),
+          );
+        }}
+      />
+    </section>
   );
 }
 

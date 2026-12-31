@@ -153,9 +153,18 @@ const SCREENS = [
     "agent-new-machine-custom",
     "agents/new/machine",
     async (page) => {
-      await page.getByLabel("Customise skills").check();
+      await page.getByLabel("Customise installed skills").check();
       await page.getByLabel("Customise limits").check();
       await page.getByRole("list", { name: "Installed skills" }).waitFor();
+    },
+  ],
+  [
+    "agent-new-machine-template",
+    "agents/new/machine",
+    async (page) => {
+      await page.getByLabel("Customise skills of the template").check();
+      await page.getByLabel("Customise settings of the template").check();
+      await page.getByLabel("Web pages on").check();
     },
   ],
   ["skills", "skills"],
@@ -288,6 +297,7 @@ const SCREENS = [
     "status",
     "trace",
     "skills",
+    "settings",
     "permissions",
     "subscriptions",
     "outputs",
