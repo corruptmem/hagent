@@ -166,6 +166,8 @@ async def test_the_page_shows_the_address_the_release_and_the_hash(api: Api) -> 
         "url": api.files.pinned("v1.0.0"),
         "release": "v1.0.0",
         "sha256": api.files.sha256("v1.0.0"),
+        "manifest": None,
+        "manifest_sha256": None,
         "imported": False,
     }
     assert api.files.downloads == []
@@ -196,6 +198,8 @@ async def test_a_create_imports_the_image_and_starts_from_it(api: Api) -> None:
         "url": api.files.pinned("v1.0.0"),
         "release": "v1.0.0",
         "sha256": sha256,
+        "manifest": None,
+        "manifest_sha256": None,
     }
     assert list(_work(api).iterdir()) == []
 
@@ -224,6 +228,8 @@ async def test_a_tagged_address_keeps_its_release_after_a_new_release(api: Api) 
             "url": address,
             "release": tag,
             "sha256": assets.sha256(tag),
+            "manifest": None,
+            "manifest_sha256": None,
             "imported": False,
         }
         assert assets.downloads == []
@@ -412,7 +418,7 @@ async def test_an_import_error_leaves_nothing(api: Api) -> None:
 # ------------------------------------------------------ the tar file
 
 
-def _inspect(tmp_path: Path, data: bytes, **options: Any) -> dict[str, int]:
+def _inspect(tmp_path: Path, data: bytes, **options: Any) -> dict[str, Any]:
     path = tmp_path / "x.tar.xz"
     path.write_bytes(data)
     return inspect(path, **options)
@@ -434,7 +440,12 @@ def test_a_good_file_shows_its_version_and_size(tmp_path: Path, fmt: int) -> Non
     ]
     found = _inspect(tmp_path, pack([*root_files(), *more], fmt))
     # systemd takes 2 blocks, the version file 1, the long file 2, bin-a 1.
-    assert found == {"version": 12, "size": 6 * 4096, "entries": 18}
+    assert found == {
+        "version": 12,
+        "size": 6 * 4096,
+        "entries": 18,
+        "manifest": None,
+    }
 
 
 REFUSED: list[tuple[str, Iterable[Member], str]] = [
@@ -781,7 +792,10 @@ async def test_the_root_disk_has_room_for_a_large_image(api: Api) -> None:
         return machines._root(paths, reserve=False, agent_id=agent_id)["size"]
 
     assert size() == f"{config.root_size_bytes()}B"
-    _images(api).created(agent_id, 1000 * 1024 * 1024)
+    record = await _images(api).record(agent_id)
+    assert record is not None
+    image = Image(TEST_IMAGE, 1000 * 1024 * 1024)
+    _images(api).created(agent_id, record.source, image)
     assert size() == f"{(10 * 1024 + 1050) * 1024 * 1024}B"
     _images(api).forget(agent_id)
     assert size() == f"{config.root_size_bytes()}B"

@@ -66,6 +66,13 @@ export const PANELS: readonly PanelSpec[] = [
     content: load(() => import("./SkillsPanel")),
   },
   {
+    name: "settings",
+    title: "Settings",
+    hint: "What the template lets you choose",
+    icon: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5",
+    content: load(() => import("./SettingsPanel")),
+  },
+  {
     name: "permissions",
     title: "Permissions",
     hint: "Home Assistant, models, peer agents",

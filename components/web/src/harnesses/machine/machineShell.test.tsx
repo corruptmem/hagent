@@ -144,6 +144,7 @@ const NAMES = [
   "status",
   "trace",
   "skills",
+  "settings",
   "permissions",
   "subscriptions",
   "outputs",

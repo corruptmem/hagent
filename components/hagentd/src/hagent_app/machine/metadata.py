@@ -2,8 +2,9 @@
 section 3.6, TASK-210.21, TASK-256).
 
 The app gives a machine agent its facts as files: the brief, the attached
-skills, the permissions, the subscriptions, the outputs and the budget. The
-machine sees the host directory read-only, so an update needs no restart.
+skills, the permissions, the subscriptions, the outputs, the budget and the
+choices for the template of the machine. The machine sees the host directory
+read-only, so an update needs no restart.
 
 - ``Metadata.refresh`` collects the sources of one agent and writes a new
   set only when one changed. The caller holds the lock of the agent.
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 from hagent_app.agents import AgentReader
 from hagent_app.common.threads import run_to_end
 from hagent_app.inputs import store as input_store
+from hagent_app.machine.manifest import accepted
 from hagent_app.outputs import store as output_store
 from hagent_app.scheduler import store as trigger_store
 from hagent_app.scheduler.component import spec_block
@@ -47,6 +49,7 @@ from hagent_app.storage import Database
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentDefinition
     from hagent_app.agents.definition import MachineFields
+    from hagent_app.machine.manifest import Manifest
     from hagent_app.skills.service import SkillLibrary, VisibleSkill
     from hagent_app.skills.store import SkillVersion
 
@@ -237,11 +240,14 @@ class Metadata:
         reader: AgentReader,
         skills: Callable[[], SkillLibrary | None],
         daily_usd: Callable[[AgentDefinition], float | None],
+        manifest_of: Callable[[str], Manifest | None] = lambda _agent_id: None,
     ) -> None:
         self._db = db
         self._reader = reader
         self._skills = skills
         self._daily_usd = daily_usd
+        # The manifest of the image of an agent (TASK-297.1).
+        self._manifest_of = manifest_of
         # The identity and the directory name of the last set of each
         # directory. It is empty after an app start, so each directory gets
         # a new set then.
@@ -319,7 +325,11 @@ class Metadata:
                 {**_pick(i.public(), _INPUT_FIELDS), **i.more_fields()} for i in inputs
             ],
         }
+        chosen, values = accepted(
+            self._manifest_of(agent.id), definition.machine.template
+        )
         contents: dict[str, dict[str, Any]] = {
+            "template.json": {"skills": chosen, "settings": values},
             "permissions.json": permissions(definition, names),
             "subscriptions.json": {"triggers": triggers},
             "outputs.json": {

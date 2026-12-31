@@ -1089,3 +1089,28 @@ async def test_a_first_control_closes_the_read_data_services(env: Env) -> None:
     assert status == 403
     assert env.ha_calls() == []
     assert await env.turn_on(agent, "light.hall") == 200
+
+
+async def test_an_agent_cannot_change_the_choices_of_its_template(env: Env) -> None:
+    """TASK-297.1: only a person sets ``machine.template``. The channel has no route
+    and no request for it, and an approval of another request keeps it."""
+    template = {"skills": {"charts": False}, "settings": {"STEPS": 5}}
+    agent = await env.agent(KITCHEN, machine__template=template)
+    more = {"skills": {"charts": True}, "settings": {"STEPS": 9}}
+    for body in (
+        {"kind": "template", "reason": REASON, "template": more},
+        {"kind": "machine", "reason": REASON, "machine": {"template": more}},
+        {"kind": "ha_scope", "reason": REASON, "ha": {}, "template": more},
+    ):
+        status, _ = await env.call(agent, "POST", "/requests", body)
+        assert status in {400, 403}, body
+    for method in ("PUT", "PATCH", "POST"):
+        for path in ("/self/template", "/self", "/template"):
+            status, _ = await env.call(agent, method, path, {"template": more})
+            assert status in {403, 404, 405}, (method, path)
+    request = await env.ask(agent, read={"entities": ["lock.front"]})
+    status, _ = await env.decide(agent, request, "approve")
+    assert status == 200
+    now = await env.current(agent)
+    assert now.version == 2
+    assert now.definition.to_data()["machine"]["template"] == template
