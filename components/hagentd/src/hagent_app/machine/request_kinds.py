@@ -29,7 +29,7 @@ from typing import Any, Protocol
 
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine import automation_grants, grants, part_grants, undo
-from hagent_app.machine.automation_change import Change
+from hagent_app.machine.automation_change import Change, title_of
 from hagent_app.machine.automation_grants import AUTOMATION_RULES
 from hagent_app.machine.grants import Access, HAView, RequestError
 from hagent_app.machine.part_grants import PartKind, Parts
@@ -52,6 +52,8 @@ class CardKind[A](ABC):
     # ``label`` starts the app texts, for example "HA access request".
     label: str
     card_text: str
+    # True if an approval writes something into HA (``ChangeKind``).
+    writes = False
 
     @abstractmethod
     def load(self, stored: Any) -> A:
@@ -293,7 +295,18 @@ class PartRequest(RequestKind[Parts]):
         return self.rules.plan(history, self.load(granted), others)
 
 
-class AutomationChangeKind(CardKind[Change]):
+class ChangeKind[A](CardKind[A]):
+    """A kind whose approval writes a change into HA. Its access has the pending
+    operation ``started`` (``operations.py``)."""
+
+    writes = True
+
+    @abstractmethod
+    def title_of(self, facts: Mapping[str, Any]) -> str:
+        """``title``, from the facts of the request object."""
+
+
+class AutomationChangeKind(ChangeKind[Change]):
     """The kind ``automation_change`` (``automation_change.py``). Its approval
     writes the automation into HA and changes no definition."""
 
@@ -314,6 +327,9 @@ class AutomationChangeKind(CardKind[Change]):
 
     def title(self, access: Change) -> str:
         return access.title
+
+    def title_of(self, facts: Mapping[str, Any]) -> str:
+        return title_of(facts)
 
     def entities(self, access: Change) -> list[str]:
         return [] if access.entity_id is None else [access.entity_id]
@@ -451,8 +467,9 @@ KINDS: Mapping[str, RequestKind[Any]] = {
     )
 }
 CHANGE_KIND = AutomationChangeKind()
+CHANGE_KINDS: Mapping[str, ChangeKind[Any]] = {CHANGE_KIND.name: CHANGE_KIND}
 # Each kind of a stored request.
-CARD_KINDS: Mapping[str, CardKind[Any]] = {**KINDS, CHANGE_KIND.name: CHANGE_KIND}
+CARD_KINDS: Mapping[str, CardKind[Any]] = {**KINDS, **CHANGE_KINDS}
 _NO_KIND = {
     CHANGE_KIND.name: "send an automation with POST /automations or PUT "
     "/automations/<entity_id>, not as a request"

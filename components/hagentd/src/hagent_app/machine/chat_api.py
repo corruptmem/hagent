@@ -354,7 +354,7 @@ class MachineChatApi:
             {"note", "subset", "dry_run", "base_version", "digest", "duration"},
         )
         if "digest" in body:
-            return await self._approve_automation(request, agent, body)
+            return await self._approve_change(request, agent, body)
         dry_run, base = body.get("dry_run", False), body.get("base_version")
         if not isinstance(dry_run, bool):
             raise ApiError(400, "bad_request", "dry_run must be true or false")
@@ -394,17 +394,17 @@ class MachineChatApi:
             raise _error(err) from None
         return self._json((await decisions.for_ui(agent, [found]))[0])
 
-    async def _approve_automation(
+    async def _approve_change(
         self, request: web.Request, agent: Agent, body: dict[str, Any]
     ) -> web.Response:
-        """Approve a new or changed automation. ``digest`` names the content
-        that the person saw (TASK-290)."""
+        """Approve a change of an automation. ``digest`` names the content that the
+        person saw (TASK-290)."""
         decisions, seen = self._decider(), body["digest"]
         if not isinstance(seen, str) or not seen or set(body) - {"note", "digest"}:
-            msg = "an automation takes the fields digest and note"
+            msg = "a change takes the fields digest and note"
             raise ApiError(400, "bad_request", msg)
         try:
-            found = await decisions.approve_automation(
+            found = await decisions.approve_change(
                 agent.id,
                 request.match_info["request_id"],
                 person=person_of(request),
@@ -416,7 +416,7 @@ class MachineChatApi:
         return self._json((await decisions.for_ui(agent, [found]))[0])
 
     async def content(self, request: web.Request) -> web.Response:
-        """GET: the difference and the names of a new or changed automation."""
+        """GET: the difference of a change of an automation."""
         agent = await self._machine_agent(request)
         try:
             found = await self._decider().content(
@@ -427,7 +427,7 @@ class MachineChatApi:
         return self._json(found)
 
     async def release(self, request: web.Request) -> web.Response:
-        """POST: end the wait for the answer of HA about an automation."""
+        """POST: end the wait for the answer of HA about a change."""
         agent = await self._machine_agent(request)
         decisions = self._decider()
         body = await self._decision_body(request, {"operation"})
