@@ -19,7 +19,7 @@ import socket
 import tarfile
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -238,6 +238,11 @@ def _error(status: int, message: str) -> web.Response:
     )
 
 
+def _kept(config: Mapping[str, str]) -> dict[str, str]:
+    """As Incus: a key with an empty value goes away."""
+    return {key: value for key, value in config.items() if value != ""}
+
+
 def _refuse_busy(fake: FakeIncus) -> web.Response | None:
     if fake._busy == 0:
         return None
@@ -395,7 +400,7 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             await asyncio.sleep(fake.create_delay)
         fake.instances[name] = {
             "config": {
-                **body["config"],
+                **_kept(body["config"]),
                 "volatile.base_image": body["source"]["fingerprint"],
             },
             "devices": copy.deepcopy(body["devices"]),
@@ -433,7 +438,10 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             return _error(
                 400, f"Failed to add device {min(blocked)!r}: {fake.blocked_reason}"
             )
+        # In place: a test can hold the dict.
         found["config"].update(body.get("config", {}))
+        for key in [k for k, v in found["config"].items() if v == ""]:
+            del found["config"][key]
         found["devices"].update(copy.deepcopy(body.get("devices", {})))
         for device in body.get("devices", {}).values():
             if device.get("type") == "proxy" and device.get("bind") == "host":
@@ -477,7 +485,7 @@ def _app(fake: FakeIncus) -> web.Application:  # noqa: PLR0915 - one fake API
             return busy
         if request.headers.get("If-Match") not in {None, etag(found)}:
             return _error(412, "ETag doesn't match")
-        found["config"] = dict(body["config"])
+        found["config"] = _kept(body["config"])
         found["devices"] = copy.deepcopy(body["devices"])
         found["profiles"] = list(body.get("profiles", []))
         # A removed bind=host proxy device stops its listener (TASK-210.6).

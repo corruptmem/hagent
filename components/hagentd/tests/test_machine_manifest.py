@@ -392,7 +392,7 @@ async def test_the_manifest_follows_the_network_rules_of_the_hash(api: Api) -> N
 
 
 def _file(api: Api, agent_id: str) -> Any:
-    path = api.env.root / "meta" / f"hagent-{agent_id}" / "template.json"
+    path = api.env.root / "run" / f"hagent-{agent_id}" / "template.json"
     return json.loads(path.read_text())
 
 
@@ -417,7 +417,7 @@ async def test_the_machine_gets_the_choices_and_each_later_change(api: Api) -> N
     service = api.agents.service()
     agent = await service.get(agent_id)
     assert agent.definition.to_data()["machine"]["template"] == CHOICES
-    path = api.env.root / "meta" / f"hagent-{agent_id}" / "template.json"
+    path = api.env.root / "run" / f"hagent-{agent_id}" / "template.json"
     await wait_until(path.exists)
     assert _file(api, agent_id) == {"definition_version": 1, **CHOICES}
 
@@ -446,7 +446,7 @@ async def test_a_copy_and_a_restart_keep_the_manifest(api: Api) -> None:
     routes = api.env.machine.new_agent_api(cast("Any", api.agents))
     copy = await routes.copy(agent_id, "Copy", person=None)
     assert copy.definition.to_data()["machine"]["template"] == CHOICES
-    path = api.env.root / "meta" / f"hagent-{copy.id}" / "template.json"
+    path = api.env.root / "run" / f"hagent-{copy.id}" / "template.json"
     await wait_until(path.exists)
     assert _file(api, copy.id) == {"definition_version": 1, **CHOICES}
     # The next start of the app reads the manifests from the database.

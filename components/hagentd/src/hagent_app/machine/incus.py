@@ -30,6 +30,7 @@ from hagent_app.common.egress_hosts import IPNetwork
 from hagent_app.machine.allowlist import (
     BIN_DEVICE,
     FINGERPRINT,
+    IPC_DEVICE,
     RETIRED_DEVICES,
     RUN_DEVICE,
     SNAPSHOT_NAME,
@@ -43,6 +44,7 @@ from hagent_app.machine.allowlist import (
     check_patch,
     check_terminal,
     extra_device_check,
+    is_former_device,
 )
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.sftp import SftpClient, SftpRefusedError, connect
@@ -628,6 +630,7 @@ class IncusClient:
             *RETIRED_DEVICES,
             RUN_DEVICE,
             BIN_DEVICE,
+            IPC_DEVICE,
         }:
             msg = f"the device {device!r} is not one that the outer shell removes"
             raise ForbiddenConfigError(msg)
@@ -637,11 +640,17 @@ class IncusClient:
         devices = dict((data or {}).get("devices") or {})
         if devices.pop(device, None) is None:
             return False
-        check_devices(devices, paths)
-        # Incus adds its own config keys. Check the channel bind before
-        # sending it back with the other keys.
+        # A machine that runs since before TASK-259 keeps its mounts until its
+        # next start. The PUT sends them back unchanged.
+        check_devices(
+            {k: v for k, v in devices.items() if not is_former_device(k, v, paths)},
+            paths,
+        )
+        # Incus adds its own config keys. Check ``raw.lxc`` before sending it
+        # back with the other keys.
         config = dict(data.get("config") or {})
-        check_config({"raw.lxc": config.get("raw.lxc")}, paths, self._config)
+        if (raw := config.get("raw.lxc", "")) != paths.former_raw_lxc():
+            check_config({"raw.lxc": raw}, paths, self._config)
         body = {
             key: data[key]
             for key in (

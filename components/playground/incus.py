@@ -6,7 +6,7 @@ playground (a **slot**). ``runner.py`` in the container does the work there.
 
 The app and this program see two folders of each slot below ``SLOTS``: ``ipc`` (the
 sockets of the app, ``/hagent/ipc`` in the container) and ``run`` (the metadata,
-``/hagent/run``). The app writes to ``channels/<machine>`` and ``meta/<machine>``. At
+``/hagent/run``). The app writes to ``channels/<machine>`` and ``run/<machine>``. At
 a create, this program replaces these two folders with links to the slot. At a
 delete, it puts empty folders back, because the app refuses to delete a link.
 
@@ -533,7 +533,7 @@ class Server:
 
     def _places(self, name: str) -> tuple[Path, Path]:
         """The two folders that the app uses for the machine ``name``."""
-        return self._root / "channels" / name, self._root / "meta" / name
+        return self._root / "channels" / name, self._root / "run" / name
 
     def _adopt(self, name: str, slot: Slot) -> None:
         """Connect the folders of the app with the container. The app waits for
@@ -547,7 +547,7 @@ class Server:
                 shutil.copytree(folder, place, symlinks=True, dirs_exist_ok=True)
                 shutil.rmtree(folder)
             folder.symlink_to(place)
-        slot.ipc.chmod(0o700)
+        slot.ipc.chmod(0o711)
         slot.run.chmod(0o755)
 
     def _release(self, name: str, slot: Slot) -> None:

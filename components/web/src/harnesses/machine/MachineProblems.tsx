@@ -5,7 +5,8 @@
  * that the provider refuses each time. A limit that refused inbox items of a
  * program in the machine (TASK-266.1), and an inbox of a program that nobody
  * reads or that builds up (TASK-266.3), show here too, and so does a program that
- * ends again and again (TASK-293.19). The inbox items wait, and
+ * ends again and again (TASK-293.19), and a restart that an update of hagent
+ * needs (TASK-259). The inbox items wait, and
  * the agent posts nothing about it. So the chat, the status panel and the
  * machine screen show the cause.
  */
@@ -30,6 +31,7 @@ const TITLES: Record<string, string> = {
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
   model_not_callable: "The default model of the agent is blocked",
+  restart_needed: "Restart the machine to finish the update",
 };
 const NO_MODEL = "The agent cannot call its model";
 const NO_READER = "Nobody reads an inbox of the agent";
@@ -44,7 +46,10 @@ const titleOf = (p: MachineProblem) =>
 
 /** The chat still works with these problems. */
 const chatWorks = (p: MachineProblem) =>
-  isNamed(p) || p.code === "inbox_behind" || p.code === "inbox_limit";
+  isNamed(p) ||
+  p.code === "inbox_behind" ||
+  p.code === "inbox_limit" ||
+  p.code === "restart_needed";
 
 /** A restart stops a program that only works for a long time, so the logs
  * come first. */
@@ -56,6 +61,7 @@ const START_STEP =
 
 const NAMED_STEP =
   "Next step: compare the name with the triggers in /subscriptions, then look at /logs.";
+const RESTART_STEP = "Next step: restart the machine in /status.";
 const BEHIND_STEP = "Next step: look at /inbox and /logs.";
 /** The chat cannot change the model when its own model is blocked. */
 const MODEL_STEP =
@@ -66,6 +72,7 @@ const STEPS: Record<string, string> = {
   inbox_behind: BEHIND_STEP,
   inbox_not_read: NEXT_STEP,
   model_not_callable: MODEL_STEP,
+  restart_needed: RESTART_STEP,
 };
 
 /** What the operator can do about a problem. */
@@ -93,7 +100,9 @@ export function MachineProblems({ agentId }: { agentId: string }) {
     : titles.size === 1
       ? first
       : data.problems.every(chatWorks)
-        ? "The inboxes of the agent have problems"
+        ? data.problems.some((p) => p.code === "restart_needed")
+          ? "The agent has problems"
+          : "The inboxes of the agent have problems"
         : "The agent cannot work";
   // The number is about the inbox of the chat.
   const waiting = data.problems.every(isNamed) ? 0 : data.waiting;

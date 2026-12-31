@@ -23,6 +23,7 @@ ROOT_DEVICE = "root"
 # The three mounts below /hagent (design-machine section 3.2, TASK-256). They
 # are siblings, so no mount covers another.
 HAGENT_PATH = "/hagent"
+IPC_DEVICE = "hagent-ipc"
 IPC_PATH = "/hagent/ipc"
 BIN_DEVICE = "hagent-bin"
 BIN_PATH = "/hagent/bin"
@@ -147,6 +148,9 @@ class MachinePaths:
     snapshots_dir: str = ""
     # The host source of ``/hagent/run`` (TASK-210.21, TASK-256).
     meta_dir: str = ""
+    # The two sources of an app before TASK-259. This app only recognises them.
+    former_bin_dir: str = ""
+    former_meta_dir: str = ""
 
     @property
     def channel_socket(self) -> str:
@@ -156,16 +160,10 @@ class MachinePaths:
     def egress_socket(self) -> str:
         return f"{self.channel_dir}/{EGRESS_SOCKET}"
 
-    def raw_lxc(self) -> str:
-        """The ``raw.lxc`` text: the channel directory at ``/hagent/ipc``
-        (decision D1, TASK-256). The bind is read-only: a socket on a
-        read-only mount still accepts connections. The machine cannot
-        replace the socket.
-
-        ``optional``: root in the machine can put a file at ``/hagent`` or
-        ``/hagent/ipc``. LXC then cannot mount the directory, and the machine
-        starts without it. The TCP channel still works. Without the option,
-        the machine never starts again until a revert."""
+    def former_raw_lxc(self) -> str:
+        """The ``raw.lxc`` text of an app before TASK-259: the channel
+        directory at ``/hagent/ipc``. The app only recognises this text. It
+        removes it at the next start of the machine, and never writes it."""
         return (
             f"lxc.mount.entry = {self.channel_dir} hagent/ipc none "
             "bind,ro,optional,create=dir 0 0\n"
@@ -181,6 +179,8 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
         pool=config.pool,
         snapshots_dir=config.snapshots_dir(machine),
         meta_dir=str(config.meta_dir(machine)),
+        former_bin_dir=str(config.former_bin_dir),
+        former_meta_dir=str(config.former_metas_dir / machine),
     )
 
 
@@ -242,7 +242,8 @@ CONFIG_KEYS: Mapping[str, Check] = {
     "limits.processes": lambda v, _p, _c: _INT.fullmatch(v) is not None,
     "security.idmap.isolated": lambda v, _p, _c: v == "true",
     "security.idmap.base": _idmap_base,
-    "raw.lxc": lambda v, p, _c: v == p.raw_lxc(),
+    # An empty value removes the key. A machine has no ``raw.lxc`` (TASK-259).
+    "raw.lxc": lambda v, _p, _c: v == "",
     "raw.seccomp": lambda v, _p, _c: v == RAW_SECCOMP,
     "boot.autostart": lambda v, _p, _c: v == "false",
     # No /dev/incus in the machine: it shows the devices (host paths) and
@@ -274,16 +275,29 @@ def _root(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     )
 
 
+def _folder_device(source: str, path: str) -> dict[str, str]:
+    """A read-only view of a folder of host root.
+
+    This is the only form that a machine gets (TASK-259): the kernel locks the
+    read-only flag, and host root owns the files. Do not add an option here."""
+    return {"type": "disk", "source": source, "path": path, "readonly": "true"}
+
+
+def ipc_device(paths: MachinePaths) -> dict[str, str]:
+    """The channel directory of this machine at ``/hagent/ipc``. A socket on a
+    read-only mount still accepts connections."""
+    return _folder_device(paths.channel_dir, IPC_PATH)
+
+
+def _ipc(device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """Only the channel directory of this machine, read-only."""
+    return dict(device) == ipc_device(paths)
+
+
 def bin_device(paths: MachinePaths) -> dict[str, str]:
     """The read-only disk device of the tools of the app at ``/hagent/bin``.
     Each machine has the same source."""
-    return {
-        "type": "disk",
-        "source": paths.bin_dir,
-        "path": BIN_PATH,
-        "readonly": "true",
-        "shift": "true",
-    }
+    return _folder_device(paths.bin_dir, BIN_PATH)
 
 
 def _bin(device: Mapping[str, Any], paths: MachinePaths) -> bool:
@@ -294,18 +308,33 @@ def run_device(paths: MachinePaths) -> dict[str, str]:
     """The read-only disk device of the runtime files of this machine at
     ``/hagent/run``: the metadata of design-machine section 3.6 and the env
     file."""
-    return {
-        "type": "disk",
-        "source": paths.meta_dir,
-        "path": RUN_PATH,
-        "readonly": "true",
-        "shift": "true",
-    }
+    return _folder_device(paths.meta_dir, RUN_PATH)
 
 
 def _run(device: Mapping[str, Any], paths: MachinePaths) -> bool:
     """Only the directory of this machine, read-only, at ``/hagent/run``."""
     return bool(paths.meta_dir) and dict(device) == run_device(paths)
+
+
+def folder_devices(paths: MachinePaths) -> dict[str, dict[str, str]]:
+    """The three devices below ``/hagent``. A start that fails leaves them out
+    in this order. ``/hagent/run`` holds the env file, so it goes last."""
+    return {
+        BIN_DEVICE: bin_device(paths),
+        IPC_DEVICE: ipc_device(paths),
+        RUN_DEVICE: run_device(paths),
+    }
+
+
+def is_former_device(name: str, device: Mapping[str, Any], paths: MachinePaths) -> bool:
+    """True for a device of an app before TASK-259: ``/hagent/bin`` or
+    ``/hagent/run`` in its former form. A machine can have it until its next
+    start. The app never adds it."""
+    former = {
+        BIN_DEVICE: _folder_device(paths.former_bin_dir, BIN_PATH),
+        RUN_DEVICE: _folder_device(paths.former_meta_dir, RUN_PATH),
+    }
+    return name in former and dict(device) == {**former[name], "shift": "true"}
 
 
 def _channel(device: Mapping[str, Any], paths: MachinePaths) -> bool:
@@ -449,6 +478,7 @@ def _broken(device: Mapping[str, Any], paths: MachinePaths) -> bool:
 # infiniband, tpm and other disks or proxies) fails.
 DEVICES: Mapping[str, Callable[[Mapping[str, Any], MachinePaths], bool]] = {
     ROOT_DEVICE: _root,
+    IPC_DEVICE: _ipc,
     BIN_DEVICE: _bin,
     RUN_DEVICE: _run,
     CHANNEL_DEVICE: _channel,

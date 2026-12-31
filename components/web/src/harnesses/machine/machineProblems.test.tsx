@@ -78,6 +78,26 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     ).toBeVisible();
   });
 
+  it("asks for a restart that an update needs (TASK-259)", async () => {
+    const message = "hagent has a security update that needs a restart";
+    const restart = {
+      code: "restart_needed",
+      message,
+      since: null,
+      until: null,
+    };
+    machineApp({ problems: [restart], waiting: 0 });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "Restart the machine to finish the update",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).toBeVisible();
+    expect(
+      box.getByText("Next step: restart the machine in /status."),
+    ).toBeVisible();
+  });
+
   it("names a limit that refused inbox items (TASK-266.1)", async () => {
     const message = "hagent refused new inbox items of a program";
     const since = "2026-12-24T10:00:00+00:00";

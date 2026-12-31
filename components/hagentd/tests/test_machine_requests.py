@@ -520,7 +520,7 @@ async def test_approve_makes_a_version_and_the_agent_gets_the_scope(
     (pin,) = await env.db("SELECT unpinned_at FROM code_pins")
     assert pin["unpinned_at"] is not None
     # ``/hagent`` shows the new scope (TASK-210.21).
-    path = env.root / "meta" / f"hagent-{agent.id}" / "permissions.json"
+    path = env.root / "run" / f"hagent-{agent.id}" / "permissions.json"
     await wait_until(lambda: json.loads(path.read_text())["definition_version"] == 2)
     ha = json.loads(path.read_text())["ha"]
     assert ha["level"] == "control"

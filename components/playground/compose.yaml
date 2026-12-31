@@ -117,7 +117,7 @@ services:
       - ui:/ui:ro
       - incus:/run/incus
       - root:/var/lib/hagent-machines
-      - bin:/var/lib/hagent-machines/bin
+      - bin:/var/lib/hagent-machines/tools
       - ipc-1:/var/lib/hagent-machines/slots/1/ipc
       - ipc-2:/var/lib/hagent-machines/slots/2/ipc
       - ipc-3:/var/lib/hagent-machines/slots/3/ipc

@@ -332,6 +332,19 @@ the app refused it, 2 for a wrong argument, 3 when `wait` found no planned stop,
 time of `wait` is over, 5 when the app does not run or starts now, and 6 when the answer
 of the app is too large. The command needs root on the host, and no login.
 
+**Restart each machine that ran through the update.** An update can change the folders that
+hagent gives to a machine. A machine gets such a change only at its start. The update of
+TASK-259 is such a change: the three folders below `/hagent` become locked read-only disk
+devices, and root of the host owns them. This is a security change, so do not leave this
+step out.
+
+- With the maintenance mode, each machine was off. It has the change after its next start, and
+  you need no other step.
+- Without the maintenance mode, a machine can run through the update. hagent does not stop
+  it, because its programs can control a device at that moment. The page of its agent then
+  shows "Restart the machine to finish the update". Choose a good moment, open `/status` in
+  the chat of the agent, and restart the machine. The problem goes away after the restart.
+
 **Back to version 0.6.0 or older.** Such a version does not know the maintenance mode and
 does not have this command. It starts the agents, also when the mode was on. Such a version
 also does not check the database: it opens a database that it does not know, and can then
@@ -391,27 +404,74 @@ The unit starts the app again each 10 seconds, so the log repeats this line. The
 ways out:
 
 - Go forward: start the new image again. Nothing is lost.
-- Go back: do all of these steps, in this order. They put back the data, the unit and the
-  image of step 1. Use the backup folder from the most recent update. If you opened
+- Go back: do all of the steps below, in this order. They put back the data, the unit and
+  the image of step 1. Use the backup folder from the most recent update. If you opened
   a new shell, set `backup` to the folder name that step 1 printed. Check that
   `$backup/data` and `$backup/hagent.container` exist. The changes after the copy
   stay in `/var/lib/hagent.new`. If that path already exists, move it aside first.
 
-  ```sh
-  sudo systemctl stop hagent
-  sudo mv /var/lib/hagent /var/lib/hagent.new
-  sudo cp -a "$backup/data" /var/lib/hagent
-  sudo cp "$backup/hagent.container" /etc/containers/systemd/hagent.container
-  sudo podman tag localhost/hagent:previous localhost/hagent:latest
-  sudo systemctl daemon-reload
-  sudo systemctl start hagent
-  ```
+1. When the version before is 0.6.0 or older, or a build from before TASK-259: start the
+   maintenance mode while the new app still runs, and wait until no agent runs (`$M start …` and
+   `$M wait …` above). Then each machine is off. Also read the installation ID:
 
-  systemd uses the old unit only after the `daemon-reload`. Without it, the health check
-  of the new unit can end the old image during a long start.
+   ```sh
+   sudo journalctl -u hagent | grep -o 'hagent installation .* started' | tail -n 1
+   ```
+
+2. Stop the app and put back the data, the unit and the image. Do not start the app yet:
+
+   ```sh
+   sudo systemctl stop hagent
+   sudo mv /var/lib/hagent /var/lib/hagent.new
+   sudo cp -a "$backup/data" /var/lib/hagent
+   sudo cp "$backup/hagent.container" /etc/containers/systemd/hagent.container
+   sudo podman tag localhost/hagent:previous localhost/hagent:latest
+   sudo systemctl daemon-reload
+   ```
+
+   systemd uses the old unit only after the `daemon-reload`. Without it, the health check
+   of the new unit can end the old image during a long start.
+3. Only for a version from step 1: prepare the machines (below).
+4. Start the app: `sudo systemctl start hagent`. When the copy is from the maintenance mode,
+   the app is in the mode again. Look at the UI, then end the mode with `$M end`.
+
+**Prepare the machines for a version before TASK-259.** Such a version does not know the
+device `hagent-ipc` of a machine. It also uses its former files for the machines again, and
+these can be out of date or damaged. So remove the device, and move the files away. The old
+app then makes new files at its start.
+
+Set the three values. `project` and `root` are `project` and `root_dir` of the `machine`
+settings. The first command lists the machines of this installation:
+
+```sh
+project=default
+root=/var/lib/hagent-machines
+id=<installation ID>
+sudo incus list --project "$project" "user.hagent.installation_id=${id:?}" -c ns
+```
+
+Each machine must show `STOPPED`. Stop another one with
+`sudo incus stop --project "$project" <machine>`. A machine that you expect and that is not
+in the list has no ID or another one: do not change it, and look at it first. Then run:
+
+```sh
+old=$(sudo mktemp -d "$root/before-way-back.XXXXXXXX")
+sudo mkdir "$old/meta"
+for m in $(sudo incus list --project "$project" \
+    "user.hagent.installation_id=${id:?}" status=stopped -c n -f csv); do
+  sudo incus config device remove --project "$project" "$m" hagent-ipc
+  sudo mv "$root/meta/$m" "$old/meta/"
+done
+sudo mv "$root/bin" "$old/"
+```
+
+- A message that a device or a folder does not exist is no fault: this machine never had it.
+- Leave out the last command when another installation uses the same `root_dir`.
+- The old version does not have the security change of TASK-259. Update again when you can.
+- While the old app runs, do not revert a machine to a version from the time of the newer app.
 
 After an update that brought no migration, the old image also opens the present database.
-Then leave out the `mv` and the `cp -a`. The other steps stay.
+Then leave out the `mv` and the `cp -a` of step 2. The other steps stay.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.
@@ -779,7 +839,7 @@ sends as a host path:
 |---|---|---|
 | `/var/lib/incus` | read-only, not recursive | The Incus admin socket `unix.socket`. |
 | `/var/lib/incus/storage-pools/machines` | read-only | The pool, with the snapshots that the export of a version reads. |
-| `/var/lib/hagent-machines` | read-write | `bin/` (the source of `/hagent/bin` in each machine), `channels/<machine>/` (the channel socket of each machine) and `meta/<machine>/` (the source of `/hagent/run`). |
+| `/var/lib/hagent-machines` | read-write | `tools/` (the source of `/hagent/bin` in each machine), `channels/<machine>/` (the channel socket of each machine) and `run/<machine>/` (the source of `/hagent/run`). |
 
 The channel socket of a machine is a UNIX socket in
 `channels/<machine>/`. An Incus proxy device connects the machine to the

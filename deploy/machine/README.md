@@ -14,7 +14,7 @@ the design.
 | Pool | The Incus storage pool of the machines. It is btrfs on a second virtual disk (decision D3). |
 | Admin socket | The UNIX socket of the Incus API, `/var/lib/incus/unix.socket`. Access to it is root on the host. |
 | Outer shell | The part of the app that makes, starts, stops and removes machines. |
-| Machine directory | `/var/lib/hagent-machines` on the host: `bin/` (the source of `/hagent/bin` in each machine), `channels/<machine>/` (the channel socket of each machine, at `/hagent/ipc`) and `meta/<machine>/` (the source of `/hagent/run` in each machine). |
+| Machine directory | `/var/lib/hagent-machines` on the host: `tools/` (the source of `/hagent/bin` in each machine), `channels/<machine>/` (the channel socket of each machine, at `/hagent/ipc`) and `run/<machine>/` (the source of `/hagent/run` in each machine). |
 | qgroup | A btrfs quota group. The disk limit of a machine is a qgroup limit. |
 
 ## What the app checks at start
@@ -110,21 +110,22 @@ sudo install -d -m 0755 -o root -g root /var/lib/hagent-machines
 ```
 
 The app makes `channels/` in it with mode 0711, and one directory for
-each machine with mode 0700, owned by root of that machine. Only host
-root and the machine may reach a channel socket: a host user who reaches
-a socket counts as the agent of that machine.
+each machine with mode 0710. Host root owns both, so a machine cannot write
+there. The group of the second one is root of that machine. Only host root and
+the machine may reach a channel socket: a host user who reaches a socket counts
+as the agent of that machine.
 
-The app also makes `meta/` in it with mode 0711, and one directory for
+The app also makes `run/` in it with mode 0711, and one directory for
 each machine. It holds the env file and the brief, the skills and the
 permissions of the agent as files. The machine sees it read-only at
 `/hagent/run`. The app writes no secret into the files.
 
-The app writes `bin/` at each start. Each machine sees it read-only at
+The app writes `tools/` at each start. Each machine sees it read-only at
 `/hagent/bin`. It holds `hagent-cli` and a README. A program there has
 mode 0755, each other file 0644.
 
 Warning: never put a secret in a brief. A host user who knows the ID of an
-agent can read the brief of that agent. The mode 0711 of `meta/` stops only
+agent can read the brief of that agent. The mode 0711 of `run/` stops only
 a list of the agents. The agent can also read its brief.
 
 The directory must have the same path on the host and in the app
@@ -340,6 +341,13 @@ run the quota script of the copy, and give the switch `quota_override` its old
 value back. So after a run with the installed service, the service turns the
 switch on again in 2 seconds.
 
+A machine does not finish its boot on a host with the kernel setting
+`kernel.apparmor_restrict_unprivileged_unconfined=1`. Ubuntu can set it. AppArmor is
+the access control of the Linux kernel. With this setting, the rules of the AppArmor
+profile that Incus writes do not match, and systemd in the machine waits for ever.
+Read the value with `sysctl kernel.apparmor_restrict_unprivileged_unconfined`. Run
+the tests in a Debian 13 virtual machine instead: the value is 0 there.
+
 ## 9. Machines that exist
 
 A machine keeps the root file system of its create. The app never changes the
@@ -364,8 +372,24 @@ panel marks versions with the old layout. You can export or delete them.
 The app refuses a revert to one of them before it stops the machine.
 
 Other changes to the devices or settings can cause a warning at a
-start or reconnect. The app continues to open the channel. It resets
-a changed `raw.lxc` at the next start of the stopped machine.
+start or reconnect. The app continues to open the channel. It removes
+a `raw.lxc` text at the next start of the stopped machine.
+
+**Upgrade to the locked folders (TASK-259).** `/hagent/ipc`, `/hagent/bin` and
+`/hagent/run` are now locked read-only disk devices, and host root owns their folders.
+Restart each machine after the upgrade: only its start brings all three devices.
+The page of an agent shows the problem "Restart the machine to finish the update"
+until then. hagent does not restart the machine itself. At its start, the app
+removes each entry of a channel folder that is not one of its sockets, and logs the number.
+
+The app now uses the host folders `tools/` and `run/`. The folders `bin/` and
+`meta/` of the earlier app stay. Incus needs them for a revert to a version from
+before the upgrade, so keep them as long as you keep such versions.
+
+**Back to the app before TASK-259.** An older app does not know the device
+`hagent-ipc`, and it uses the former files in `bin/` and `meta/` again. Prepare the
+machines of this installation before you start it. Use the steps "Back to the version
+before" in [deploy/standalone/README.md](../standalone/README.md), section 7.
 
 On an upgraded host, check that no machine uses the old folder
 `/var/lib/hagent-machines/opt`. Check its contents. If it holds only the
