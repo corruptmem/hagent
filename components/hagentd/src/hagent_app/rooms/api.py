@@ -27,7 +27,6 @@ MAX_OFFSET_DIGITS: Final = 15
 STATUS: Final[Mapping[str, int]] = {
     "not_found": 404,
     "agent_not_found": 404,
-    "peer_sub_agent": 409,
     "conflict": 409,
     "room_full": 409,
     "unavailable": 503,

@@ -260,3 +260,50 @@ async def test_the_operator_exports_and_deletes_an_agent_of_a_removed_kind(
         await asyncio.sleep(0.01)
     else:
         pytest.fail("the trigger of the deleted agent stays")
+
+
+async def test_an_old_row_with_a_parent_stays_and_goes_with_its_parent(
+    tmp_path: Path,
+) -> None:
+    """TASK-255.3: a database can hold a sub-agent of the removed pipeline
+    harness. The app does not run it. The list of unsupported agents shows it,
+    the operator can delete it, and a delete of its parent deletes it too."""
+    child, other = "1" * 32, "2" * 32
+
+    def seed(conn: sqlite3.Connection) -> None:
+        _seed(conn)
+        with conn:
+            for agent_id, name in ((child, "Helper"), (other, "Second helper")):
+                _insert(conn, agent_id, {**_BASE, "name": name, "kind": "pipeline"})
+                conn.execute(
+                    "UPDATE agents SET parent_agent_id = ? WHERE id = ?",
+                    (PIPELINE_ID, agent_id),
+                )
+
+    db = await Database.open(tmp_path / "hagent.db")
+    try:
+        await db.run(seed)
+
+        async def unsupported() -> set[str]:
+            return {a.id for a in await db.run(store.unsupported_agents)}
+
+        assert {child, other} <= await unsupported()
+        assert await db.run(lambda c: store.find_agent(c, child)) is None
+        assert await db.run(lambda c: store.delete_agent(c, child)) == [child]
+        assert {PIPELINE_ID, other} <= await unsupported()
+        deleted = await db.run(lambda c: store.delete_agent(c, PIPELINE_ID))
+        assert deleted == [PIPELINE_ID, other]
+        assert not {PIPELINE_ID, child, other} & await unsupported()
+    finally:
+        await db.close()
+
+
+def test_a_stored_sub_agent_depth_still_loads() -> None:
+    data = {
+        "name": "x",
+        "instructions": "Keep the rooms warm.",
+        "kind": "machine",
+        "guardrails": {"sub_agent_depth": 2},
+    }
+    loaded = AgentDefinition.from_json(json.dumps(data))
+    assert "sub_agent_depth" not in loaded.to_json()

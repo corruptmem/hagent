@@ -346,10 +346,6 @@ class LinkComponent:
         self._tasks: list[asyncio.Task[None]] = []
         self._refreshes: set[asyncio.Task[None]] = set()
         self._unsubscribe: Callable[[], None] | None = None
-        # Sub-agents (task-51.5) stay out of HA: no entities, no result
-        # events, no invocations and no switch through the link. Their
-        # parent agent controls them.
-        self._sub_agents: set[str] = set()
         router.add_result_listener(self._on_result)
         router.add_activity_listener(self._on_activity)
 
@@ -653,20 +649,9 @@ class LinkComponent:
         self._radio = config
         self._broadcast({"type": RADIO, RADIO: radio_state(config)})
 
-    async def _refuse_sub_agent(self, agent_id: str) -> None:
-        """Refuse a link command for a sub-agent, as for an unknown agent."""
-        agent = await self._agents().get(agent_id)
-        if agent is not None and agent.parent_agent_id is not None:
-            self._sub_agents.add(agent_id)
-            raise LinkError(
-                "agent_not_found",
-                "the agent is a sub-agent; only its parent agent invokes it",
-            )
-
     async def _invoke(self, msg: dict[str, Any]) -> dict[str, Any]:
         command = await asyncio.to_thread(parse_invoke, msg)
         request = command.request
-        await self._refuse_sub_agent(request.agent_id)
         # The router can publish a refusal before submit returns.
         invocation_id = uuid.uuid4().hex
         if command.wait:
@@ -709,7 +694,6 @@ class LinkComponent:
         """Give the change of a managed input to the agent (TASK-271). An
         integration can still hold an entity of an input that is gone."""
         command = parse_input(msg)
-        await self._refuse_sub_agent(command.agent_id)
         if await self._agents().get(command.agent_id) is None:
             raise LinkError("agent_not_found", "no agent has this ID")
         if self._inputs is None:
@@ -739,7 +723,6 @@ class LinkComponent:
             and isinstance(sha256, str)
         ):
             raise LinkError(INVALID_MESSAGE, f"output_image needs {', '.join(names)}")
-        await self._refuse_sub_agent(agent_id)
         found = None
         if self._outputs is not None:
             try:
@@ -828,7 +811,6 @@ class LinkComponent:
             raise LinkError(INVALID_MESSAGE, "set_enabled needs agent_id and enabled")
         if self._service is None:
             raise LinkError(NOT_RUNNING, "the link is not running")
-        await self._refuse_sub_agent(agent_id)
         try:
             agent = await self._service.set_enabled(agent_id, enabled)
         except AgentNotFoundError as err:
@@ -844,13 +826,11 @@ class LinkComponent:
 
     async def _hello(self, revision: int = PROTOCOL_REVISION) -> dict[str, Any]:
         assert self._ctx is not None  # noqa: S101 - checked by the caller
-        agents = []
         own: dict[str, str | None] = {}
-        for agent in await self._agents().list_agents():
-            if agent.parent_agent_id is None:
-                agents.append(await self._snapshot(agent, own))
-            else:
-                self._sub_agents.add(agent.id)
+        agents = [
+            await self._snapshot(agent, own)
+            for agent in await self._agents().list_agents()
+        ]
         hello = {
             "type": "hello",
             "protocol": PROTOCOL_VERSION,
@@ -1231,13 +1211,7 @@ class LinkComponent:
             # The integration gets one result for a merge: the one of the head.
             self._suppressed.discard(result.invocation_id)
             return
-        if result.parent_agent_id is not None:
-            self._sub_agents.add(result.agent_id)
-        if (
-            result.dry_run
-            or result.source in REMOVED_SOURCES
-            or result.agent_id in self._sub_agents
-        ):
+        if result.dry_run or result.source in REMOVED_SOURCES:
             return
         finished = datetime.now(UTC).isoformat()
         self._last[result.agent_id] = last_result_data(result, finished)
@@ -1265,12 +1239,7 @@ class LinkComponent:
             for agent_id in [*ids, *await self._own_changed(checks)]:
                 try:
                     agent = await self._agents().get(agent_id)
-                    if agent is not None and agent.parent_agent_id is not None:
-                        self._sub_agents.add(agent_id)
-                        continue
                     if agent is None:
-                        if agent_id in self._sub_agents:
-                            continue
                         self._last.pop(agent_id, None)
                         self._durations.pop(agent_id, None)
                         self._own_sent.pop(agent_id, None)
@@ -1308,10 +1277,10 @@ class LinkComponent:
         """The agents whose harness status is not the one that the link sent
         last."""
         changed = []
-        for agent_id in agent_ids - self._sub_agents:
+        for agent_id in agent_ids:
             try:
                 agent = await self._agents().get(agent_id)
-                if agent is None or agent.parent_agent_id is not None:
+                if agent is None:
                     continue
                 own = await self._own_status(agent)
             except Exception:

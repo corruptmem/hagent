@@ -24,8 +24,7 @@ type InvocationStatus = Literal[
 ]
 type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation", "machine"]
 
-# Sources of design section 9.1. ``parent`` is a message of a parent agent
-# to its sub-agent (task-51.5): the link refuses it. ``chat`` is a message
+# Sources of design section 9.1. ``chat`` is a message
 # from the chat screen of the management UI. Only the chat API makes it: the
 # link refuses it. ``peer`` is a message of a peer agent (task-55): only the
 # peer service makes it, and the link refuses it. ``review`` is a
@@ -35,7 +34,7 @@ type Path = Literal["rule", "agent_turn", "fallback", "code", "conversation", "m
 # service makes it, and the link refuses it.
 # ``input`` is a change of a managed input in HA (TASK-271).
 # ``outside`` is a message of a connected program (TASK-274).
-# Old rows also hold ``test``, ``fork`` and ``operator``: the
+# Old rows also hold ``test``, ``fork``, ``parent`` and ``operator``: the
 # harnesses that made them are removed (TASK-255.3, TASK-255.4).
 SOURCES = frozenset(
     {
@@ -97,9 +96,9 @@ OUTSIDE_KEY = "outside"
 # (TASK-267.2). ``user_id`` in the caller data of the integration is another
 # fact: HA gives that user. No code copies one to the other.
 PERSON_KEY = "person"
-# Sources that the app no longer makes: forks (task-58) and test invocations.
-# Rows of an earlier version keep them.
-REMOVED_SOURCES = frozenset({"fork", "test"})
+# Sources that the app no longer makes: forks (task-58), test invocations and
+# the messages of a parent to its sub-agent. Rows of an earlier version keep them.
+REMOVED_SOURCES = frozenset({"fork", "parent", "test"})
 # Sources that run in a conversation: each one needs a conversation ID.
 CONVERSATION_SOURCES = frozenset({"assist", "chat"})
 
@@ -115,11 +114,6 @@ CANCELLED = "cancelled"
 NO_LAST_RESULT = "no_last_result"
 FALLBACK_ERROR = "fallback_error"
 NOT_RUNNING = "not_running"
-# A sub-agent cannot run (task-51.5): an ancestor is deleted, an ancestor
-# is turned off, or its core passes the current core of an ancestor.
-PARENT_NOT_FOUND = "parent_not_found"
-PARENT_OFF = "parent_off"
-EXCEEDS_PARENT = "exceeds_parent"
 # Fallback reasons (design section 9.7).
 type FallbackReason = Literal[
     "budget",
@@ -332,9 +326,6 @@ class InvocationResult:
     agent_version: int | None = None
     cost_usd: Decimal = Decimal(0)
     dry_run: bool = False
-    # The parent of a sub-agent (task-51.5). The link sends no result event
-    # for a sub-agent.
-    parent_agent_id: str | None = None
     # Status ``coalesced`` (task-57): the invocation that answered this one.
     coalesced_into: str | None = None
     # The source of the invocation.

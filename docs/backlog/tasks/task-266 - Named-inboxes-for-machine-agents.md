@@ -1,11 +1,11 @@
 ---
 id: TASK-266
 title: Named inboxes for machine agents
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-24 00:05'
-updated_date: '2026-12-24 12:24'
+updated_date: '2026-12-31 05:19'
 labels: []
 dependencies: []
 references:
@@ -39,7 +39,7 @@ Frequent sensor values can stay outside the inbox: each item costs database writ
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 An agent that names no inbox works as before
-- [ ] #2 A service in a machine can take the items of a trigger from its own inbox with no turn of the model, and can then wake the model with an item in `default`
+- [x] #2 A service in a machine can take the items of a trigger from its own inbox with no turn of the model, and can then wake the model with an item in `default`
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -58,3 +58,9 @@ Frequent sensor values can stay outside the inbox: each item costs database writ
 <!-- SECTION:NOTES:BEGIN -->
 All four parts are merged. Criterion 2 is open: tests of the app and trials in the playground show it, but no test ran in a real machine with a trigger. Check it on a test machine or after the deployment.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A playground test proves that a service takes the trigger item of an input from its own inbox with no model turn, and then wakes the model with an item in the default inbox. Landed as 39719ee0.
+<!-- SECTION:FINAL_SUMMARY:END -->

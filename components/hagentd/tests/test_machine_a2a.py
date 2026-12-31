@@ -402,7 +402,6 @@ def test_a_machine_sender_needs_no_peer_tool_group() -> None:
     class _Agent:
         definition: Any
         enabled: bool = True
-        parent_agent_id: str | None = None
         name: str = "Sender"
 
     @dataclass
@@ -558,22 +557,11 @@ async def test_a_dot_task_id_reaches_no_port(
     assert _card_requests(a2a_port) == []
 
 
-async def test_agents_lists_no_agent_that_is_off_and_no_sub_agent(env: Env) -> None:
+async def test_agents_lists_no_agent_that_is_off(env: Env) -> None:
     sender, receiver = await _pair(env, port=None)
-    child = await env.machine_agent(name="Child")
-    await _peers(env, sender, send_to=[receiver.id, child.id])
-    # The definition refuses a sub-agent in send_to. An agent that becomes a
-    # sub-agent later stays in the list.
-    await env.h.db.run(
-        lambda c: c.execute(
-            "UPDATE agents SET parent_agent_id = ? WHERE id = ?",
-            (receiver.id, child.id),
-        )
-    )
+    await _peers(env, sender, send_to=[receiver.id])
     _, found = await env.call(sender.id, "GET", "/agents")
     assert [a["agent_id"] for a in found["agents"]] == [receiver.id]
-    got, _ = await env.call(sender.id, "GET", f"/agents/{child.id}")
-    assert got == 404
     await env.h.agents.set_enabled(receiver.id, False)
     _, found = await env.call(sender.id, "GET", "/agents")
     assert found["agents"] == []

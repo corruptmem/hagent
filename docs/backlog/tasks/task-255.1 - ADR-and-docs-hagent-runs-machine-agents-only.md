@@ -1,11 +1,11 @@
 ---
 id: TASK-255.1
 title: 'ADR and docs: hagent runs machine agents only'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-18 22:22'
-updated_date: '2026-12-25 21:11'
+updated_date: '2026-12-31 05:18'
 labels:
   - machine
   - docs
@@ -24,7 +24,7 @@ Record the decision of 2026-12-18 in an ADR. Mark the ADRs that it replaces, for
 <!-- AC:BEGIN -->
 - [x] #1 An accepted ADR states what goes, what stays and why
 - [x] #2 docs/api.md lists no route that the app no longer serves
-- [ ] #3 AGENTS.md and the README files name no removed package or command
+- [x] #3 AGENTS.md and the README files name no removed package or command
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -34,3 +34,9 @@ ADR docs/decisions/2026-12-18-run-machine-agents-only.md written and indexed (80
 
 2026-12-25 backlog review at 6339f742. Criterion 1: ADR 2026-12-18 is accepted and in the index. Criterion 2: a script compared the api/ paths of docs/api.md with the served routes: no removed route is listed as served. Criterion 3 stays open: deploy/machine/README.md still says that code and pipeline agents work as before, and lists the removed reason code app_install.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The ADR, docs/api.md, AGENTS.md and the README files describe the machine-only app. Each path and each mise task that the README files name exists. Landed as a559fa0e after a review.
+<!-- SECTION:FINAL_SUMMARY:END -->

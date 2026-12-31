@@ -74,7 +74,6 @@ STATUS: Final[Mapping[str, int]] = {
     "too_large": 413,
     "rate_limited": 429,
     "peer_not_allowed": 403,
-    "peer_sub_agent": 403,
     "port_closed": 403,
     "port_not_found": 404,
     "peer_off": 409,

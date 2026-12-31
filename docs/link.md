@@ -92,11 +92,7 @@ After the upgrade, the app sends one `hello` message:
   it finds, not from this number.
 - `installation_id` is the ID of the app installation. The config flow uses
   it as the unique ID of the config entry.
-- `agents` holds every live agent, except sub-agents. A **sub-agent** is
-  an agent that another agent created and controls (design section 7.6).
-  It has no HA entities: the link never lists it, sends no `agent` or
-  `result` message for it, and refuses `invoke` and `set_enabled` for it
-  with the error code `agent_not_found`.
+- `agents` holds every live agent.
 - `approval_delivery` (revision 7) lists the approval delivery problems
   (see "Approval delivery"). Since TASK-159 the app always sends an empty
   list.
@@ -138,7 +134,7 @@ user deleted while the link was down.
 | `outputs_withheld` | Revision 2. `true` when the app left out `outputs` for their size (see "Size limits"). Else the field is not there. |
 | `devices` | Revision 6. The complete list of the managed devices of the agent (see "Managed devices"). The app sends it in each snapshot that has `outputs`, and leaves it out when it leaves out `outputs`. |
 | `inputs` | Revision 4. The complete list of the managed inputs of the agent, with their values (see "Managed inputs"). The app leaves the field out when it cannot read the inputs, or when they are too large for the `hello`. |
-| `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself, the budget of each parent agent that pays for its calls (a sub-agent), and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
+| `budgets` | Revision 5. The spent daily budgets that stop the model calls of the agent (TASK-131): the budget of the agent itself and the budget of the installation. An empty list when every budget is free. The app leaves the field out when it cannot read the budgets. See "Spent budgets". |
 | `last_invocation` | Revision 10. The duration of the last finished invocation of the agent, or `null` before the first one (see "Run durations"). The app leaves the field out when it cannot read it. |
 | `last_turn` | Revision 10. Code agents only: the duration of the last conversation turn. The app does not send it since TASK-255.4. |
 | `pins` | Revision 11. The open pins of the agent: `{"open": <count>, "titles": [...]}`, the titles oldest first (see "Open pins"). The app leaves the field out when it cannot read it. |
@@ -1303,8 +1299,8 @@ Revision 4. A managed input changed in HA.
 The app does this:
 
 1. It checks the agent, the key, the value and the rate against the stored
-   spec. It never trusts the integration. A sub-agent and an unknown agent
-   fail with `agent_not_found`. A `unit` that is not the unit of the input
+   spec. It never trusts the integration. An unknown agent
+   fails with `agent_not_found`. A `unit` that is not the unit of the input
    fails with `unit_changed`: the agent changed the unit while the command
    was on its way. The app then stores nothing, and the agent gets no item.
    Two spellings of one unit at one scale are equal (for example `m3` and
@@ -1360,7 +1356,7 @@ Error codes of the link:
 | `unknown_command` | The `type` is not known. |
 | `timeout` | An `invoke` command timed out with `on_timeout: cancel`. |
 | `not_found` | `cancel` found no invocation. |
-| `agent_not_found` | `set_enabled` or `input` found no agent, or `invoke`, `set_enabled` or `input` named a sub-agent. |
+| `agent_not_found` | `set_enabled` or `input` found no agent. |
 | `unknown_input` | `input` named a key that the agent does not have. |
 | `invalid_value` | `input` sent a value that the spec of the input does not permit. |
 | `agent_off` | `input` named an agent that is off. |

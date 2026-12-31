@@ -204,11 +204,6 @@ def check_agent(conn: sqlite3.Connection, agent_id: str) -> Any:
     agent = find_agent(conn, agent_id)
     if agent is None:
         raise StoreError("agent_not_found", "the agent is gone")
-    if agent.parent_agent_id is not None:
-        raise StoreError(
-            "sub_agent",
-            "a sub-agent has no HA entities, so it has no managed outputs",
-        )
     return agent
 
 

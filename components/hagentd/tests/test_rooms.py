@@ -801,22 +801,6 @@ async def _waits_and_then_is_done(rooms: Rooms, room: str, b: Agent) -> None:
     assert await state() == ("done", None)
 
 
-async def test_a_sub_agent_uses_no_room(rooms: Rooms) -> None:
-    a, sub = await _linked(rooms.env, "Ada", "Sub")
-    room = await rooms.agent(a, "POST", "", {"name": "W"}, 201)
-    await rooms.env.db(
-        "UPDATE agents SET parent_agent_id = ? WHERE id = ?", a.id, sub.id
-    )
-    path = f"/{room['id']}/members"
-    refused = await rooms.agent(a, "POST", path, {"agent_id": sub.id}, 403)
-    assert refused["error"]["code"] == "peer_sub_agent"
-    refused = await rooms.person("PUT", f"/{room['id']}/members/{sub.id}", status=409)
-    assert refused["error"]["code"] == "peer_sub_agent"
-    refused = await rooms.agent(sub, "POST", "", {"name": "W"}, 403)
-    assert refused["error"]["code"] == "peer_sub_agent"
-    assert (await rooms.agent(sub, "GET", ""))["rooms"] == []
-
-
 async def test_a_deleted_agent_leaves_and_its_messages_stay(rooms: Rooms) -> None:
     a, b = await _linked(rooms.env, "Ada", "Ben")
     room = (await rooms.agent(a, "POST", "", {"name": "W", "agents": [b.id]}, 201))[

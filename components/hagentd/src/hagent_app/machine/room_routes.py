@@ -35,7 +35,6 @@ type Handler = Callable[[RoomRoutes, web.Request], Awaitable[web.Response]]
 STATUS: Final[Mapping[str, int]] = {
     "peer_not_allowed": 403,
     "peer_not_accepted": 403,
-    "peer_sub_agent": 403,
     "mention_all_not_allowed": 403,
     "peer_not_found": 404,
     "peer_off": 409,

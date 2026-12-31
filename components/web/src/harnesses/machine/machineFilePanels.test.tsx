@@ -312,7 +312,6 @@ describe("/budget (TASK-210.23)", () => {
   const usage = (
     agent: Record<string, number>,
     harness: Record<string, number> = { ...agent, budget_usd: 50 },
-    sub_agents = true,
   ) => ({
     [`${BASE}/usage/today`]: () => ({
       status: 200,
@@ -331,10 +330,9 @@ describe("/budget (TASK-210.23)", () => {
         agent_id: AGENT_ID,
         day: "2026-12-09",
         days: DAYS,
-        sub_agents,
         sources: [
           { kind: "model", name: "p/m‮", calls: 1200, cost_usd: 0.0599 },
-          { kind: "sub_agents", name: null, calls: 1, cost_usd: 0.00001 },
+          { kind: "embeddings", name: null, calls: 1, cost_usd: 0.00001 },
           { kind: "home_assistant", name: null, calls: 3, cost_usd: 0 },
         ],
       },
@@ -374,7 +372,7 @@ describe("/budget (TASK-210.23)", () => {
     ).getAllByRole("listitem");
     expect(rows.map((r) => r.textContent)).toEqual([
       "p/m⟨U+202E⟩1,200 calls0.0599",
-      "Sub-agents1 call<0.0001",
+      "Embeddings1 call<0.0001",
       "Home Assistant3 calls0",
     ]);
   });
@@ -526,7 +524,6 @@ describe("/budget (TASK-210.23)", () => {
         usage(
           { spent_usd: spent, reserved_usd: held, budget_usd: 0.5 },
           { spent_usd: all, reserved_usd: 0, budget_usd: allBudget },
-          false,
         ),
         own(daily),
       );
@@ -538,40 +535,6 @@ describe("/budget (TASK-210.23)", () => {
       const help = /a higher budget/;
       if (allBudget === 5) expect(note).not.toHaveTextContent(help);
       expect(await panel.findByText("Last 7 days")).toBeVisible();
-      expect(panel.queryByText(/with its sub-agents/)).toBeNull();
-      expect(
-        panel.queryByRole("button", { name: "About Last 7 days" }),
-      ).toBeNull();
-    },
-  );
-
-  it("tells that the numbers hold the sub-agents", async () => {
-    app(usage({ spent_usd: 0.06, reserved_usd: 0, budget_usd: 0.25 }));
-    const { panel } = await open("budget", "Budget");
-    // TASK-231.9: a toggletip, not a line under the spend.
-    const about = await panel.findByRole("button", {
-      name: "About Last 7 days",
-    });
-    expect(panel.queryByText(/with its sub-agents/)).toBeNull();
-    await userEvent.click(about);
-    expect(await screen.findByText(/with its sub-agents/)).toBeVisible();
-  });
-
-  it.each([true, false])(
-    "tells in /report that sub-agents are not in it: %s",
-    async (has) => {
-      const none = { spent_usd: 0, reserved_usd: 0, budget_usd: 1 };
-      const { calls } = app(usage(none, none, has));
-      renderApp(`/agents/${AGENT_ID}/chat?view=report`);
-      await screen.findByRole("heading", { name: "Cost by day" });
-      await waitFor(() => {
-        expect(calls.map((c) => c.path)).toContain(`${BASE}/usage/week`);
-      });
-      if (has)
-        expect(
-          await screen.findByText(/^Without the sub-agents/),
-        ).toBeVisible();
-      else expect(screen.queryByText(/^Without the sub-agents/)).toBeNull();
     },
   );
 

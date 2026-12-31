@@ -275,14 +275,14 @@ async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
                     "max_input_usd_per_mtok": 1,
                 }
             ],
-            "max_chain_depth": 4,
+            "max_outputs": 4,
         },
         wake_up={"min_interval_seconds": 7200, "note": "Check the pipeline."},
     )
     d = agent["definition"]
     assert d["skills"] == [{"name": "heating-review", "version": 2}]
     assert "models" not in d["guardrails"]
-    assert d["guardrails"]["max_chain_depth"] == 4
+    assert d["guardrails"]["max_outputs"] == 4
     status, again = await api.put(
         agent, guardrails__models=[{"provider": "acme", "model": "x"}]
     )

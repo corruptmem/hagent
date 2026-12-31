@@ -518,8 +518,8 @@ invocations. It holds one runtime registry (`router.harnesses`). It binds
 one `Harness` object for each kind. For each invocation, the router:
 
 1. reads the agent and asks its harness for a refusal (`refusal`);
-2. runs the surface checks: agent off, peer link, sub-agent bounds;
-3. starts the invocation guard and marks the row running;
+2. runs the surface checks: agent off and peer link;
+3. marks the row running;
 4. hands the invocation to the harness (`run`), with a `HarnessRun`.
 
 `HarnessRun` is the surface side of one invocation. The harness ends the
@@ -905,22 +905,23 @@ The app enforces the guardrails of the core outside the agent.
 TASK-255.3 removed the guardrails of the handlers and the automatic rollback
 of pipeline changes.
 
-### 7.6 Sub-agents
+### 7.6 Old rows with a parent
 
-A **sub-agent** was an agent that another agent created and controlled.
-TASK-255.3 removed the tools and the handlers that used sub-agents. No
-harness makes a sub-agent now. These parts stay for stored data:
+The removed pipeline harness let an agent create a **sub-agent**: an agent
+with a parent. TASK-255.3 removed all code for sub-agents. These rules apply
+to a database that holds such a row:
 
-- The column `agents.parent_agent_id` names the parent. The parents above an
-  agent are its **ancestors**.
-- `agents/bounds.py` keeps the core of a sub-agent inside the core of each
-  ancestor. Section 8 ("Sub-agents") gives the rules for the HA scope.
-- The spend of a sub-agent counts toward the budget of each ancestor.
-- A delete of an agent deletes its sub-agents too.
+- The column `agents.parent_agent_id` stays. The app reads it only to delete
+  an agent.
+- Each old row with a parent has the kind `pipeline`. No harness runs this
+  kind. So the agent cannot run, and it has no effect on a budget.
+- `GET api/agents` lists the row in `unsupported`, with the other rows of a
+  removed kind. The operator can delete it.
+- A delete of the parent deletes the row too.
 
 ### 7.7 Peer messages
 
-A **peer** is another top-level agent: not a sub-agent, and not the agent
+A **peer** is another agent, not the agent
 itself (ADR 2026-11-24, task-55). A **peer message** is a short text (at
 most 4000 characters) from a sender agent to a receiver agent. It starts a
 new invocation of the receiver with the source `peer`. Nothing waits: the
@@ -933,8 +934,8 @@ to, with a message of its own.
 `peers.send_to` and `peers.accept_from`. A message goes out only when the
 core of the sender lists the receiver in `send_to` and the core of the
 receiver lists the sender in `accept_from`. The agents store refuses an ID
-that names no agent (`peer_not_found`), the agent itself (`peer_self`) or
-a sub-agent (`peer_sub_agent`). It accepts the ID of a deleted agent, so
+that names no agent (`peer_not_found`) or the agent itself (`peer_self`).
+It accepts the ID of a deleted agent, so
 that a restore of an old version works. The definition view shows such an
 ID in place of an agent name.
 
@@ -944,7 +945,7 @@ stable code. A refused message submits nothing, so it costs nothing.
 
 | Check | Code |
 |---|---|
-| The sender is a live top-level agent that is on, and its current core turns on the `peer` group. A running turn keeps its snapshot, so this check lets the user stop it. | `peer_sub_agent`, `peer_not_found`, `peer_off`, `tool_off` |
+| The sender is a live agent that is on, and its current core turns on the `peer` group. A running turn keeps its snapshot, so this check lets the user stop it. | `peer_not_found`, `peer_off`, `tool_off` |
 | The `send_to` list of the sender names the receiver, by ID or name. | `peer_not_allowed` |
 | The receiver is a live agent and is on. | `peer_not_found`, `peer_off` |
 | The `accept_from` list of the receiver names the sender. | `peer_not_accepted` |
@@ -998,7 +999,6 @@ The receiver invocation is independent of the sender:
 
 **Tools.** The `peer` tool group (section 8) has `peer.list` and
 `peer.send`. It is off by default. An agent receives messages without it.
-A sub-agent never has the group or the lists (section 7.6).
 
 **Timeline.** The chat timeline of the receiver shows each peer message
 with its sender and text. The timeline of the sender shows each message
@@ -1057,7 +1057,7 @@ cases:
 
 **Invite.** An agent adds a peer only with links in both directions between the
 peer and each agent of the room. The grant of a member does not replace these
-links. A person can add each top-level agent, also an agent that is off.
+links. A person can add each agent, also an agent that is off.
 
 **Checks of a post.** One database transaction checks the post and stores the
 message with its mentions. The store reads the links again for each post. A
@@ -1139,7 +1139,6 @@ room, so it says nothing about other rooms.
 | The last agent leaves | The room stays for the people. |
 | A person copies an agent | The copy has a new ID and is in no room. |
 | A person restores a version | The agent stays a member. The lists of the restored version apply at once. |
-| A sub-agent uses a room | `peer_sub_agent`. Nobody can add a sub-agent. |
 
 **Retention.** The app deletes a message after 90 days. A room keeps at most the
 newest 10,000 messages, and the messages of the last hour. The app deletes a room
@@ -1263,7 +1262,6 @@ operator gives each right apart:
 - `admin` includes each right. A definition with `admin` names none of them.
 - An agent can ask for `view`, `run` and `propose` with a harness request. Only
   the operator gives `change`.
-- The rights of a sub-agent stay inside the rights of its parent.
 - No agent can delete an automation.
 
 `docs/design-machine.md` section 5.17 gives the routes and the write.
@@ -1488,27 +1486,6 @@ follows the old rules of the list: a first control with no service gets
 `allow` sets `any: false` (the old empty list got entries). The undo of a
 grant refuses a level rise of the old model with `conflict`. TASK-248.2
 maps the request itself to the new model.
-
-**Sub-agents.** The read scope of a sub-agent must be inside the read and
-the control scope of the parent. Its control scope must be inside the
-control scope of the parent. `any` needs `any` in the parent. For `allow`:
-
-- A domain wildcard needs `any` or the same wildcard in the parent. It is
-  never permitted for an indirect domain.
-- An exact name of an indirect service needs the same exact name in the
-  parent `allow`.
-- An exact name of a direct service passes when the parent `allow` names
-  it or the parent has `any`. An exact name also permits a call with no
-  target or on another domain. This keeps most stored sub-agents of the
-  old model working: an empty old list of the parent permitted each
-  direct name of the child. One stored pair still fails: a parent at
-  `control` with a services list and outputs, and a child with outputs
-  and no list. The child converts to `any: true`, and the parent has
-  `any: false`. The router refuses each invocation of such a child with
-  `exceeds_parent`. TASK-248.2 handles this pair.
-- A name in the built-in allowlist of data-only services passes when the
-  parent has the read path for it: a read or control target, and, with a
-  control target, `services` that permit it.
 
 **Enforcement.** The app has administrator access to HA. HA tokens have no
 fine-grained scopes. The runtime therefore checks every tool call against
@@ -1843,7 +1820,7 @@ section 5.1). Section 16 describes the adapter of the app.
   - `guardrails.max_outputs` limits the number of outputs and managed inputs
     together (default 100).
     `guardrails.max_output_changes` limits the value changes in 60 s
-    (default 120, TASK-241.5). A sub-agent has no outputs.
+    (default 120, TASK-241.5).
   - The app stores each value, the time of its last change and the time of
     its last write (`last_confirmed`). A write of an unchanged value is a
     confirmation: it changes no HA state.
@@ -2228,9 +2205,7 @@ Terms:
 - **Agent skill**: a skill that an agent of a removed harness wrote. No
   agent can write a new one.
 - **Owner chain**: the owners whose skills an agent sees, in this order:
-  the shared library, the ancestors of the agent from the top parent down,
-  and the agent itself. The ancestors are the parents of a sub-agent
-  (section 7.6). An agent with no parent has no ancestors.
+  the shared library, then the agent itself.
 - **Attached skills**: the skills that the definition names in `skills`.
   The app puts them into the machine of the agent.
 
@@ -2252,7 +2227,7 @@ until the operator promotes or deletes them.
 **Visibility.** An agent sees the skills of each owner in its owner chain,
 and no other skills. A name resolves down the chain, and the first owner
 with the name wins. So a shared skill wins over an agent skill with the same
-name, and a parent's skill wins over a sub-agent's skill.
+name.
 
 **Sources.** The `source` of a skill is one of:
 
@@ -2727,8 +2702,6 @@ keys to HA and never writes them to logs.
   shows the reason. The programs of the agent go on.
 - The harness has a daily budget too (TASK-208.4). It covers all agents of
   that harness. The meter refuses a call with no agent and no harness.
-- The spend of a sub-agent counts toward the budget of each ancestor
-  (section 7.6).
 - A peer message runs on the budget of the receiver. A depth limit and an
   hourly limit for each pair bound message loops, and a refused message
   costs nothing (section 7.7).

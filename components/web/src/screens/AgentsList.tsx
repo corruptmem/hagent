@@ -55,7 +55,6 @@ import {
   BUDGET_TEXT,
   PIN_TEXT,
   ROOMS_TEXT,
-  SUB_AGENTS,
 } from "../help";
 
 const features = tableFeatures({
@@ -71,70 +70,7 @@ function sortMark(sorted: false | "asc" | "desc"): string {
   return "";
 }
 
-/** The sub-agents of each agent that has some (task-51.5). */
-type Children = Map<string, AgentSummary[]>;
-
-function childrenOf(agents: AgentSummary[]): Children {
-  const ids = new Set(agents.map((a) => a.id));
-  const found: Children = new Map();
-  for (const agent of agents) {
-    const parent = agent.parent_agent_id;
-    if (parent && ids.has(parent)) {
-      const list = found.get(parent) ?? [];
-      list.push(agent);
-      found.set(parent, list);
-    }
-  }
-  for (const list of found.values()) {
-    list.sort((a, b) => a.name.localeCompare(b.name));
-  }
-  return found;
-}
-
-/** The count of the sub-agents below an agent, at each depth. */
-function countBelow(id: string, tree: Children): number {
-  return (tree.get(id) ?? []).reduce(
-    (sum, child) => sum + 1 + countBelow(child.id, tree),
-    0,
-  );
-}
-
-/** The sub-agents below an agent, as a nested list of links. */
-function SubAgentTree({
-  agent,
-  tree,
-}: {
-  agent: AgentSummary;
-  tree: Children;
-}) {
-  const list = tree.get(agent.id);
-  if (!list) return null;
-  return (
-    <ul className="agent-tree" aria-label={SUB_AGENTS.treeLabel(agent.name)}>
-      {list.map((child) => (
-        <li key={child.id}>
-          <Link
-            to="/agents/$agentId/chat"
-            params={{ agentId: child.id }}
-            search={{}}
-          >
-            {child.name}
-          </Link>{" "}
-          <StatusChip tone="info" title={SUB_AGENTS.title}>
-            {SUB_AGENTS.mark}
-          </StatusChip>
-          {child.enabled ? null : (
-            <>
-              {" "}
-              <StatusChip>{SUB_AGENTS.off}</StatusChip>
-            </>
-          )}
-          <SubAgentTree agent={child} tree={tree} />
-        </li>
-      ))}
-    </ul>
-  );
-}
+const NO_AGENTS: AgentSummary[] = [];
 
 /** The kind and the state of an agent as chips below its name (TASK-73). */
 function AgentChips({ agent }: { agent: AgentSummary }) {
@@ -236,9 +172,7 @@ function NoAgents() {
 
 /** The agents list: create, copy, turn on or off, and delete.
  *
- * The table lists the agents that the user or the app created. Each row
- * shows the sub-agents below the agent as a tree (task-51.5); their parent
- * agent manages them.
+ * The table lists the agents that the user or the app created.
  *
  * On a phone, the agents and the rooms are a list of chats (TASK-267.3), and the
  * table is in a closed section below it. On a wide window, the rooms are an own
@@ -278,7 +212,6 @@ export function AgentsList() {
     onError,
   });
 
-  const children = useMemo(() => childrenOf(agents.data ?? []), [agents.data]);
   // The cost of each agent today (task-56). The list works without it.
   const cost = useQuery(costQuery(1, ""));
   // Without the data of the newest load, the list does not say "$0" or an
@@ -333,12 +266,6 @@ export function AgentsList() {
     () => new Map((chats.data ?? []).map((c) => [c.agent_id, c.unread])),
     [chats.data],
   );
-  const topLevel = useMemo(() => {
-    const ids = new Set((agents.data ?? []).map((a) => a.id));
-    return (agents.data ?? []).filter(
-      (a) => !a.parent_agent_id || !ids.has(a.parent_agent_id),
-    );
-  }, [agents.data]);
 
   // Stable columns keep the cell elements mounted between renders.
   const columns = useMemo(
@@ -374,20 +301,11 @@ export function AgentsList() {
                 {info.getValue()}
               </Link>
               <UnreadBadge count={unread.get(info.row.original.id) ?? 0} />
-              {info.row.original.parent_agent_id ? (
-                <>
-                  {" "}
-                  <StatusChip tone="info" title={SUB_AGENTS.title}>
-                    {SUB_AGENTS.mark}
-                  </StatusChip>
-                </>
-              ) : null}
               <AgentChips agent={info.row.original} />
               <PinMarker
                 agentId={info.row.original.id}
                 count={pinned.get(info.row.original.id) ?? 0}
               />
-              <SubAgentTree agent={info.row.original} tree={children} />
             </>
           ),
         }),
@@ -472,13 +390,13 @@ export function AgentsList() {
           ),
         }),
       ]),
-    [toggle, copy, children, today, costKnown, budgets, pinned, unread],
+    [toggle, copy, today, costKnown, budgets, pinned, unread],
   );
 
   const table = useTable({
     features,
     columns,
-    data: topLevel,
+    data: agents.data ?? NO_AGENTS,
     initialState: { sorting: [{ id: "name", desc: false }] },
   });
 
@@ -611,9 +529,6 @@ export function AgentsList() {
             Delete <strong>{deleting.name}</strong>? Its versions stay in the
             history.
           </p>
-          {countBelow(deleting.id, children) > 0 ? (
-            <p>{AGENTS_TEXT.subAgentsGo(countBelow(deleting.id, children))}</p>
-          ) : null}
         </Dialog>
       ) : null}
       {agents.isPending ? (

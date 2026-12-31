@@ -5,18 +5,14 @@ Terms:
 - **Shared skill**: a skill of the shared library. The operator owns it.
   Every agent can see it. No agent can change it.
 - **Agent skill**: a skill that an agent wrote with ``skill.write``. The
-  agent and its sub-agents can see it. Only the agent can change it.
-- **Owner chain** of an agent: the shared library, then the ancestors of
-  the agent from the top parent down, then the agent itself. An agent sees
-  the skills of each owner in its chain, and no other skills.
-- **Lineage**: the source of the ancestors of an agent. Sub-agents
-  (task-51.5) set it. Without it, an agent has no ancestors.
+  agent can see it. Only the agent can change it.
+- **Owner chain** of an agent: the shared library, then the agent itself. An
+  agent sees the skills of each owner in its chain, and no other skills.
 
 Name resolution goes down the owner chain, and the first owner with the
-name wins. So a shared skill wins over an agent skill with the same name,
-and a parent's skill wins over a sub-agent's skill. An agent cannot write a
-skill with a name that an earlier owner in its chain uses. These two rules
-stop an agent from replacing a skill that the operator or a parent chose.
+name wins. So a shared skill wins over an agent skill with the same name. An
+agent cannot write a skill with a name that the shared library uses. These two
+rules stop an agent from replacing a skill that the operator chose.
 """
 
 from __future__ import annotations
@@ -27,7 +23,7 @@ import json
 import logging
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -72,14 +68,12 @@ MAX_QUERY = 500
 # The CPU time of the scan of one preview, for all its files.
 SCAN_SECONDS = 4.0
 
-type Lineage = Callable[[str], Awaitable[Sequence[str]]]
-
 
 @dataclass(frozen=True, slots=True)
 class VisibleSkill:
     """A skill that an agent can see, and how it relates to the agent.
 
-    ``relation`` is ``shared``, ``parent`` (an ancestor owns it) or ``own``.
+    ``relation`` is ``shared`` or ``own``.
     """
 
     skill: Skill
@@ -163,7 +157,7 @@ def _fetch_error(err: FetchError) -> SkillError:
 class SkillLibrary:
     """The skill library: storage rules, visibility and imports."""
 
-    def __init__(  # noqa: PLR0913 - one argument for each source
+    def __init__(
         self,
         db: Database,
         *,
@@ -171,7 +165,6 @@ class SkillLibrary:
         http: HttpFetcher | None = None,
         git: GitFetcher | None = None,
         github: GitHubClient | None = None,
-        lineage: Lineage | None = None,
     ) -> None:
         self._db = db
         self._events = events
@@ -182,7 +175,6 @@ class SkillLibrary:
         # The names of the shared skills, for the checks of a definition and
         # of the settings. ``None`` before the first read.
         self._shared: frozenset[str] | None = None
-        self.lineage = lineage
 
     def _publish(self, action: str, skill_id: str) -> None:
         if self._events is not None:
@@ -216,13 +208,7 @@ class SkillLibrary:
 
     async def owner_chain(self, agent_id: str) -> list[str | None]:
         """The owners whose skills the agent sees, in resolution order."""
-        ancestors: Sequence[str] = ()
-        if self.lineage is not None:
-            ancestors = await self.lineage(agent_id)
-        chain: list[str | None] = [None]
-        chain += [a for a in reversed(list(ancestors)) if a != agent_id]
-        chain.append(agent_id)
-        return chain
+        return [None, agent_id]
 
     async def visible(self, agent_id: str) -> list[VisibleSkill]:
         """The skills that the agent sees: one for each name, sorted by name."""
@@ -746,9 +732,7 @@ def _warnings(doc: SkillDoc) -> list[dict[str, Any]]:
 def _relation(skill: Skill, agent_id: str) -> str:
     if skill.owner_agent_id is None:
         return "shared"
-    if skill.owner_agent_id == agent_id:
-        return "own"
-    return "parent"
+    return "own"
 
 
 def _parse(text: str, files: Mapping[str, str] | None) -> SkillDoc:

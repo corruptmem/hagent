@@ -85,7 +85,6 @@ describe("the permissions of a change of a definition", () => {
     const found = compare(
       ["budget.daily_usd", 1, 5],
       ["guardrails.max_ha_changes", 10, null],
-      ["guardrails.max_model_calls", null, 3],
       ["guardrails.output_keys", ["a_*"], []],
       ["guardrails.output_platforms", [], ["sensor"]],
       ["machine.limits.memory_mib", 512, null],
@@ -96,9 +95,9 @@ describe("the permissions of a change of a definition", () => {
       "Maximum HA changes per minute: 10 → No limit",
       "Each output key",
     ]);
-    expect(found.gone).toEqual([
-      "Maximum handler model calls per call: No limit → 3",
-      "Each output platform",
+    expect(found.gone).toEqual(["Each output platform"]);
+    expect(compare(["guardrails.max_ha_changes", null, 3]).gone).toEqual([
+      "Maximum HA changes per minute: No limit → 3",
     ]);
     // The app does not say which value the machine settings have.
     expect(found.changed).toEqual(["Memory (MiB): 512 → Machine settings"]);
