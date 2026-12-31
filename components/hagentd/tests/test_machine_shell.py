@@ -11,6 +11,8 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
+import socket
 import stat
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
@@ -24,6 +26,7 @@ from hagent_app.machine.allowlist import (
     BIN_DEVICE,
     CHANNEL_DEVICE,
     EGRESS_DEVICE,
+    IPC_DEVICE,
     RAW_SECCOMP,
     ROOT_DEVICE,
     RUN_DEVICE,
@@ -33,6 +36,8 @@ from hagent_app.machine.allowlist import (
     check_create,
     check_devices,
     check_patch,
+    folder_devices,
+    ipc_device,
     paths_for,
 )
 from hagent_app.machine.check import check
@@ -47,10 +52,12 @@ from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import (
     FILTER_RESTART,
+    Machine,
     MachineError,
     Machines,
     machine_name,
 )
+from hagent_app.machine.metadata import write_set
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.images import TEST_IMAGE
 
@@ -296,6 +303,7 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
     assert data["profiles"] == []
     assert set(data["devices"]) == {
         "root",
+        "hagent-ipc",
         "hagent-bin",
         "hagent-run",
         "hagent-channel",
@@ -313,25 +321,25 @@ async def test_provision_builds_a_machine_without_profile_or_nic(shell: Shell) -
     assert root["size"] == f"{(10 * 1024 + 512) * MIB}B"
     channel_dir = shell.config.channel_dir(machine.name)
     assert channel_dir.is_dir()
-    # One mount entry: the channel directory, read-only, at /hagent/ipc. No
-    # tmpfs on /run (TASK-256).
-    assert config["raw.lxc"] == (
-        f"lxc.mount.entry = {channel_dir} hagent/ipc none "
-        "bind,ro,optional,create=dir 0 0\n"
-    )
+    # Each folder is a locked read-only disk device in its only form (TASK-259).
+    assert "raw.lxc" not in config
+    assert data["devices"]["hagent-ipc"] == {
+        "type": "disk",
+        "source": str(channel_dir),
+        "path": "/hagent/ipc",
+        "readonly": "true",
+    }
     assert data["devices"]["hagent-bin"] == {
         "type": "disk",
         "source": str(shell.config.bin_dir),
         "path": "/hagent/bin",
         "readonly": "true",
-        "shift": "true",
     }
     assert data["devices"]["hagent-run"] == {
         "type": "disk",
         "source": str(shell.config.meta_dir(machine.name)),
         "path": "/hagent/run",
         "readonly": "true",
-        "shift": "true",
     }
     # The env file is there before the first start.
     env = shell.config.meta_dir(machine.name) / "env"
@@ -569,10 +577,10 @@ async def test_start_stop_and_remove(shell: Shell) -> None:
     assert (await machines.start("a1")).grew is False
     assert await machines.state("a1") == "running"
     # Only host root and the machine may reach the channel socket (review
-    # S4): each user may pass channels/, only the owner enters the
-    # directory of the machine.
+    # S4): each user may pass both directories, only host root writes there,
+    # and the mode of the socket keeps the others out.
     assert shell.config.channels_dir.stat().st_mode & 0o777 == 0o711
-    assert os.stat(machine.paths.channel_dir).st_mode & 0o777 == 0o700  # noqa: PTH116
+    assert os.stat(machine.paths.channel_dir).st_mode & 0o777 == 0o710  # noqa: PTH116
     # A second start and a second stop are no errors.
     await machines.start("a1")
     await machines.stop("a1")
@@ -795,17 +803,17 @@ def _old_raw_lxc(paths: MachinePaths) -> str:
 
 def _assert_new_layout(shell: Shell, name: str) -> None:
     data = shell.fake.instances[name]
-    paths = paths_for(shell.config, name)
-    assert data["config"]["raw.lxc"] == paths.raw_lxc()
+    folders = folder_devices(paths_for(shell.config, name))
+    assert "raw.lxc" not in data["config"]
     assert set(data["devices"]) == {
         ROOT_DEVICE,
+        IPC_DEVICE,
         BIN_DEVICE,
         RUN_DEVICE,
         CHANNEL_DEVICE,
         EGRESS_DEVICE,
     }
-    assert data["devices"][RUN_DEVICE]["path"] == "/hagent/run"
-    assert data["devices"][BIN_DEVICE]["path"] == "/hagent/bin"
+    assert {k: data["devices"][k] for k in folders} == folders
 
 
 def test_the_allowlist_refuses_the_old_layout(shell: Shell) -> None:
@@ -821,31 +829,28 @@ def test_the_allowlist_refuses_the_old_layout(shell: Shell) -> None:
             check_patch({"devices": {name: device}}, paths, shell.config)
         with pytest.raises(ForbiddenConfigError):
             check_devices({name: device}, paths)
-    for writable in (BIN_DEVICE, RUN_DEVICE):
-        device = {**_device_of(paths, writable), "readonly": "false"}
-        with pytest.raises(ForbiddenConfigError):
-            check_patch({"devices": {writable: device}}, paths, shell.config)
+    for name in (IPC_DEVICE, BIN_DEVICE, RUN_DEVICE):
+        check_patch({"devices": {name: _device_of(paths, name)}}, paths, shell.config)
+        for change in ({"readonly": "false"}, {"shift": "true"}, {"source": "/"}):
+            device = {**_device_of(paths, name), **change}
+            with pytest.raises(ForbiddenConfigError):
+                check_patch({"devices": {name: device}}, paths, shell.config)
     run_hagent = (
         f"lxc.mount.entry = {paths.channel_dir} run/hagent none "
         "bind,ro,create=dir 0 0\n"
     )
-    writable_ipc = paths.raw_lxc().replace("bind,ro,", "bind,")
-    assert writable_ipc != paths.raw_lxc()
-    for text in (_old_raw_lxc(paths), run_hagent, writable_ipc):
+    for text in (_old_raw_lxc(paths), run_hagent, paths.former_raw_lxc()):
         with pytest.raises(ForbiddenConfigError):
             check_patch({"config": {"raw.lxc": text}}, paths, shell.config)
 
 
 def _device_of(paths: MachinePaths, name: str) -> dict[str, str]:
-    source = paths.bin_dir if name == BIN_DEVICE else paths.meta_dir
-    path = "/hagent/bin" if name == BIN_DEVICE else "/hagent/run"
-    return {
-        "type": "disk",
-        "source": source,
-        "path": path,
-        "readonly": "true",
-        "shift": "true",
-    }
+    source, path = {
+        IPC_DEVICE: (paths.channel_dir, "/hagent/ipc"),
+        BIN_DEVICE: (paths.bin_dir, "/hagent/bin"),
+        RUN_DEVICE: (paths.meta_dir, "/hagent/run"),
+    }[name]
+    return {"type": "disk", "source": source, "path": path, "readonly": "true"}
 
 
 @pytest.mark.parametrize("name", ["hagent-opt", "hagent-meta"])
@@ -868,7 +873,9 @@ async def test_a_removal_refuses_an_edited_raw_lxc(shell: Shell, legacy: bool) -
     machine = await shell.machines.provision("a1")
     config = shell.fake.instances[machine.name]["config"]
     config["raw.lxc"] = (
-        _old_raw_lxc(machine.paths) if legacy else machine.paths.raw_lxc().rstrip()
+        _old_raw_lxc(machine.paths)
+        if legacy
+        else machine.paths.former_raw_lxc().rstrip()
     )
     shell.fake.requests.clear()
     with pytest.raises(ForbiddenConfigError, match=r"raw\.lxc"):
@@ -895,7 +902,7 @@ async def test_a_restore_repairs_mounts_and_removes_retired_ports(shell: Shell) 
     """A version can lack the disk devices after a failed start."""
     machine = await shell.machines.provision("a1")
     devices = shell.fake.instances[machine.name]["devices"]
-    for name in (BIN_DEVICE, RUN_DEVICE, EGRESS_DEVICE):
+    for name in (IPC_DEVICE, BIN_DEVICE, RUN_DEVICE, EGRESS_DEVICE):
         devices.pop(name)
     devices["hagent-port-agui"] = {
         "type": "proxy",
@@ -933,6 +940,223 @@ async def test_the_start_fallback_keeps_hagent_run_when_it_can(
     devices = shell.fake.instances[machine.name]["devices"]
     assert BIN_DEVICE not in devices
     assert RUN_DEVICE in devices
+
+
+@pytest.mark.parametrize("blocked", [IPC_DEVICE, BIN_DEVICE, RUN_DEVICE])
+async def test_one_blocked_folder_does_not_take_the_others_away(
+    shell: Shell, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    """TASK-259: after a start without the folders, each one that Incus can
+    mount comes back at once."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    machine = await shell.machines.provision("a1")
+    shell.fake.blocked_devices.add(blocked)
+    assert (await shell.machines.start("a1")).started
+    devices = shell.fake.instances[machine.name]["devices"]
+    assert folder_devices(machine.paths).keys() - devices.keys() == {blocked}
+    # The app tries each folder: one that is still blocked stops no other one.
+    del devices[BIN_DEVICE if blocked != BIN_DEVICE else RUN_DEVICE]
+    with pytest.raises(IncusError, match=blocked):
+        await shell.machines.mount_metadata("a1")
+    assert folder_devices(machine.paths).keys() - devices.keys() == {blocked}
+
+
+# ------------------------------------------------- the mounts before TASK-259
+
+
+def _give_former_mounts(shell: Shell, paths: MachinePaths) -> dict[str, Any]:
+    instance = shell.fake.instances[paths.machine]
+    instance["config"]["raw.lxc"] = paths.former_raw_lxc()
+    instance["devices"].pop(IPC_DEVICE, None)
+    instance["devices"] |= {
+        name: {**folder_devices(paths)[name], "source": source, "shift": "true"}
+        for name, source in (
+            (BIN_DEVICE, paths.former_bin_dir),
+            (RUN_DEVICE, paths.former_meta_dir),
+        )
+    }
+    return instance
+
+
+async def test_a_former_machine_gets_the_mounts_at_its_next_start(
+    shell: Shell,
+) -> None:
+    """One request replaces the mount with the device, at the next start of the
+    machine."""
+    machine = await shell.machines.provision("a1")
+    await shell.machines.start("a1")
+    instance = _give_former_mounts(shell, machine.paths)
+    await shell.machines.start("a1")
+    await shell.machines.mount_metadata("a1")
+    assert instance["config"]["raw.lxc"] == machine.paths.former_raw_lxc()
+    assert IPC_DEVICE not in instance["devices"]
+    # The two other folders change at once.
+    assert "shift" not in str(instance["devices"])
+    # The machine does not have all present mounts yet, so it needs a restart.
+    assert shell.machines.restart_needed == {"a1"}
+    await shell.machines.get("a1")
+    assert shell.machines.restart_needed == {"a1"}
+    await shell.machines.stop("a1")
+    _give_former_mounts(shell, machine.paths)
+    shell.fake.requests.clear()
+    await shell.machines.start("a1")
+    _assert_new_layout(shell, machine.name)
+    assert shell.machines.restart_needed == set()
+    await shell.machines.get("a1")
+    assert shell.machines.restart_needed == set()
+    assert [w[0] for w in shell.fake.writes()] == ["PATCH", "PUT"]
+
+
+async def test_the_app_replaces_a_former_folder_until_it_works(shell: Shell) -> None:
+    """TASK-259: an error of Incus does not leave the device of an
+    earlier app in place. A folder that is only missing gets one try."""
+    machine = await shell.machines.provision("a1")
+    await shell.machines.start("a1")
+    instance = _give_former_mounts(shell, machine.paths)
+    shell.fake.blocked_devices.add(BIN_DEVICE)
+    for _ in range(2):
+        with pytest.raises(IncusError, match=BIN_DEVICE):
+            await shell.machines.mount_metadata("a1")
+        assert instance["devices"][BIN_DEVICE]["shift"] == "true"
+    assert "shift" not in instance["devices"][RUN_DEVICE]
+    shell.fake.blocked_devices.clear()
+    await shell.machines.start("a1")
+    assert await shell.machines.mount_metadata("a1")
+    assert "shift" not in str(instance["devices"])
+    assert not await shell.machines.mount_metadata("a1")
+
+
+async def test_a_start_ends_when_incus_keeps_the_former_mounts(shell: Shell) -> None:
+    """TASK-259: no machine starts with the mounts of an earlier
+    app."""
+    machine = await shell.machines.provision("a1")
+    instance = _give_former_mounts(shell, machine.paths)
+    shell.fake.refused_config.add("raw.lxc")
+    with pytest.raises(IncusError):
+        await shell.machines.start("a1")
+    assert instance["status"] == "Stopped"
+    shell.fake.refused_config.clear()
+    await shell.machines.start("a1")
+    _assert_new_layout(shell, machine.name)
+
+
+async def test_the_app_never_uses_the_folders_of_an_earlier_app(shell: Shell) -> None:
+    """TASK-259: the app has its own new folders. It writes nothing into the folders
+    of an earlier app and follows no link there."""
+    machine = await shell.machines.provision("a1")
+    paths = machine.paths
+    outside = Path(shell.config.root_dir) / "outside"
+    outside.mkdir()
+    former = [Path(paths.former_bin_dir), Path(paths.former_meta_dir)]
+    for folder in former:
+        folder.mkdir(parents=True)
+        (folder / "env").write_bytes(b"\xff\xfe")
+        (folder / ".data").symlink_to(outside)
+    before = [sorted(p.name for p in f.iterdir()) for f in former]
+    _give_former_mounts(shell, paths)
+    write_tools(shell.config.bin_dir)
+    await shell.machines.start("a1")
+    write_set(shell.machines.prepare_metadata("a1"), {"brief.md": "new"})
+    assert [sorted(p.name for p in f.iterdir()) for f in former] == before
+    assert (former[1] / "env").read_bytes() == b"\xff\xfe"
+    assert list(outside.iterdir()) == []
+    assert (Path(paths.meta_dir) / "env").read_text() == env_text()
+    # A delete of the agent takes its two folders away, and follows no link.
+    (outside / "keep").write_text("mine")
+    await shell.machines.remove("a1")
+    assert not former[1].exists()
+    assert not shell.config.meta_dir(machine.name).exists()
+    assert (outside / "keep").exists()
+
+
+@pytest.mark.parametrize("damage", ["bytes", "mode", "link", "fifo", "long"])
+def test_the_app_repairs_a_damaged_env_file(tmp_path: Path, damage: str) -> None:
+    """TASK-259: a file with a wrong content, type or mode does not
+    stop a start and does not stay."""
+    path, other = tmp_path / "env", tmp_path / "other"
+    other.write_text(env_text())
+    other.chmod(0o644)
+    if damage == "bytes":
+        path.write_bytes(b"\xff\xfe")
+    elif damage == "mode":
+        path.write_text(env_text())
+        path.chmod(0o600)
+    elif damage == "link":
+        path.symlink_to(other)
+    elif damage == "fifo":
+        os.mkfifo(path)
+    else:
+        path.write_text(env_text() + "X=1\n")
+    write_env(tmp_path)
+    assert not path.is_symlink()
+    assert path.read_text() == env_text()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    inode = path.stat().st_ino
+    write_env(tmp_path)
+    assert path.stat().st_ino == inode
+
+
+async def test_a_start_makes_the_host_folders_again(shell: Shell) -> None:
+    """Incus does not start a machine when the source of a device is missing."""
+    machine = await shell.machines.provision("a1")
+    folders = [Path(machine.paths.channel_dir), Path(machine.paths.meta_dir)]
+
+    def remove() -> None:
+        for folder in folders:
+            shutil.rmtree(folder)
+
+    for step in (shell.machines.start, shell.machines.reset_after_restore):
+        remove()
+        await step("a1")
+        assert [f.is_dir() for f in folders] == [True, True]
+
+
+async def test_a_former_machine_that_runs_can_lose_a_port(shell: Shell) -> None:
+    """The removal of a device sends the other mounts back unchanged."""
+    machine = await shell.machines.provision("a1")
+    await shell.machines.start("a1")
+    instance = _give_former_mounts(shell, machine.paths)
+    before = json.dumps(instance["devices"], sort_keys=True)
+    await shell.machines.forward_port("a1", "ui-page", 8000)
+    assert await shell.machines.unforward_port("a1", "ui-page")
+    now = shell.fake.instances[machine.name]
+    assert json.dumps(now["devices"], sort_keys=True) == before
+    assert now["config"]["raw.lxc"] == machine.paths.former_raw_lxc()
+
+
+def test_the_channel_directory_holds_only_the_sockets_of_the_app(
+    shell: Shell, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-259: the app sets the owner and the mode of the directory. It removes
+    each other entry and follows no link."""
+    paths = paths_for(shell.config, "hagent-a1")
+    machine = Machine(paths.machine, "a1", shell.config.idmap_base_first, paths)
+    shell.machines.prepare_channel(machine)
+    folder = Path(machine.paths.channel_dir)
+    folder.chmod(0o700)
+    outside = Path(shell.config.root_dir) / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("mine")
+    (folder / "file").write_text("x")
+    (folder / "deep" / "er").mkdir(parents=True)
+    (folder / "deep" / "er" / "link").symlink_to(outside)
+    (folder / "link").symlink_to(outside)
+    # A name of the app is no socket either when it is a link.
+    (folder / "egress.sock").symlink_to(outside / "keep")
+    (folder / "port-ui-page.sock").symlink_to(outside / "keep")
+    kept = ("hagent.sock", "port-ui-other.sock")
+    with contextlib.ExitStack() as stack:
+        for name in (*kept, "stranger.sock"):
+            sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+            sock.bind(str(folder / name))
+        shell.machines.prepare_channel(machine)
+    assert sorted(p.name for p in folder.iterdir()) == sorted(kept)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o710
+    assert (outside / "keep").read_text() == "mine"
+    assert "removed 6 unknown files" in caplog.text
+    caplog.clear()
+    shell.machines.prepare_channel(machine)
+    assert "unknown" not in caplog.text
 
 
 async def test_a_start_without_the_devices_below_hagent_adds_them_later(
@@ -1042,7 +1266,7 @@ def test_the_paths_of_two_machines_differ() -> None:
     one = paths_for(config, "hagent-a1")
     two = paths_for(config, "hagent-a2")
     assert one.channel_socket != two.channel_socket
-    assert one.raw_lxc() != two.raw_lxc()
+    assert ipc_device(one) != ipc_device(two)
 
 
 async def test_the_networks_of_the_host(shell: Shell) -> None:

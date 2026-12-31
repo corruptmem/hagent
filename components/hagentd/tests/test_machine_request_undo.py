@@ -102,7 +102,7 @@ async def test_an_undo_of_a_grant_takes_the_scope_back(env: Env) -> None:
         ("request_decision", None),
         ("wake", ["tools"]),
     ]
-    path = env.root / "meta" / f"hagent-{agent.id}" / "permissions.json"
+    path = env.root / "run" / f"hagent-{agent.id}" / "permissions.json"
     await wait_until(lambda: json.loads(path.read_text())["definition_version"] == 3)
     ha = json.loads(path.read_text())["ha"]
     assert "light.hall" not in ha["control"]["entities"]

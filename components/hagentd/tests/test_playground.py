@@ -247,7 +247,7 @@ async def test_the_life_of_a_machine(play: Setup) -> None:
     machine = await play.machines.provision("one")
     name = machine.name
     channel = play.root / "channels" / name
-    meta = play.root / "meta" / name
+    meta = play.root / "run" / name
     slot = play.slot(name)
     # The app writes through the links into the folders of the container.
     assert channel.readlink() == slot / "ipc"

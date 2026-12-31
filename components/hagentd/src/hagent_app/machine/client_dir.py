@@ -15,10 +15,10 @@ machine without a restart.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import secrets
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -51,6 +51,7 @@ ENV: tuple[tuple[str, str], ...] = (
     ("OTEL_LOGS_EXPORTER", "none"),
 )
 ENV_FILE = "env"
+ENV_MODE = 0o644
 
 CLI = "hagent-cli"
 # The build output. `mise run cli-build` makes it in a source checkout. The
@@ -80,20 +81,37 @@ def env_text() -> str:
     return "".join(f"{name}={value}\n" for name, value in ENV)
 
 
+def _is_current(path: Path, text: bytes) -> bool:
+    """True when ``path`` is a plain file of the app that each user can read, with
+    exactly ``text``. It follows no link and reads no more than it must."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        return (
+            stat.S_ISREG(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == ENV_MODE
+            and info.st_uid == os.geteuid()
+            and file.read(len(text) + 1) == text
+        )
+
+
 def write_env(folder: Path) -> None:
     """Write ``env`` into ``folder`` (the host source of ``/hagent/run``)
-    with an atomic rename. No write when the file is current."""
+    with an atomic rename. No write when the file is current: a file with another
+    owner, type or mode is not."""
     path = folder / ENV_FILE
-    text = env_text()
-    with contextlib.suppress(OSError):
-        if not path.is_symlink() and path.read_text() == text:
-            return
+    text = env_text().encode()
+    if _is_current(path, text):
+        return
     # The name differs from the temporary names of ``metadata.write_set``:
     # its clean-up removes those.
     tmp = folder / f".env-{secrets.token_hex(8)}"
     try:
-        tmp.write_text(text)
-        os.chmod(tmp, 0o644)  # noqa: PTH101 - the umask can be narrower
+        tmp.write_bytes(text)
+        os.chmod(tmp, ENV_MODE)  # noqa: PTH101 - the umask can be narrower
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)

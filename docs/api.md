@@ -1704,9 +1704,13 @@ The list is empty when the agent can work.
 ```
 
 - `code` is `disk_start_failed`, `disk_full`, `agent_not_started`, `inbox_not_read`,
-  `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`
-  or `inbox_limit`. A disk problem comes first, then `inbox_not_read` and
-  `inbox_behind`. `inbox_limit` comes last.
+  `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`,
+  `inbox_limit` or `restart_needed`. A disk problem comes first, then
+  `inbox_not_read` and `inbox_behind`. `inbox_limit` and then `restart_needed`
+  come last.
+- `restart_needed` (TASK-259): the machine runs since before an update of hagent
+  that needs a restart of the machine. The agent works until then. The next start
+  of the machine ends this problem.
 - `agent_not_started` (TASK-293.19): the program of the agent ended 3 times or more and
   did not read the inbox `default` in this time. `log` has the last lines of its log and
   the causes that systemd names, at most 13 lines with 300 characters each. The machine wrote them, so show them as plain text.
@@ -2616,7 +2620,7 @@ version after the new one is there. A save that fails removes no version.
 ```
 
 The body is optional (default `false`). The app checks the devices and the
-`raw.lxc` channel mount of the snapshot again under the agent lock. It
+`raw.lxc` text of the snapshot again under the agent lock. It
 returns 409 `old_layout` for a version with the old machine layout.
 This leaves the machine and its versions unchanged.
 

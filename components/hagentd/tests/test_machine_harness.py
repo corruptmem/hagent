@@ -26,6 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
+from hagent_app.machine.allowlist import folder_devices
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError, machine_name
@@ -242,7 +243,7 @@ async def test_an_old_machine_fails_before_mounts_or_start(
     instance = env.fake.instances[name]
     instance["devices"].pop("hagent-run")
     if legacy == "raw.lxc":
-        instance["config"]["raw.lxc"] += (
+        instance["config"]["raw.lxc"] = (
             "lxc.mount.entry = /old run/hagent none bind,ro 0 0\n"
         )
     else:
@@ -273,15 +274,22 @@ def _edit_instance(instance: dict[str, Any], edit: str) -> None:
     elif edit == "extra_config":
         config.update({"limits.cpu": "2", "boot.autostart": "true", "user.foo": "x"})
     elif edit == "missing":
-        for key in ("hagent-bin", "hagent-run", "hagent-egress"):
+        for key in ("hagent-ipc", "hagent-bin", "hagent-run", "hagent-egress"):
             devices.pop(key)
     elif edit == "raw.lxc":
         devices["eth0"] = {"type": "nic", "nictype": "bridged"}
-        config["raw.lxc"] += (
+        config["raw.lxc"] = (
             "lxc.uts.name = custom\n# lxc.mount.entry = /old run/hagent none bind 0 0\n"
         )
-    elif edit == "newline":
-        config["raw.lxc"] = config["raw.lxc"].rstrip()
+    elif edit == "former":
+        # The mounts of an app before TASK-259.
+        source = devices.pop("hagent-ipc")["source"]
+        config["raw.lxc"] = (
+            f"lxc.mount.entry = {source} hagent/ipc none "
+            "bind,ro,optional,create=dir 0 0\n"
+        )
+        for key in ("hagent-bin", "hagent-run"):
+            devices[key] = {**devices[key], "shift": "true"}
     else:
         devices[edit]["source" if edit == "hagent-run" else "connect"] = "other"
 
@@ -299,7 +307,7 @@ def _edit_instance(instance: dict[str, Any], edit: str) -> None:
         "hagent-run",
         "hagent-egress",
         "raw.lxc",
-        "newline",
+        "former",
     ],
 )
 async def test_manual_edits_keep_the_channel_and_the_usual_repairs(
@@ -320,7 +328,7 @@ async def test_manual_edits_keep_the_channel_and_the_usual_repairs(
     warning = f"machine {paths.machine} has a different configuration"
     assert warning not in caplog.text
     _edit_instance(instance, edit)
-    raw = config["raw.lxc"]
+    raw = config.get("raw.lxc")
     # Reconnect as on an app start. A later invocation must not warn again.
     caplog.clear()
     await env.restart_machine()
@@ -330,13 +338,17 @@ async def test_manual_edits_keep_the_channel_and_the_usual_repairs(
     assert _status(env, agent.id) == "Running"
     assert env.fake.starts == starts + (0 if running else 1)
     assert (await _self(Path(paths.channel_socket)))["agent_id"] == agent.id
-    assert devices["hagent-bin"]["source"] == paths.bin_dir
-    assert devices["hagent-run"]["source"] == paths.meta_dir
+    folders = folder_devices(paths)
+    if running and raw is not None:
+        # The next start replaces the bind. No second mount before that.
+        assert ("hagent-ipc" in devices) == (edit == "raw.lxc")
+        folders.pop("hagent-ipc")
+    assert {k: devices[k] for k in folders} == folders
     assert devices["hagent-egress"]["connect"] == f"unix:{paths.egress_socket}"
-    assert config["raw.lxc"] == (raw if running else paths.raw_lxc())
+    assert instance["config"].get("raw.lxc") == (raw if running else None)
     assert caplog.text.count(warning) == 1
-    reset = f"machine {paths.machine} reset raw.lxc"
-    assert caplog.text.count(reset) == int(not running and raw != paths.raw_lxc())
+    reset = f"machine {paths.machine} got the present /hagent mounts"
+    assert caplog.text.count(reset) == int(not running and raw is not None)
     if edit == "limits":
         assert config["limits.memory"] == "512MiB"
     if edit == "root_key":
@@ -363,9 +375,9 @@ async def test_the_lifecycle_follows_the_agent(env: Env) -> None:
     assert facts["limits"]["memory_mib"] == 1024
     # The client files are in place.
     # TASK-256: /hagent/bin holds one set; /opt/hagent is gone.
-    assert sorted(p.name for p in (env.root / "bin").iterdir() if p.name[0] != ".") == [
-        "README.md"
-    ]
+    assert sorted(
+        p.name for p in (env.root / "tools").iterdir() if p.name[0] != "."
+    ) == ["README.md"]
     assert not (env.root / "opt").exists()
 
     await env.h.agents.set_enabled(agent.id, False)
@@ -735,7 +747,7 @@ async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
     # No request reached Incus: the component never started the shell.
     assert env.fake is not None
     assert env.fake.requests == []
-    assert not (env.root / "bin").exists()
+    assert not (env.root / "tools").exists()
 
 
 # ------------------------------------- the disk and the pool (TASK-210.38)
@@ -788,6 +800,35 @@ async def test_the_operator_sees_a_full_disk(env: Env) -> None:
     pool.disk = None
     await env.machine.ensure(agent.id)
     assert await codes() == []
+
+
+async def test_a_machine_from_before_the_update_asks_for_a_restart(env: Env) -> None:
+    """TASK-259: the app does not stop a machine that runs. It asks the operator for
+    the restart, and the text names only this action."""
+    assert env.fake is not None
+    agent = await env.h.agent(kind="machine")
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    machines = env.machine._machines()
+    paths = machines.paths(agent.id)
+
+    async def found() -> list[Any]:
+        problems = await env.machine.problems(agent, waiting=False)
+        return [p for p in problems if p.code == "restart_needed"]
+
+    assert await found() == []
+    config = env.fake.instances[paths.machine]["config"]
+    config["raw.lxc"] = paths.former_raw_lxc()
+    # The next run of the app sees the machine when it opens the channel.
+    await env.restart_machine()
+    machines = env.machine._machines()
+    await wait_until(lambda: agent.id in machines.restart_needed)
+    assert _status(env, agent.id) == "Running"
+    (problem,) = await found()
+    for word in ("mount", "root", "write", "folder", "socket"):
+        assert word not in problem.message
+    await env.machine.halt(agent.id)
+    await env.machine.ensure(agent.id)
+    assert await found() == []
 
 
 async def test_the_pool_faults_of_the_health_page(env: Env) -> None:

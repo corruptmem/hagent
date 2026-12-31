@@ -59,7 +59,7 @@ async def _save(
 
 
 def _permissions(env: Env, agent_id: str) -> Any:
-    path = env.root / "meta" / f"hagent-{agent_id}" / "permissions.json"
+    path = env.root / "run" / f"hagent-{agent_id}" / "permissions.json"
     return json.loads(Path(path).read_text())
 
 

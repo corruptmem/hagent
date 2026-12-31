@@ -2071,22 +2071,22 @@ async def test_the_next_start_removes_an_old_agui_device(
         "listen": f"unix:{channel}/port-agui.sock",
         "connect": "tcp:127.0.0.1:8700",
     }
-    reset = f"machine {paths.machine} reset raw.lxc"
+    reset = f"machine {paths.machine} got the present /hagent mounts"
     if edit == "running":
-        instance["config"]["raw.lxc"] = paths.raw_lxc().rstrip()
+        instance["config"]["raw.lxc"] = paths.former_raw_lxc().rstrip()
         starts = env.fake.starts
         await env.machine.ensure(agent.id)
         assert env.fake.starts == starts
-        assert instance["config"]["raw.lxc"] == paths.raw_lxc().rstrip()
+        assert instance["config"]["raw.lxc"] == paths.former_raw_lxc().rstrip()
         assert reset not in caplog.text
         assert (await env.call(agent.id, "GET", "/self"))[0] == 200
     await env.machine.halt(agent.id)
     if edit == "stopped":
-        instance["config"]["raw.lxc"] += "lxc.uts.name = custom\n"
+        instance["config"]["raw.lxc"] = "lxc.uts.name = custom\n"
     await env.machine.ensure(agent.id)
     await env.machine.ensure(agent.id)
     assert instance["status"] == "Running"
-    assert instance["config"]["raw.lxc"] == paths.raw_lxc()
+    assert "raw.lxc" not in instance["config"]
     assert set(instance["devices"]) == before
     assert caplog.text.count(reset) == (0 if edit == "none" else 1)
 

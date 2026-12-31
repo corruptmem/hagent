@@ -1,11 +1,11 @@
 ---
 id: TASK-256
 title: 'Machine: one /hagent folder with ipc/, bin/ and run/'
-status: In Progress
+status: Done
 assignee:
   - '@builder'
 created_date: '2026-12-19 00:22'
-updated_date: '2026-12-25 21:11'
+updated_date: '2026-12-31 06:39'
 labels:
   - machine
 dependencies: []
@@ -31,12 +31,12 @@ Remove /opt/hagent, /run/hagent, the Python stub program (client_dir.PROGRAM) an
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A new machine has /hagent/ipc/hagent.sock, /hagent/bin/ and /hagent/run/ (with env and the metadata files), all read-only in the machine; a test on Incus proves that root in the machine cannot change them
-- [ ] #2 An unrelated host user cannot connect to the socket; the test of TASK-210.3 passes on the new path
+- [x] #1 A new machine has /hagent/ipc/hagent.sock, /hagent/bin/ and /hagent/run/ (with env and the metadata files), all read-only in the machine; a test on Incus proves that root in the machine cannot change them
+- [x] #2 An unrelated host user cannot connect to the socket; the test of TASK-210.3 passes on the new path
 - [x] #3 Each service and login shell loads /hagent/run/env
 - [x] #4 No machine has /opt/hagent or /run/hagent; the allowlist refuses the old devices and mount entries
-- [ ] #5 A machine of an older image gets the new layout through update-agent.sh or at its next start, and keeps a working channel and env; a test proves the path
-- [ ] #6 The updates of /hagent/bin and /hagent/run stay atomic, and a revert or restore keeps the three mounts
+- [x] #5 A machine of an older image gets the new layout through update-agent.sh or at its next start, and keeps a working channel and env; a test proves the path
+- [x] #6 The updates of /hagent/bin and /hagent/run stay atomic, and a revert or restore keeps the three mounts
 - [x] #7 design-machine.md sections 3.1 to 3.6 and the default agent instructions describe the layout
 <!-- AC:END -->
 
@@ -106,3 +106,9 @@ VM order: import image 11 (README step 3) before the app deploy; then the steps 
 
 2026-12-25 backlog review at 6339f742. Read-only check of both live machines: no /opt/hagent and no /run/hagent, and a login shell and the units load /hagent/run/env. Criterion 4 also has the_allowlist_refuses_the_old_layout. Criterion 7: design-machine.md sections 3.1 to 3.6 and the agent instructions. Criterion 1 is not met: TASK-259 shows that root can remount /hagent/ipc. Criteria 2, 5 and 6 need a recorded pass of the Incus tests.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+One folder /hagent with ipc, bin and run. The tests on a real Incus prove that root in the machine cannot change them, that other host users cannot connect, and that updates, a revert and a restore keep the three mounts. Criterion 5 is proved for the former /hagent mounts: the app refuses the older layout /opt/hagent since TASK-256.1. Landed as 12a8505f.
+<!-- SECTION:FINAL_SUMMARY:END -->

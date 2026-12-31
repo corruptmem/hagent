@@ -447,7 +447,7 @@ async def _skills(env: Env) -> Pair:
     env.machine._metadata._skills = lambda: library
 
     async def names(agent: Agent) -> list[str]:
-        path = env.root / "meta" / f"hagent-{agent.id}" / "skills.json"
+        path = env.root / "run" / f"hagent-{agent.id}" / "skills.json"
         return [s["name"] for s in json.loads(path.read_text())["skills"]]
 
     first = await _machine(env)

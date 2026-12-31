@@ -9,7 +9,7 @@ A machine is an unprivileged Incus system container:
 - limits from outside: ``limits.memory``, ``limits.cpu.allowance``,
   ``limits.processes`` and the root disk size. The root disk size adds the
   image size, because the btrfs quota counts the shared image data;
-- the channel: a ``raw.lxc`` read-only bind of the host endpoint directory
+- the channel: a read-only directory device of the host endpoint directory
   at ``/hagent/ipc``, and a proxy device from ``127.0.0.1:3180`` in the
   machine to the host socket;
 - the egress: a proxy device from ``127.0.0.1:3128`` in the machine to the
@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -44,12 +45,14 @@ import aiohttp
 
 from hagent_app.machine.allowlist import (
     AGENT_KEY,
-    BIN_DEVICE,
     BROKEN_DEVICE,
     CHANNEL_DEVICE,
+    CHANNEL_SOCKET,
     CHANNEL_TCP,
     EGRESS_DEVICE,
+    EGRESS_SOCKET,
     INSTALLATION_KEY,
+    IPC_DEVICE,
     LIMITS_KEY,
     MANAGED_KEY,
     PORT_DEVICE_PREFIX,
@@ -58,19 +61,18 @@ from hagent_app.machine.allowlist import (
     RETIRED_PORT_MODES,
     ROOT_DEVICE,
     ROOT_SETTING,
-    RUN_DEVICE,
     ForbiddenConfigError,
     MachinePaths,
-    bin_device,
     broken_device,
     broken_snapshot,
     check_config,
     check_devices,
     egress_device,
+    folder_devices,
+    is_former_device,
     is_port_device,
     old_mount,
     paths_for,
-    run_device,
 )
 from hagent_app.machine.allowlist import port_device_name as port_device
 from hagent_app.machine.allowlist import port_socket_name as port_socket
@@ -84,7 +86,6 @@ from hagent_app.machine.states import Change, StateRecords, caused, start_time
 from hagent_app.maintenance.gate import RunGate
 
 _LOG = logging.getLogger(__name__)
-_DEVICE_PATHS = {BIN_DEVICE: "/hagent/bin", RUN_DEVICE: "/hagent/run"}
 # The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
 # error did not come back; the cause is not known.
@@ -236,6 +237,51 @@ def foreign_overlaps(
     ]
 
 
+def _port_file(name: str) -> bool:
+    """True for the file name of the socket of a port device."""
+    key = name.removeprefix("port-").removesuffix(".sock")
+    return name == port_socket(key) and (
+        is_port_device(port_device(key)) or key in RETIRED_PORT_MODES
+    )
+
+
+def _idmap_base(data: Mapping[str, Any]) -> int:
+    """The host ID of root in the machine of the instance ``data``."""
+    return int(data["config"]["security.idmap.base"])
+
+
+def _remove_strangers(folder: Path) -> None:
+    """Remove each entry of a channel directory that is no socket of the app or
+    of a port device (TASK-259). Nothing here follows a link."""
+    found: list[tuple[str, os.stat_result]] = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            # The app can replace one of its sockets at the same time.
+            with contextlib.suppress(FileNotFoundError):
+                found.append((entry.name, entry.stat(follow_symlinks=False)))
+    strangers = [
+        (name, stat.S_ISDIR(info.st_mode))
+        for name, info in found
+        if not stat.S_ISSOCK(info.st_mode)
+        or not (
+            name in {CHANNEL_SOCKET, EGRESS_SOCKET}
+            # Incus makes the socket of a port as host root.
+            or (_port_file(name) and info.st_uid == os.geteuid())
+        )
+    ]
+    for name, is_folder in strangers:
+        path = folder / name
+        try:
+            if is_folder:
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError as err:
+            _LOG.warning("cannot remove an unknown file in %s: %s", folder, err)
+    if strangers:
+        _LOG.warning("removed %d unknown files in %s", len(strangers), folder)
+
+
 def _port_device(paths: MachinePaths, key: str, port: int) -> dict[str, str]:
     return {
         "type": "proxy",
@@ -345,6 +391,9 @@ class Machines:
         self.records: StateRecords | None = None
         # The machines whose devices below ``/hagent`` this app run checked.
         self._meta_checked: set[str] = set()
+        # The agents whose machine runs since before TASK-259. It needs a restart
+        # to get the present mounts (``MachineComponent.problems``).
+        self.restart_needed: set[str] = set()
         # The same for the device of the egress proxy.
         self._egress_checked: set[str] = set()
         # A reconnect and later invocations can check the same machine.
@@ -419,6 +468,7 @@ class Machines:
         if config.get(MANAGED_KEY) != "true" or config.get(AGENT_KEY) != agent_id:
             msg = f"the instance {paths.machine} is not the machine of {agent_id}"
             raise MachineError(msg)
+        self._note_former(agent_id, paths, data)
         self._refuse_foreign(paths, config)
         root = (data.get("devices") or {}).get(ROOT_DEVICE) or {}
         machine = Machine(
@@ -551,8 +601,7 @@ class Machines:
                 raise MachineError(msg) from err
             async with self._create_lock:
                 base = await self._free_idmap_base()
-                self._channel_dir(paths, base)
-                self._meta_dir(paths)
+                self._host_dirs(paths, base)
                 body = {
                     "name": paths.machine,
                     "type": "container",
@@ -606,19 +655,18 @@ class Machines:
         A start that fails for another reason runs once more when Incus is
         idle: after a stop that cut an SFTP session, Incus still holds the
         machine and the first start fails (seen on the VM). When it fails again,
-        it runs without ``/hagent/bin`` and ``/hagent/run``: root in the machine
-        can put a file there that the mount cannot use."""
+        it runs without the devices below ``/hagent``: root in the machine can put
+        a file there that the mount cannot use."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._checked_instance(agent_id, paths)
-            # A disk device with no source stops the start.
-            self._meta_dir(paths)
+            await asyncio.to_thread(self._host_dirs, paths, _idmap_base(data))
             # No start without the filter: an Incus error here ends the start.
             # Incus loads the filter only at a start, so a machine that runs
             # without it restarts.
             if await self._add_filter(paths, data) and await self._runs(paths.machine):
                 await self._restart_for_filter(agent_id, paths)
-            await self._prepare_channel_and_ports(paths, data)
+            await self._prepare_channel_and_ports(agent_id, paths, data)
             if self.starting is not None and await self._is_off(paths.machine):
                 await self.starting(agent_id)
             self.start_disk_full.discard(agent_id)
@@ -658,6 +706,7 @@ class Machines:
         if mount := old_mount(data):
             msg = f"cannot start {paths.machine} with the old machine layout ({mount})"
             raise MachineError(msg)
+        self._note_former(agent_id, paths, data)
         if paths.machine not in self._layout_warned:
             difference = self._layout_difference(agent_id, paths, data)
             if difference:
@@ -668,6 +717,20 @@ class Machines:
                 )
                 self._layout_warned.add(paths.machine)
         return data
+
+    def _note_former(
+        self, agent_id: str, paths: MachinePaths, data: Mapping[str, Any]
+    ) -> None:
+        """Note a machine that runs with a mount of an app before TASK-259. A
+        machine that is off gets the present mounts at its start."""
+        former = bool((data.get("config") or {}).get("raw.lxc")) or any(
+            is_former_device(name, device, paths)
+            for name, device in (data.get("devices") or {}).items()
+        )
+        if former and data.get("status") in {"Running", "Frozen"}:
+            self.restart_needed.add(agent_id)
+        else:
+            self.restart_needed.discard(agent_id)
 
     def _layout_difference(
         self, agent_id: str, paths: MachinePaths, data: Mapping[str, Any]
@@ -694,7 +757,8 @@ class Machines:
                 return name
         base = int(config.get("security.idmap.base", "0"))
         for key, value in self._instance_config(agent_id, base, paths).items():
-            if config.get(key) != value:
+            # Incus drops a key with an empty value.
+            if config.get(key, "") != value:
                 return key
         return None
 
@@ -779,16 +843,17 @@ class Machines:
     async def _start_without_metadata(
         self, agent_id: str, paths: MachinePaths, first: IncusError
     ) -> StartResult | None:
-        """Start again without the device of ``/hagent/bin`` after the error
-        ``first``, then also without the device of ``/hagent/run`` when that
-        start fails too. ``/hagent/run`` holds the env file, so it goes only
-        when it must. The next ``mount_metadata`` tries to add them again.
-        ``None`` when the last start fails too: then the devices come back at
-        once, so that no version lacks them.
+        """Start again after the error ``first``, each time without one more of
+        the ``folder_devices``. After a start that works, Incus adds each of them
+        to the running machine again. It replaces a file in the place of a folder.
+        Only a device that Incus refuses stays away, for example when ``/hagent`` is
+        a file. The next ``mount_metadata`` tries it again. ``None`` when the last
+        start fails too: then the devices come back at once, so that no version
+        lacks them.
 
         Incus is busy with its own clean-up after a failed start, so each
         write waits for it."""
-        devices = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
+        devices = folder_devices(paths)
         removed: list[str] = []
         error: IncusError = first
         try:
@@ -806,20 +871,30 @@ class Machines:
                 except IncusError as err:
                     error = err
                     continue
+                missing = await self._add_folders(paths, removed)
+                if not missing:
+                    _LOG.warning(
+                        "machine %s started only without %s, and Incus then added"
+                        " them again; the start with them failed: %s",
+                        paths.machine,
+                        " and ".join(devices[n]["path"] for n in removed),
+                        first,
+                    )
+                    return result
                 _LOG.error(
                     "machine %s started without %s, because the start with it"
-                    " failed: %s. Make sure that /hagent, /hagent/bin and"
-                    " /hagent/run in the machine are directories or do not exist,"
-                    " then restart the app",
+                    " failed: %s. Make sure that /hagent and the folders ipc, bin"
+                    " and run in it are directories or do not exist, then restart"
+                    " the app",
                     paths.machine,
-                    " and ".join(_DEVICE_PATHS[n] for n in removed),
+                    " and ".join(devices[n]["path"] for n in missing),
                     first,
                 )
                 return result
         except IncusError as err:
             error = err
         _LOG.warning(
-            "machine %s does not start without /hagent/bin and /hagent/run either: %s",
+            "machine %s does not start without the folders below /hagent either: %s",
             paths.machine,
             error,
         )
@@ -831,7 +906,7 @@ class Machines:
                 )
             except IncusError as again:
                 _LOG.warning(
-                    "cannot add /hagent/bin and /hagent/run to machine %s again: %s",
+                    "cannot add the folders below /hagent to machine %s again: %s",
                     paths.machine,
                     again,
                 )
@@ -899,6 +974,7 @@ class Machines:
         await asyncio.to_thread(self._remove_meta_dir, paths)
         self.reserve_used.discard(agent_id)
         self.start_disk_full.discard(agent_id)
+        self.restart_needed.discard(agent_id)
         _LOG.info("machine %s removed", paths.machine)
         return True
 
@@ -922,7 +998,7 @@ class Machines:
             "limits.processes": str(limits.processes),
             "security.idmap.isolated": "true",
             "security.idmap.base": str(base),
-            "raw.lxc": paths.raw_lxc(),
+            "raw.lxc": "",
             "raw.seccomp": RAW_SECCOMP,
             "boot.autostart": "false",
             "security.guestapi": "false",
@@ -939,8 +1015,7 @@ class Machines:
         disk limit of the settings."""
         return {
             ROOT_DEVICE: self._root(paths, reserve=reserve, agent_id=agent_id),
-            BIN_DEVICE: bin_device(paths),
-            RUN_DEVICE: run_device(paths),
+            **folder_devices(paths),
             CHANNEL_DEVICE: {
                 "type": "proxy",
                 "bind": "instance",
@@ -956,33 +1031,56 @@ class Machines:
         return self._meta_dir(self.paths(agent_id))
 
     async def mount_metadata(self, agent_id: str) -> bool:
-        """Give the machine the devices of ``/hagent/bin`` and ``/hagent/run``
-        when it lacks them: after a start without them. Incus adds them to a
-        machine that runs. Return true when one was added.
+        """Give the machine the devices below ``/hagent`` when it lacks them:
+        after a start without them. Incus adds them to a machine that runs.
+        Return true when one was added.
+
+        A machine that still has a ``raw.lxc`` text has a bind of an earlier app
+        at ``/hagent/ipc``. Its next start replaces the bind.
 
         Incus gets one check for each app run and one after each restore
         and after each start without the devices, not one for each
         invocation. An Incus error ends the check too: root in the machine
-        can cause it, and it must not return at each invocation."""
+        can cause it, and it must not return at each invocation. A device of an
+        app before TASK-259 is different: the app tries again until Incus
+        replaced it."""
         paths = self.paths(agent_id)
         if paths.machine in self._meta_checked:
             return False
-        wanted = {BIN_DEVICE: bin_device(paths), RUN_DEVICE: run_device(paths)}
         async with self._lock(paths.machine):
             data = await self._checked_instance(agent_id, paths)
-            found = data["devices"]
-            missing = {k: v for k, v in wanted.items() if found.get(k) != v}
-            if not missing:
+            wanted = folder_devices(paths)
+            if data["config"].get("raw.lxc"):
+                del wanted[IPC_DEVICE]
+            missing = [k for k, v in wanted.items() if data["devices"].get(k) != v]
+            if missing:
+                await asyncio.to_thread(self._host_dirs, paths, _idmap_base(data))
+            faults = await self._add_folders(paths, missing)
+            if not any(
+                is_former_device(name, data["devices"].get(name, {}), paths)
+                for name in faults
+            ):
                 self._meta_checked.add(paths.machine)
-                return False
-            self._meta_dir(paths)
+        if faults:
+            raise next(iter(faults.values()))
+        return bool(missing)
+
+    async def _add_folders(
+        self, paths: MachinePaths, names: Iterable[str]
+    ) -> dict[str, IncusError]:
+        """Add devices below ``/hagent``. Each one has its own request, so a file
+        in the place of one folder does not stop the others. Return the errors by
+        device name."""
+        devices = folder_devices(paths)
+        faults: dict[str, IncusError] = {}
+        for name in names:
             try:
-                await self._incus.patch(paths.machine, {"devices": missing}, paths)
-            except IncusError:
-                self._meta_checked.add(paths.machine)
-                raise
-            self._meta_checked.add(paths.machine)
-        return True
+                await self._incus.patch(
+                    paths.machine, {"devices": {name: devices[name]}}, paths
+                )
+            except IncusError as err:
+                faults[name] = err
+        return faults
 
     async def add_egress(self, agent_id: str) -> bool:
         """Give the machine the device of the egress proxy when it has none: an
@@ -1073,19 +1171,30 @@ class Machines:
         return changed + stale
 
     async def _prepare_channel_and_ports(
-        self, paths: MachinePaths, data: Mapping[str, Any]
+        self, agent_id: str, paths: MachinePaths, data: Mapping[str, Any]
     ) -> None:
-        """A port removal sends the whole instance, including raw.lxc.
-        If the bind needs repair, both writes wait for a stopped machine."""
-        if data["config"].get("raw.lxc") != paths.raw_lxc():
+        """Replace the ``raw.lxc`` bind of an app before TASK-259 with the device
+        of ``/hagent/ipc``, and give each other folder device its present form.
+        One request does both, so the machine never has two mounts there.
+        A port removal sends the whole instance, including ``raw.lxc``.
+        If the mounts need repair, both writes wait for a stopped machine."""
+        raw = data["config"].get("raw.lxc", "")
+        wanted = {
+            name: device
+            for name, device in folder_devices(paths).items()
+            # A missing device can be one that blocks the start.
+            # ``mount_metadata`` adds it.
+            if (name in data["devices"] and data["devices"][name] != device)
+            or (name == IPC_DEVICE and raw)
+        }
+        if raw or wanted:
             if not await self._stopped(paths.machine):
                 return
             await self._incus.patch(
-                paths.machine, {"config": {"raw.lxc": paths.raw_lxc()}}, paths
+                paths.machine, {"config": {"raw.lxc": ""}, "devices": wanted}, paths
             )
-            _LOG.warning(
-                "machine %s reset raw.lxc to the /hagent/ipc bind", paths.machine
-            )
+            self.restart_needed.discard(agent_id)
+            _LOG.warning("machine %s got the present /hagent mounts", paths.machine)
         for device in RETIRED_DEVICES:
             if device in data["devices"] and await self._incus.remove_device(
                 paths.machine, device, paths
@@ -1157,7 +1266,7 @@ class Machines:
             if mount := old_mount(data):
                 msg = f"cannot reset the old machine layout ({mount})"
                 raise ForbiddenConfigError(msg)
-            self._meta_dir(paths)
+            await asyncio.to_thread(self._host_dirs, paths, base)
             await self._incus.patch(
                 paths.machine,
                 {
@@ -1309,50 +1418,58 @@ class Machines:
         msg = "no free idmap range for a new machine"
         raise MachineError(msg)
 
+    def _host_dirs(self, paths: MachinePaths, base: int) -> None:
+        """Make the two host folders of a machine. Incus refuses a disk device
+        with no source, and such a device stops the start. ``base`` is the host ID
+        of root in the machine."""
+        self._channel_dir(paths, base)
+        self._meta_dir(paths)
+
     def prepare_channel(self, machine: Machine) -> None:
         """Make sure that the host endpoint directory of ``machine`` exists
         with its owner and mode. A start of the app calls it for each
         machine before it opens the channel."""
         self._channel_dir(machine.paths, machine.idmap_base)
 
-    def _channel_dir(self, paths: MachinePaths, owner: int) -> None:
-        """Make the host endpoint directory. Never replace it: the bind
-        mount keeps the inode of the directory.
+    def _channel_dir(self, paths: MachinePaths, base: int) -> None:
+        """Make the host endpoint directory. Never replace it: the mount keeps
+        the inode of the directory.
 
         Only host root and the machine may reach the socket. A host user
         who reaches it counts as the agent of that machine (review S4).
 
         - ``channels/``: mode 0711, host root. Each user may pass, none may
           list it.
-        - ``channels/<machine>/``: mode 0700, owned by ``owner``, the host
-          user ID of root in the machine. LXC mounts it with that user ID,
-          so a directory of host root with mode 0700 fails the start. The
-          machine sees it through a read-only bind, so it cannot replace
-          the socket.
+        - ``channels/<machine>/``: mode 0710, host root, and the group of root in
+          the machine (TASK-259). So root in the machine passes to the sockets, and
+          only host root writes there. No other user of the host passes.
+        - The mode and the owner of each socket are the second rule
+          (``sockets.py``).
+
+        The app sets the owner and the mode each time, and removes what is no socket
+        of the app or of Incus.
 
         ``mkdir`` applies the umask and does not change an existing
         directory, so the mode is set after it."""
         channels = self._config.channels_dir
         channels.mkdir(mode=0o711, parents=True, exist_ok=True)
         os.chmod(channels, 0o711)  # noqa: PTH101, S103 - traverse only
-        os.makedirs(paths.channel_dir, mode=0o700, exist_ok=True)  # noqa: PTH103
-        os.chmod(paths.channel_dir, 0o700)  # noqa: PTH101
+        os.makedirs(paths.channel_dir, mode=0o710, exist_ok=True)  # noqa: PTH103
+        # The owner comes first, then the mode and the entries.
         try:
-            os.chown(paths.channel_dir, owner, owner)
-        except OSError as err:
-            # Only a test run without root gets here.
-            _LOG.warning(
-                "cannot give the channel directory %s to %d: %s",
-                paths.channel_dir,
-                owner,
-                err,
-            )
+            os.chown(paths.channel_dir, os.geteuid(), base)
+        except PermissionError as err:
+            # Only an app that is not root, for example in a test.
+            os.chown(paths.channel_dir, os.geteuid(), os.getegid())
+            _LOG.warning("cannot give the group %d %s: %s", base, paths.machine, err)
+        os.chmod(paths.channel_dir, 0o710)  # noqa: PTH101, S103 - traverse only
+        _remove_strangers(Path(paths.channel_dir))
 
     def _meta_dir(self, paths: MachinePaths) -> Path:
         """Make the host source of ``/hagent/run`` with its env file. Never
         replace the directory: the mount keeps its inode.
 
-        ``meta/`` has mode 0711, so no host user can list the agents. The
+        ``run/`` has mode 0711, so no host user can list the agents. The
         directory of the machine has mode 0755: each user of the machine
         reads it. It holds no secret.
 
@@ -1368,22 +1485,26 @@ class Machines:
         return folder
 
     def _remove_meta_dir(self, paths: MachinePaths) -> None:
-        """Remove the host source of ``/hagent/run``, and only a directory of a
-        machine of this install directly below ``meta/``."""
-        folder = Path(paths.meta_dir)
-        if (
-            folder.parent != self._config.metas_dir
-            or not folder.name.startswith(self._config.name_prefix)
-            or folder.is_symlink()
+        """Remove the host source of ``/hagent/run``, also the one of an app before
+        TASK-259, and only a directory of a machine of this install directly below
+        ``run/`` or ``meta/``."""
+        for folder, parent in (
+            (Path(paths.meta_dir), self._config.metas_dir),
+            (Path(paths.former_meta_dir), self._config.former_metas_dir),
         ):
-            msg = f"not a metadata directory: {folder}"
-            raise MachineError(msg)
-        try:
-            shutil.rmtree(folder)
-        except FileNotFoundError:
-            pass
-        except OSError as err:
-            _LOG.warning("metadata directory %s stays: %s", folder, err)
+            if (
+                folder.parent != parent
+                or not folder.name.startswith(self._config.name_prefix)
+                or folder.is_symlink()
+            ):
+                msg = f"not a metadata directory: {folder}"
+                raise MachineError(msg)
+            try:
+                shutil.rmtree(folder)
+            except FileNotFoundError:
+                pass
+            except OSError as err:
+                _LOG.warning("metadata directory %s stays: %s", folder, err)
 
     def _remove_channel_dir(self, paths: MachinePaths) -> None:
         """Remove the socket files, then the empty directory. Nothing else."""
@@ -1394,16 +1515,7 @@ class Machines:
         socks = [
             paths.channel_socket,
             paths.egress_socket,
-            *(
-                f"{paths.channel_dir}/{name}"
-                for name in names
-                if name.startswith("port-")
-                and name.endswith(".sock")
-                and (
-                    is_port_device(port_device(name[5:-5]))
-                    or name[5:-5] in RETIRED_PORT_MODES
-                )
-            ),
+            *(f"{paths.channel_dir}/{name}" for name in names if _port_file(name)),
         ]
         for sock in socks:
             with contextlib.suppress(FileNotFoundError):

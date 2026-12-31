@@ -115,16 +115,14 @@ async def test_each_machine_has_its_own_socket_and_list(env: Env) -> None:
         poor = await _machine(env)
         for agent in (rich, poor):
             path = _folder(env, agent) / "egress.sock"
-            assert stat.S_IMODE(path.stat().st_mode) == 0o666
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
             device = _instance(env, agent)["devices"][EGRESS_DEVICE]
             assert device["connect"] == f"unix:{path}"
         assert await _open(env, rich, target)
         assert not await _open(env, poor, target)
         facts = await _self(_folder(env, rich) / "hagent.sock")
         assert facts["egress"] == {"allow": [target]}
-        text = (
-            env.root / "meta" / f"hagent-{rich.id}" / "permissions.json"
-        ).read_text()
+        text = (env.root / "run" / f"hagent-{rich.id}" / "permissions.json").read_text()
         assert json.loads(text)["egress"] == {"allow": [target]}
 
 

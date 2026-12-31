@@ -44,6 +44,9 @@ It covers:
 - TASK-256: ``/hagent`` holds three read-only mounts, ``ipc/``, ``bin/`` and
   ``run/``, and root in the machine cannot change them. A file at ``/hagent``
   never stops the machine.
+- TASK-259: the three folders are locked read-only disk devices, and host root owns
+  them. A machine with the mounts of an earlier app gets the present mounts at its
+  next start and at a revert.
 - TASK-210.14: the operator reads the files of the machine through the SFTP
   call of Incus. Links to ``/``, to ``/proc``, to a device and to a path of
   the host stay inside the machine, also while the machine changes them. A
@@ -96,6 +99,7 @@ import ipaddress
 import json
 import os
 import shlex
+import socket
 import stat
 import subprocess
 import tarfile
@@ -119,9 +123,11 @@ from hagent_app.machine import egress_log
 from hagent_app.machine.allowlist import (
     BIN_DEVICE,
     EGRESS_DEVICE,
+    IPC_DEVICE,
     RAW_SECCOMP,
     RUN_DEVICE,
     ForbiddenConfigError,
+    folder_devices,
     is_port_device,
     paths_for,
 )
@@ -148,6 +154,7 @@ from hagent_app.machine.messages import Messages
 from hagent_app.machine.metadata import write_set
 from hagent_app.machine.monitor import MachineMonitor
 from hagent_app.machine.pool import FULL_BYTES, SYSFS, PoolState, filesystem_id
+from hagent_app.machine.sockets import give_socket
 from hagent_app.machine.states import Record, StateRecords, caused, records
 from hagent_app.machine.traces import Traces
 from hagent_app.machine.ui import MachineUi
@@ -450,6 +457,8 @@ async def live(host_script: None) -> AsyncIterator[Live]:
                     ha_client=h.client,
                     ui=MachineUi(providers.db, machines.forward_port),
                     versions=versions,
+                    # The channel lists the open requests only with this check.
+                    agent_on=agent_on,
                 ),
             )
             try:
@@ -526,6 +535,16 @@ async def test_the_channel_round_trip(live: Live) -> None:
     assert code != 0
 
 
+async def test_the_default_agent_waits_at_the_socket(live: Live) -> None:
+    """TASK-259 AC #3: the default agent has no other way to the channel than the
+    socket, and it holds one request for its next inbox item."""
+    for _ in range(60):
+        if live.channel._requests.get(AGENT):
+            break
+        await asyncio.sleep(1)
+    assert live.channel._requests.get(AGENT)
+
+
 async def test_a_model_call_from_the_machine(live: Live) -> None:
     """TASK-210.4: a model call with the dummy key goes out with the key of
     the app, and the reply holds no key."""
@@ -595,7 +614,7 @@ async def test_the_image_loads_the_env_for_services_and_login_shells(
 # 40 seconds after the start on the VM (TASK-210.38).
 TIMER = (
     r"printf '[Service]\nType=oneshot\n"
-    r"ExecStart=/bin/sh -c \"echo tick >> /root/ticks\"\n'"
+    r"ExecStart=/bin/sh -c \042echo tick >> /root/ticks\042\n'"
     " > /etc/systemd/system/tick.service && "
     r"printf '[Timer]\nOnStartupSec=2s\nAccuracySec=1s\n\n"
     r"[Install]\nWantedBy=timers.target\n'"
@@ -689,7 +708,7 @@ async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
     await _good_pool(live)
     try:
         used = await _fill(live)
-        size = live.config.root_size_bytes()
+        size = live.config.root_size_bytes(image_mib=size_mib(live.image.size))
         for _ in range(3):
             await live.machines.stop(AGENT)
             result = await live.machines.start(AGENT)
@@ -706,6 +725,7 @@ async def test_a_machine_with_a_full_disk_always_starts(live: Live) -> None:
         fixed = {
             "root",
             "hagent-bin",
+            "hagent-ipc",
             "hagent-run",
             "hagent-channel",
             "hagent-egress",
@@ -1008,14 +1028,16 @@ async def test_root_cannot_make_a_subvolume_past_the_disk_limit(
         await sh(live, "rm -rf /root/fill* /root/h21043; sync")
 
 
-async def _incus_put_config(live: Live, config: dict[str, str]) -> None:
-    """Replace the config of the machine past the allowlist: a test stands in
-    for an earlier app version."""
+async def _incus_put_config(
+    live: Live, config: dict[str, str], devices: dict[str, Any] | None = None
+) -> None:
+    """Replace the config, and the devices if given, of the machine past the
+    allowlist: a test stands in for an earlier app version."""
     data = await live.incus.instance(live.machine.name)
     body = {
         "architecture": data["architecture"],
         "config": config,
-        "devices": data["devices"],
+        "devices": data["devices"] if devices is None else devices,
         "ephemeral": data["ephemeral"],
         "profiles": data["profiles"],
         "stateful": data["stateful"],
@@ -1237,28 +1259,195 @@ async def test_the_three_mounts_below_hagent_are_read_only(live: Live) -> None:
     for gone in ("/opt/hagent", "/run/hagent", "/usr/bin/hagent"):
         code, _, _ = await sh(live, f"test -e {gone} || mountpoint -q {gone}")
         assert code != 0, gone
-    for folder in ("/hagent/ipc", "/hagent/bin", "/hagent/run"):
-        for write in (
-            f"touch {folder}/x",
-            f"chmod 777 {folder}",
-            f"mount -o remount,rw {folder}",
-            f"mount -o remount,rw,bind {folder} && touch {folder}/x",
-        ):
-            code, _, _ = await sh(live, write)
-            assert code != 0, write
-    for write in (
-        "rm /hagent/ipc/hagent.sock",
-        "mv /hagent/ipc/hagent.sock /hagent/ipc/x",
-        "echo x > /hagent/run/env",
-        "rm /hagent/bin/README.md",
-    ):
-        code, _, _ = await sh(live, write)
-        assert code != 0, write
-    paths = live.machine.paths
-    for host in (paths.channel_dir, paths.bin_dir, paths.meta_dir):
-        assert not (Path(host) / "x").exists(), host
+    await _folders_are_locked(live)
     code, out, _ = await sh(live, "cat /hagent/run/env")
     assert "HAGENT_SOCKET=/hagent/ipc/hagent.sock" in out
+
+
+_TCP = "http://127.0.0.1:3180"
+FOLDERS = ("/hagent/ipc", "/hagent/bin", "/hagent/run")
+
+
+async def _no_write_below(live: Live, folder: str) -> None:
+    """Each write of root in the machine fails, and the host folder keeps its
+    entries."""
+    paths = live.machine.paths
+    host = {
+        "/hagent/ipc": paths.channel_dir,
+        "/hagent/bin": paths.bin_dir,
+        "/hagent/run": paths.meta_dir,
+    }[folder]
+    before = sorted(os.listdir(host))  # noqa: PTH208
+    known = {
+        "/hagent/ipc": "hagent.sock",
+        "/hagent/bin": "README.md",
+        "/hagent/run": "env",
+    }[folder]
+    writes = (
+        f"touch {folder}/x",
+        f"mkdir {folder}/x",
+        f"ln -s /etc/passwd {folder}/x",
+        f"chmod 777 {folder}",
+        f"chown root {folder}",
+        f"rm -f {folder}/{known}",
+        f"mv {folder}/{known} {folder}/x",
+        f"cp --remove-destination /etc/hostname {folder}/{known}",
+    )
+    # One exec for all: it prints each write that worked.
+    script = "\n".join(f"( {w} ) 2>/dev/null && echo '{w}'" for w in writes)
+    assert await sh(live, f"{script}\ntrue") == (0, "", "")
+    assert sorted(os.listdir(host)) == before  # noqa: PTH208
+
+
+async def _folders_are_locked(live: Live) -> None:
+    """TASK-259: the three folders are locked read-only, and host root owns
+    them."""
+    paths = live.machine.paths
+    for host in (paths.channel_dir, paths.bin_dir, paths.meta_dir):
+        assert os.stat(host).st_uid == 0, host  # noqa: PTH116
+    for folder in FOLDERS:
+        code, _, err = await sh(live, f"mountpoint -q {folder}")
+        assert code == 0, (folder, err)
+        await _no_write_below(live, folder)
+        for options in ("remount,rw", "remount,rw,bind"):
+            code, _, _ = await sh(live, f"mount -o {options} {folder}")
+            assert code != 0, (folder, options)
+        await _no_write_below(live, folder)
+    code, _, err = await sh(
+        live,
+        "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
+        " && test -r /hagent/bin/README.md && test -r /hagent/run/env",
+    )
+    assert code == 0, err
+
+
+async def test_the_folders_are_locked_after_mount_metadata(live: Live) -> None:
+    """TASK-259: ``mount_metadata`` gives the three folders in the same form as a
+    start."""
+    async with _second_machine(live) as other:
+        started = await sh(other, "cut -d' ' -f22 /proc/1/stat")
+        for name in folder_devices(other.machine.paths):
+            assert await live.incus.remove_device(
+                other.machine.name, name, other.machine.paths
+            )
+        for folder in FOLDERS:
+            code, _, _ = await sh(other, f"mountpoint -q {folder}")
+            assert code != 0, folder
+        live.machines._meta_checked.discard(other.machine.name)
+        assert await live.machines.mount_metadata(other.machine.agent_id)
+        assert await sh(other, "cut -d' ' -f22 /proc/1/stat") == started
+        await _folders_are_locked(other)
+
+
+async def _former_mounts(live: Live) -> None:
+    """Give the stopped machine the mounts and the channel directory of an app
+    before TASK-259."""
+    paths = live.machine.paths
+    data = await live.incus.instance(live.machine.name)
+    devices = dict(data["devices"])
+    devices.pop(IPC_DEVICE)
+    for name, source in (
+        (BIN_DEVICE, paths.former_bin_dir),
+        (RUN_DEVICE, paths.former_meta_dir),
+    ):
+        os.makedirs(source, exist_ok=True)  # noqa: PTH103
+        (Path(source) / "old").write_text("old")
+        devices[name] = {**devices[name], "source": source, "shift": "true"}
+    config = {**data["config"], "raw.lxc": paths.former_raw_lxc()}
+    await _incus_put_config(live, config, devices)
+    base = live.machine.idmap_base
+    os.chown(paths.channel_dir, base, base)
+    os.chmod(paths.channel_dir, 0o700)  # noqa: PTH101
+
+
+async def _present_mounts(live: Live) -> None:
+    data = await live.incus.instance(live.machine.name)
+    assert "raw.lxc" not in data["config"]
+    for name, device in folder_devices(live.machine.paths).items():
+        assert data["devices"][name] == device
+    await _folders_are_locked(live)
+
+
+async def _its_sockets_stay_closed(other: Live) -> None:
+    """The folder keeps the other users of the host out, for each mode of a
+    socket."""
+    paths = other.machine.paths
+    with contextlib.closing(socket.socket(socket.AF_UNIX)) as egress:
+        egress.bind(paths.egress_socket)
+        egress.listen()
+        give_socket(Path(paths.egress_socket), other.machine.idmap_base)
+        for sock in (paths.channel_socket, paths.egress_socket):
+            await sh(other, f"chmod 666 /hagent/ipc/{Path(sock).name}")
+            assert os.stat(sock).st_mode & 0o777 == 0o666  # noqa: PTH116
+            await _host_user_is_refused(sock)
+    os.unlink(paths.egress_socket)  # noqa: PTH108
+
+
+async def test_a_machine_with_former_mounts_gets_the_present_ones(live: Live) -> None:
+    """TASK-259 AC #4, TASK-256 AC #5 and #6. The app sets the owner and
+    the mode of the channel directory. The next start of the machine replaces the
+    mounts, and so does a revert to a version with the former mounts."""
+    async with _second_machine(live) as other:
+        agent_id, paths = other.machine.agent_id, other.machine.paths
+        await live.machines.stop(agent_id)
+        await _former_mounts(other)
+        version = "agent-20261220t000000z-aaaaaa"
+        await live.machines.snapshot(agent_id, version)
+        # The state of an earlier app: it started the machine itself.
+        await live.incus.set_state(other.machine.name, "start", paths)
+        await _wait_running(other)
+        # Entries that are no socket of the app, with a link out of the folder.
+        folder = Path(paths.channel_dir)
+        (folder / "left").mkdir()
+        (folder / "left" / "file").write_text("x")
+        (folder / "egress.sock").symlink_to(live.config.bin_dir / "README.md")
+        for path in (folder / "left", folder / "left" / "file"):
+            os.chown(path, other.machine.idmap_base, other.machine.idmap_base)
+        readme = (live.config.bin_dir / "README.md").stat()
+
+        # A new run of the app opens the channel again.
+        await live.channel.close(agent_id)
+        live.machines.prepare_channel(other.machine)
+        await live.channel.open(
+            agent_id, Path(paths.channel_socket), other.machine.idmap_base
+        )
+        assert os.listdir(folder) == ["hagent.sock"]  # noqa: PTH208
+        assert (live.config.bin_dir / "README.md").stat() == readme
+        await sh(other, "mount -o remount,rw,bind /hagent/ipc")
+        await _no_write_below(other, "/hagent/ipc")
+        await _its_sockets_stay_closed(other)
+        # A program that uses a former folder does not stop the replacement.
+        code, _, err = await sh(
+            other,
+            "cat /hagent/bin/old /hagent/run/old && (cd /hagent/bin && exec setsid"
+            " sleep 600 >/dev/null 2>&1 &)",
+        )
+        assert code == 0, err
+        for way in ("--unix-socket /hagent/ipc/hagent.sock http://h", _TCP):
+            code, _, err = await sh(other, f"curl -s -f {way}/self")
+            assert code == 0, (way, err)
+        # The two other folders change at once. The first one needs the restart.
+        live.machines._meta_checked.discard(other.machine.name)
+        assert await live.machines.mount_metadata(agent_id)
+        assert agent_id in live.machines.restart_needed
+        for name in ("/hagent/bin", "/hagent/run"):
+            await sh(other, f"mount -o remount,rw,bind {name}")
+            await _no_write_below(other, name)
+
+        await _restart(other)
+        await _present_mounts(other)
+        await live.machines.get(agent_id)
+        assert agent_id not in live.machines.restart_needed
+
+        # A revert to the version with the former mounts.
+        await live.machines.stop(agent_id)
+        await live.machines.restore(agent_id, version)
+        config = (await live.incus.instance(other.machine.name))["config"]
+        assert config["raw.lxc"] == paths.former_raw_lxc()
+        await live.machines.reset_after_restore(agent_id)
+        await live.machines.start(agent_id)
+        await _wait_running(other)
+        await _present_mounts(other)
 
 
 async def test_the_metadata_directory_is_read_only_and_updates_in_place(
@@ -1438,35 +1627,26 @@ async def test_a_file_at_hagent_run_after_an_unmount_does_not_stop_the_machine(
 ) -> None:
     """TASK-210.21, review S2. Root in the machine unmounts ``/hagent/run``
     and puts a file there. LXC cannot mount a directory on a file, so the
-    start with the device fails. The app starts the machine without the
-    devices of /hagent/bin and /hagent/run."""
+    start with the device fails. The app starts the machine without it and adds
+    it again. Incus replaces the file at this step (TASK-259)."""
     async with _second_machine(live) as other:
-        name, agent_id = other.machine.name, other.machine.agent_id
+        name = other.machine.name
         assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
-        code, _, err = await sh(
-            other, "umount /hagent/run && rmdir /hagent/run && echo mine > /hagent/run"
-        )
-        assert code == 0, err
-        await _restart(other)
-        assert await sh(other, "cat /hagent/run") == (0, "mine\n", "")
-        devices = (await live.incus.instance(name))["devices"]
-        assert RUN_DEVICE not in devices
-        assert BIN_DEVICE not in devices
-        # The socket stays: it is no device.
-        code, _, err = await sh(
-            other, "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://h/self"
-        )
-        assert code == 0, err
-        # The next start works too. After root removes the file, the app
-        # adds the directories again.
-        await _restart(other)
-        code, _, err = await sh(other, "rm /hagent/run")
-        assert code == 0, err
-        assert await live.machines.mount_metadata(agent_id)
-        assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
+        for _ in range(2):
+            code, _, err = await sh(
+                other,
+                "umount /hagent/run && rmdir /hagent/run && echo mine > /hagent/run",
+            )
+            assert code == 0, err
+            await _restart(other)
+            assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
+            devices = (await live.incus.instance(name))["devices"]
+            assert {BIN_DEVICE, IPC_DEVICE, RUN_DEVICE} <= set(devices)
+            await _folders_are_locked(other)
+        # The next start works with no repair.
         await _restart(other)
         assert await sh(other, "cat /hagent/run/brief.md") == (0, "one", "")
-        assert (await sh(other, "test -r /hagent/bin/README.md"))[0] == 0
+        await _folders_are_locked(other)
 
 
 async def test_a_symlink_at_hagent_run_after_an_unmount_does_not_stop_the_machine(
@@ -1483,9 +1663,9 @@ async def test_a_symlink_at_hagent_run_after_an_unmount_does_not_stop_the_machin
 
 async def test_a_file_at_hagent_does_not_stop_the_machine(live: Live) -> None:
     """TASK-256: root unmounts the three folders and puts a file at /hagent.
-    The ipc mount is ``optional``, and the app starts the machine without the
-    two disk devices. The TCP channel still works. After root removes the
-    file, the next start gives the three mounts again."""
+    The app starts the machine without the three devices. The TCP channel
+    still works. After root removes the file, the next start gives the three
+    mounts again."""
     async with _second_machine(live) as other:
         code, _, err = await sh(
             other,
@@ -1523,10 +1703,8 @@ def _host_mounts() -> str:
 )
 async def test_a_symlink_below_hagent_moves_no_mount(live: Live, plant: str) -> None:
     """TASK-256: /hagent/ipc is on the root disk of the machine, which root
-    writes. A planted symlink must not move the bind of the channel
-    directory to another place: LXC refuses a mount target with a symlink,
-    and ``optional`` then skips the mount. The machine runs, with the TCP
-    channel."""
+    writes. A symlink there must not stop the machine or make a mount on the
+    host. The machine runs, with the TCP channel."""
     async with _second_machine(live) as other:
         before = _host_mounts()
         code, _, err = await sh(other, plant)
@@ -2189,17 +2367,9 @@ async def test_the_idmap_and_the_socket_owner_survive_a_restart(live: Live) -> N
     assert code == 0
 
 
-async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
-    assert live.config.channels_dir.stat().st_mode & 0o777 == 0o711
-    folder = os.stat(live.machine.paths.channel_dir)  # noqa: PTH116
-    assert folder.st_mode & 0o777 == 0o700
-    assert folder.st_uid == live.machine.idmap_base
-    sock = live.machine.paths.channel_socket
-    probe = (
-        f"import socket, sys\ns = socket.socket(socket.AF_UNIX)\ns.connect({sock!r})\n"
-    )
-    # nobody (65534) stands in for any local user of the sandbox host.
-    found = await asyncio.to_thread(
+async def _host_user_is_refused(sock: str) -> None:
+    """nobody (65534) stands in for any local user of the sandbox host."""
+    refused = await asyncio.to_thread(
         subprocess.run,
         [
             "/usr/bin/setpriv",
@@ -2208,14 +2378,26 @@ async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
             "--clear-groups",
             "/usr/bin/python3",
             "-c",
-            probe,
+            f"import socket\nsocket.socket(socket.AF_UNIX).connect({sock!r})\n",
         ],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert found.returncode != 0
-    assert "PermissionError" in found.stderr
+    assert refused.returncode != 0
+    assert "PermissionError" in refused.stderr
+
+
+async def test_a_host_user_cannot_reach_the_channel(live: Live) -> None:
+    assert live.config.channels_dir.stat().st_mode & 0o777 == 0o711
+    folder = os.stat(live.machine.paths.channel_dir)  # noqa: PTH116
+    assert folder.st_mode & 0o777 == 0o710
+    assert (folder.st_uid, folder.st_gid) == (0, live.machine.idmap_base)
+    sock = live.machine.paths.channel_socket
+    found = os.stat(sock)  # noqa: PTH116
+    assert found.st_mode & 0o777 == 0o600
+    assert found.st_uid == live.machine.idmap_base
+    await _host_user_is_refused(sock)
     # The machine still reaches it (the round trip test covers TCP too).
     code, _, _ = await sh(
         live, "curl -s -f --unix-socket /hagent/ipc/hagent.sock http://hagent/self"
@@ -2233,8 +2415,8 @@ async def test_incus_takes_a_pinned_base_that_is_in_use(live: Live) -> None:
     # install lock and the overlap test of the outer shell must (review S1).
     paths = paths_for(live.config, "h210t-dup")
     # Incus refuses a disk device with no source. ``provision`` makes the
-    # directory before its create too.
-    live.machines.prepare_metadata("dup")
+    # directories before its create too.
+    live.machines._host_dirs(paths, live.machine.idmap_base)
     body = {
         "name": paths.machine,
         "type": "container",
@@ -2329,9 +2511,10 @@ async def test_a_port_forwards_through_a_host_socket(live: Live) -> None:
             f"port socket: uid={found.st_uid} gid={found.st_gid}"
             f" mode={found.st_mode & 0o777:o}"
         )
-        # The host directory keeps each other host user out.
-        folder = os.stat(live.machine.paths.channel_dir)  # noqa: PTH116
-        assert folder.st_mode & 0o777 == 0o700
+        # Each host user can pass the directory. The socket refuses the
+        # others: only host root can write to it.
+        assert found.st_uid == 0
+        assert found.st_mode & 0o022 == 0
     finally:
         await sh(live, "systemctl stop h210ui")
         await live.machines.unforward_port(AGENT, PORT_KEY)
