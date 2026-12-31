@@ -265,7 +265,7 @@ back() {
     git -C "$AGENT" worktree prune
     git -C "$AGENT" worktree add --quiet --detach "$NEXT"
     git -C "$NEXT" diff --binary --no-renames --no-ext-diff "$new" "$old" |
-        git -C "$NEXT" apply --3way --index ||
+        git -C "$NEXT" apply --quiet --3way --index ||
         fail "your later commits changed the same lines. Revert them first"
     git -C "$NEXT" commit --quiet -m "Go back to the program from before the update" \
         -m "To take the update again: git revert this commit in /srv/agent-next."
