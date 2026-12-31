@@ -85,6 +85,29 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(box.queryByText(/inbox items wait/)).toBeNull();
   });
 
+  it("keeps the chat open with a public repository and a restart", async () => {
+    machineApp({
+      problems: [
+        {
+          code: "remote_public",
+          message: "The GitHub repository of climate-agent is public",
+          since: null,
+          until: null,
+        },
+        {
+          code: "restart_needed",
+          message: "hagent has a security update that needs a restart",
+          since: null,
+          until: null,
+        },
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("The agent has warnings")).toBeVisible();
+    expect(screen.getByText(/restart the machine in \/status/)).toBeVisible();
+  });
+
   it("keeps a past failed call with a public repository", async () => {
     machineApp({
       problems: [
@@ -124,6 +147,26 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     const title = await screen.findByText("The disk of the machine is full");
     expect(
       within(title.parentElement as HTMLElement).getByText(message),
+    ).toBeVisible();
+  });
+
+  it("asks for a restart that an update needs (TASK-259)", async () => {
+    const message = "hagent has a security update that needs a restart";
+    const restart = {
+      code: "restart_needed",
+      message,
+      since: null,
+      until: null,
+    };
+    machineApp({ problems: [restart], waiting: 0 });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "Restart the machine to finish the update",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).toBeVisible();
+    expect(
+      box.getByText("Next step: restart the machine in /status."),
     ).toBeVisible();
   });
 

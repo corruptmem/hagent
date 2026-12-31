@@ -65,10 +65,10 @@ class MachineConfig:
       counts the shared image data, so the root disk gets this size on top
       of the disk limit. A larger image gets its own size (``images.py``).
       A machine from before TASK-264.2 has this size.
-    - ``root_dir``: the host directory of the machine files: ``bin/`` (the
+    - ``root_dir``: the host directory of the machine files: ``tools/`` (the
       source of ``/hagent/bin`` of each machine), ``channels/<machine>/``
       (the host endpoint of each machine, at ``/hagent/ipc``) and
-      ``meta/<machine>/`` (the source of ``/hagent/run`` of each machine).
+      ``run/<machine>/`` (the source of ``/hagent/run`` of each machine).
     - ``name_prefix``: the prefix of each machine name.
     - ``idmap_base_first``: the host user ID of the first pinned idmap
       base. Each machine gets a range of 65536 from there. The default is
@@ -237,6 +237,12 @@ class MachineConfig:
     @property
     def bin_dir(self) -> Path:
         """The host source of ``/hagent/bin``: one folder for all machines."""
+        return Path(self.root_dir) / "tools"
+
+    @property
+    def former_bin_dir(self) -> Path:
+        """The source of ``/hagent/bin`` of an app before TASK-259. This app never
+        reads or writes it. A saved version of that time names it, so it stays."""
         return Path(self.root_dir) / "bin"
 
     @property
@@ -247,6 +253,12 @@ class MachineConfig:
     @property
     def metas_dir(self) -> Path:
         """The parent of the metadata directories (TASK-210.21)."""
+        return Path(self.root_dir) / "run"
+
+    @property
+    def former_metas_dir(self) -> Path:
+        """The parent of the metadata directories of an app before TASK-259. The
+        rule of ``former_bin_dir`` is true here too."""
         return Path(self.root_dir) / "meta"
 
     def meta_dir(self, machine: str) -> Path:

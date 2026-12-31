@@ -287,7 +287,7 @@ async def test_a_person_deletes_an_unknown_machine(env: Env, empty: Database) ->
             again = await client.delete(f"/api/machine/unknown/{_name(one)}")
             assert again.status == 404
         assert not (env.root / "channels" / _name(one)).exists()
-        assert not (env.root / "meta" / _name(one)).exists()
+        assert not (env.root / "run" / _name(one)).exists()
     finally:
         await env.machine.stop()
     # The machine of an agent is not unknown: this route never deletes it.

@@ -130,9 +130,11 @@ async def test_an_unknown_path_is_not_supported(env: Env) -> None:
     assert headers["x-should-retry"] == "false"
 
 
-async def test_the_socket_is_open_to_root_in_the_machine(env: Env) -> None:
+async def test_only_the_owner_of_the_socket_connects(env: Env) -> None:
+    """TASK-259: each host user can pass the directory, so the mode of the
+    socket keeps them out."""
     mode = env.socket("a1").stat().st_mode & 0o777
-    assert mode == 0o666
+    assert mode == 0o600
 
 
 async def test_close_removes_only_the_socket(env: Env) -> None:

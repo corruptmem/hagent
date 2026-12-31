@@ -1,2 +1,3 @@
 - Run the front-end checks in parallel and give the Home Assistant integration and app tests more workers to shorten the full check.
 - Cut the CPU time of the integration tests: asyncio records short stacks in its debug mode. Cut the CPU time of the web tests: a try of `findBy` or `waitFor` prints no DOM.
+- A web test of the maths rendering no longer fails on a busy host: it compares two times of the same run, not a time with a fixed limit.

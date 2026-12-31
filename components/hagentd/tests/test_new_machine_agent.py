@@ -261,7 +261,7 @@ async def test_the_default_skills_reach_hagent_skills(api: Api) -> None:
     agent = await env.h.agents.get(body["id"])
     assert [s.name for s in agent.definition.skills] == ["energy-tariffs"]
     await wait_until(lambda: _status(env, agent.id) == "Running")
-    skill = env.root / "meta" / f"hagent-{agent.id}" / "skills" / "energy-tariffs"
+    skill = env.root / "run" / f"hagent-{agent.id}" / "skills" / "energy-tariffs"
     await wait_until((skill / "SKILL.md").exists)
     assert "Plan cheap runs." in (skill / "SKILL.md").read_text()
 

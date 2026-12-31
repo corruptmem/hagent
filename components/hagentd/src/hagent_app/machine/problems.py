@@ -120,6 +120,20 @@ def budget_problems(spent: Sequence[SpentBudget]) -> list[Problem]:
     ]
 
 
+def restart_problem(*, needed: bool) -> Problem | None:
+    """The problem of a machine that runs since before an update that changed its
+    folders (TASK-259). The app never stops such a machine itself: its programs
+    can control a device at that moment."""
+    if not needed:
+        return None
+    return Problem(
+        "restart_needed",
+        "hagent has a security update that needs a restart of this machine. The"
+        " agent works until then, without this update. Restart the machine as soon"
+        " as its programs can stop for a moment",
+    )
+
+
 _OWNER = {"installation": "all machine agents"}
 
 

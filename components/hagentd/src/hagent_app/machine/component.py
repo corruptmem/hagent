@@ -133,6 +133,7 @@ from hagent_app.machine.problems import (
     limit_problems,
     public_remote_problems,
     refused_call,
+    restart_problem,
     start_problem,
 )
 from hagent_app.machine.proposal_routes import AgentProposals
@@ -2053,14 +2054,14 @@ class MachineComponent:
         try:
             if await self._machines().mount_metadata(agent_id):
                 _LOG.info(
-                    "added /hagent/bin and /hagent/run to the machine of agent %s",
+                    "added the folders below /hagent to the machine of agent %s",
                     agent_id,
                 )
         except MachineError:
             raise
         except Exception:
             _LOG.exception(
-                "cannot add /hagent/bin and /hagent/run to the machine of agent %s",
+                "cannot add the folders below /hagent to the machine of agent %s",
                 agent_id,
             )
 
@@ -2413,8 +2414,8 @@ class MachineComponent:
         """What stops the work of the agent now (section 18.8): a full disk
         first, then each inbox that no program reads or where items build up,
         then the causes of no model call, then the limits that refused its inbox
-        items, then each public remote of a repository. ``waiting`` is true when
-        its inbox
+        items, then each public remote of a repository, then a restart that an
+        update needs. ``waiting`` is true when its inbox
         ``default`` has items that did not end."""
         found = await self._model_problems(agent, waiting=waiting)
         spent = any(p.code == "budget_spent" for p in found)
@@ -2432,7 +2433,8 @@ class MachineComponent:
             full=use is not None and use.full,
             disk_gib=self.machines.limits_of(agent.id).disk_gib,
         )
-        return [disk, *found] if disk else found
+        restart = restart_problem(needed=agent.id in self.machines.restart_needed)
+        return [p for p in (disk, *found, restart) if p is not None]
 
     def _saw_budget(self, agent_id: str, *, spent: bool) -> None:
         """Note the budget of the agent. An agent can stop its reads while it is
