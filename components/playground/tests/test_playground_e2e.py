@@ -1660,7 +1660,7 @@ def test_the_agent_runs_a_session_of_its_own(world: World) -> None:
     )
     # The turns of both sessions stay, and only root can open them.
     root = "/var/lib/agentd/sessions"
-    assert "e2e-job\nmain" in world.run(agent, f"ls {root}")
+    assert {"e2e-job", "main"} <= set(world.run(agent, f"ls {root}").split())
     assert "700" in world.run(agent, f"stat -c %a {root}/main")
     log = world.run(agent, f"cat {root}/e2e-job/turns/*/0001-*/turn.jsonl | tail -n 1")
     assert json.loads(log)["type"] == "turn_finished"
