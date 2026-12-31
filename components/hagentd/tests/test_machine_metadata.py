@@ -56,6 +56,7 @@ NAMES = [
     "skills",
     "skills.json",
     "subscriptions.json",
+    "template.json",
 ]
 NOW = "2026-12-10T10:00:00+00:00"
 
@@ -208,6 +209,12 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
         "definition_version": 1,
         "daily_usd": 0.75,
         "live": "http://127.0.0.1:3180/self",
+    }
+    # No choice: the machine uses the defaults of its image (TASK-297.1).
+    assert _read(env, agent, "template.json") == {
+        "definition_version": 1,
+        "skills": {},
+        "settings": {},
     }
     # The control entities, with the old outputs (TASK-248.1).
     assert _read(env, agent, "outputs.json") == {

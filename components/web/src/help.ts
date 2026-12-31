@@ -805,6 +805,35 @@ export const SKILL_FINDER = {
 } as const;
 
 /** The skills of a machine agent (TASK-210.29). */
+/** The skills and the settings of the template of a machine (TASK-297.1). */
+export const TEMPLATE_TEXT = {
+  skills: "Skills of the template",
+  skillsNote: "These skills are part of the machine image.",
+  settings: "Settings of the template",
+  from: (name: string) =>
+    `${name} offers these settings. A change needs no restart of the machine.`,
+  noSettings: "The machine image of this agent offers no settings.",
+  default: "default",
+  agentChooses: "The template decides",
+  notAvailable: " (not available)",
+  range: (min: number | null, max: number | null, value: number | null) => {
+    const limits =
+      min !== null && max !== null
+        ? `${String(min)} to ${String(max)}`
+        : min !== null
+          ? `At least ${String(min)}`
+          : max !== null
+            ? `At most ${String(max)}`
+            : null;
+    const parts = [limits, value === null ? null : `default ${String(value)}`];
+    return parts.filter((p) => p !== null).join(", ") || null;
+  },
+  changed: (saved: string) =>
+    saved
+      ? `The saved value is now ${saved}. Save replaces it.`
+      : "The saved value is now the default. Save replaces it.",
+} as const;
+
 export const AGENT_SKILLS = {
   title: "Installed",
   none: "This agent has no skills.",
@@ -1354,10 +1383,16 @@ export const NEW_MACHINE_TEXT = {
   pypi: "Allow downloads of Python packages (pypi.org)",
   pypiNote:
     "The agent can then install packages. You can change the allowed hosts later in the permissions of the agent.",
-  skills: "Customise skills",
-  defaultSkills: "Default skills",
+  templateSkills: "Customise skills of the template",
+  templateSkillsOn: "Skills of the template that are on",
+  noTemplateSkills: "All skills of the template are off.",
+  templateSettings: "Customise settings of the template",
+  templateSettingsNote: (labels: string) =>
+    `The agent starts with the defaults: ${labels}.`,
+  skills: "Customise installed skills",
+  defaultSkills: "Installed skills that are on",
   noDefaultSkills:
-    "No default skills. Turn on skills for new machine agents in Settings, Machine, Skills.",
+    "No installed skills. Turn on skills for new machine agents in Settings, Machine, Skills.",
   installed: "Installed skills",
   onForAgent: "On for this agent",
   limits: "Customise limits",
@@ -1521,6 +1556,9 @@ export const HISTORY_LABELS: Record<string, string> = {
   "tools.notes": "Change notes",
   "machine.provider_tools": "Provider tools",
   "machine.effort_caps": "Effort limits",
+  "machine.template": "Template choices",
+  "machine.template.skills": "Skills of the template",
+  "machine.template.settings": "Settings of the template",
 };
 
 /** A permission in words: what the agent can do (TASK-293.6). */

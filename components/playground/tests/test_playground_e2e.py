@@ -489,6 +489,35 @@ def test_the_agent_uses_the_real_client(world: World) -> None:
     assert "example.com" in json.dumps(refusals)
 
 
+def test_the_page_offers_the_skills_of_the_image(world: World, page: Page) -> None:
+    """TASK-297.1: the manifest of the real image, and the choices in the machine."""
+    image = world.app("machine/new")["image"]
+    shown = world.app("machine/image/check", "POST", {"url": image})["manifest"]
+    inside = json.loads(world.run(world.agents[0], "cat /etc/hagent-manifest.json"))
+    assert [s["name"] for s in shown["skills"]] == [s["name"] for s in inside["skills"]]
+    assert [s["key"] for s in shown["settings"]] == [
+        s["key"] for s in inside["settings"]
+    ]
+    skill = shown["skills"][0]
+    page.goto(f"{world.playground.url}/agents/{world.agents[0]}/chat?view=skills")
+    group = page.get_by_role("list", name="Skills of the template")
+    switch = group.get_by_role("switch").first
+    switch.wait_for(timeout=60_000)
+    assert switch.is_checked() == skill["default"]
+    switch.click()
+    read = "cat /hagent/run/template.json"
+    until(
+        lambda: skill["name"] in json.loads(world.run(world.agents[0], read))["skills"],
+        "choice in the machine",
+    )
+    chosen = json.loads(world.run(world.agents[0], read))["skills"]
+    assert chosen == {skill["name"]: not skill["default"]}
+    shot(page, "template-skills")
+    # The other tests use this agent too.
+    until(switch.is_enabled, "end of the save")
+    switch.click()
+
+
 def test_the_facts_fit_in_the_shell_of_the_agent(world: World) -> None:
     """TASK-247: the shell tool shows the last 16 KB. The catalogue is the real one. The
     steps of the instructions find a model that the short text does not have."""

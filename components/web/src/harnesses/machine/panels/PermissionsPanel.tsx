@@ -11,24 +11,19 @@
  * definition. `haAccess.ts` maps the HA rows to the definition.
  */
 import { Link } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode, type SyntheticEvent } from "react";
 import {
   effectivePermissionsQuery,
   haCatalogQuery,
 } from "../../../api/machinePermissions";
-import {
-  agentQuery,
-  agentsQuery,
-  keys,
-  settingsQuery,
-} from "../../../api/queries";
+import { agentQuery, agentsQuery, settingsQuery } from "../../../api/queries";
 import type { Agent, AgentDefinition, ProviderTool } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Dialog, Icon, Loading } from "../../../components/ui";
 import { chatTime } from "../../../screens/inspect/format";
-import { changeDefinition } from "../changeDefinition";
+import { useSave, type Change, type Saving } from "../useSave";
 import { HOST_TIMES, withHost, withoutHost, type HostTime } from "../hostTime";
 import { useNow } from "../useNow";
 import {
@@ -69,31 +64,6 @@ export default function PermissionsPanel({ agentId }: PanelProps) {
   return <Loading />;
 }
 
-type Change = (definition: AgentDefinition) => AgentDefinition;
-
-/** One save at a time. `busy` names the row whose save runs. */
-function useSave(agentId: string) {
-  const client = useQueryClient();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const save = async (key: string, change: Change): Promise<boolean> => {
-    if (busy !== null) return false;
-    setBusy(key);
-    setError(null);
-    try {
-      await changeDefinition(client, agentId, change);
-      await client.invalidateQueries({ queryKey: keys.agents });
-      return true;
-    } catch (err) {
-      setError(err);
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
-  return { busy, error, save };
-}
-
 function Permissions({ agent }: { agent: Agent }) {
   const saving = useSave(agent.id);
   const { error } = saving;
@@ -118,8 +88,6 @@ function Permissions({ agent }: { agent: Agent }) {
     </div>
   );
 }
-
-export type Saving = ReturnType<typeof useSave>;
 
 export function Section({
   title,

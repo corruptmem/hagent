@@ -2245,6 +2245,16 @@ async def test_the_agent_sees_its_provider_tools(env: Env) -> None:
     )
 
 
+async def test_a_new_choice_for_the_template_wakes_the_agent(env: Env) -> None:
+    """TASK-297.1: ``template.json`` shows the choices, so the agent reads it again."""
+    agent = await env.machine_agent()
+    changed = {"template": {"skills": {"charts": False}}}
+    await env.h.agents.update(agent.id, _with(agent, machine=changed))
+    await _settled(env, agent, 2)
+    [(version, fields)] = await _wakes(env, agent.id)
+    assert (version, fields) == (2, ["machine.template"])
+
+
 async def test_a_change_of_the_egress_list_wakes_the_agent(env: Env) -> None:
     """TASK-210.39: ``GET /self`` shows the list, so the agent can use it. The
     other field of ``machine`` stays out of the wake."""

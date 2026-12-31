@@ -3,8 +3,8 @@ design-machine section 19).
 
 - ``GET /api/machine/new``: the default limits, their ceilings, the default
   skills and the address of the default image of a new machine agent.
-- ``POST /api/machine/image/check``: the release and the hash of the image at
-  an address.
+- ``POST /api/machine/image/check``: the release, the hash and the manifest of
+  the image at an address.
 - ``POST /api/machine/agents``: create a machine agent from the image that the
   page showed, else from the default image.
 - ``GET /api/agents/<id>/machine/image``: the image of an agent.
@@ -27,14 +27,22 @@ import aiohttp
 from aiohttp import web
 
 from hagent_app.agents.definition import fill_new_agent
-from hagent_app.agents.models import AgentError
+from hagent_app.agents.models import AgentError, DefinitionInvalidError
 from hagent_app.agents.store import parse_written
 from hagent_app.common.people import person_of
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
-from hagent_app.machine.images import SHA256, ImageError, Source, insert_agent
+from hagent_app.machine.images import (
+    SHA256,
+    ImageError,
+    Source,
+    insert_agent,
+    known,
+    manifest_hash,
+)
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.limits import defaults_data
+from hagent_app.machine.manifest import errors
 
 # The status of an error of the agents service, as the agents API gives it.
 _AGENT_STATUS = {"name_conflict": 409, "definition_invalid": 422}
@@ -45,7 +53,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.service import AgentService
     from hagent_app.common.people import Person
     from hagent_app.machine.config import MachineConfig
-    from hagent_app.machine.images import Images
+    from hagent_app.machine.images import Image, Images
 
 # The HTTP status of each image error code. Each other code is 422.
 _STATUS = {
@@ -58,6 +66,8 @@ _STATUS = {
 }
 _CREATE_KEYS = frozenset({"definition", "image"})
 _IMAGE_KEYS = frozenset({"url", "sha256"})
+# The hash of the manifest that the page showed, or null for none (TASK-297.1).
+_MANIFEST_KEY = "manifest_sha256"
 type _Also = Callable[[sqlite3.Connection, str], None]
 
 
@@ -83,14 +93,19 @@ def image_error(err: ImageError) -> ApiError:
 
 
 async def _with_image(
-    parts: NewAgentParts, source: Source, write: Callable[[_Also], Awaitable[Agent]]
+    parts: NewAgentParts,
+    source: Source,
+    write: Callable[[_Also], Awaitable[Agent]],
+    *,
+    shown: bool,
 ) -> Agent:
     """Import the image of ``source``, then make the agent with ``write``. The
-    row of the image is in the transaction of the agent."""
+    row of the image is in the transaction of the agent. ``shown`` is the one of
+    ``Images.hold``."""
     try:
-        async with parts.images.hold(source) as image:
+        async with parts.images.hold(source, shown=shown) as image:
             agent = await write(
-                lambda conn, new: _add(conn, new, source, image.size, parts.images)
+                lambda conn, new: _add(conn, new, source, image, parts.images)
             )
     except ImageError as err:
         raise image_error(err) from None
@@ -100,11 +115,42 @@ async def _with_image(
 
 
 def _add(
-    conn: sqlite3.Connection, agent_id: str, source: Source, size: int, images: Images
+    conn: sqlite3.Connection,
+    agent_id: str,
+    source: Source,
+    image: Image,
+    images: Images,
 ) -> None:
-    insert_agent(conn, agent_id, source, size)
+    insert_agent(conn, agent_id, source, image)
     # Before the change event of the new agent: its machine needs the size.
-    images.created(agent_id, size)
+    images.created(agent_id, source, image)
+
+
+def _check_choices(source: Source, definition: AgentDefinition) -> None:
+    """Refuse a choice that the image does not take (``machine.template``)."""
+    found = errors(known(source.manifest), definition.machine.template)
+    if found:
+        msg = "the agent definition is not valid"
+        raise DefinitionInvalidError(msg, found)
+
+
+def _image_body(image: Any) -> bool:
+    """True for a good ``image`` of a create."""
+    if not isinstance(image, dict) or set(image) - {_MANIFEST_KEY} != _IMAGE_KEYS:
+        return False
+    hashes = [image["sha256"]]
+    if image.get(_MANIFEST_KEY) is not None:
+        hashes.append(image[_MANIFEST_KEY])
+    return all(isinstance(h, str) and SHA256.fullmatch(h) for h in hashes)
+
+
+def _changed(image: dict[str, Any], source: Source) -> bool:
+    """True when the address has another release than the page showed. A client from
+    before TASK-297.1 names no manifest."""
+    return image["sha256"] != source.sha256 or (
+        _MANIFEST_KEY in image
+        and image[_MANIFEST_KEY] != manifest_hash(source.manifest)
+    )
 
 
 class NewAgentApi:
@@ -168,7 +214,7 @@ class NewAgentApi:
         return json_response(
             {
                 **source.to_data(),
-                "imported": await parts.images.imported(source.sha256),
+                "imported": await parts.images.imported(source),
             }
         )
 
@@ -217,25 +263,25 @@ class NewAgentApi:
         # limits and the budget at the save, as for each other save.
         definition = parse_written(fill_new_agent(raw))
         image = body.get("image")
-        if image is not None and (
-            not isinstance(image, dict)
-            or set(image) != _IMAGE_KEYS
-            or not isinstance(image["sha256"], str)
-            or not SHA256.fullmatch(image["sha256"])
-        ):
-            raise ApiError(400, "invalid_body", "image has url and sha256 only")
+        if image is not None and not _image_body(image):
+            raise ApiError(
+                400,
+                "invalid_body",
+                "image has url and sha256, and manifest_sha256 if you want",
+            )
         # A bad limit costs no download.
         parts.service().check(definition)
         source = await self._resolve(
             parts, parts.default_image() if image is None else image["url"]
         )
-        if image is not None and image["sha256"] != source.sha256:
+        if image is not None and _changed(image, source):
             raise ApiError(
                 409,
                 "image_changed",
                 "the image at this address changed after the page showed it. Check"
                 " the current hash, then create the agent again",
             )
+        _check_choices(source, definition)
         agent = await self._create_from(parts, definition, source, person_of(request))
         return json_response(parts.agent_json(agent), status=201)
 
@@ -249,7 +295,7 @@ class NewAgentApi:
         async def write(also: _Also) -> Agent:
             return await parts.service().create(definition, person=person, also=also)
 
-        return await _with_image(parts, source, write)
+        return await _with_image(parts, source, write, shown=True)
 
     async def create(
         self, definition: AgentDefinition, *, person: Person | None
@@ -258,6 +304,7 @@ class NewAgentApi:
         parts = self._need()
         parts.service().check(definition)
         source = await self._resolve(parts, parts.default_image())
+        _check_choices(source, definition)
         return await self._create_from(parts, definition, source, person)
 
     async def copy(
@@ -280,7 +327,8 @@ class NewAgentApi:
         async def write(also: _Also) -> Agent:
             return await parts.service().copy(agent_id, name, person=person, also=also)
 
-        return await _with_image(parts, source, write)
+        # The record of an older agent does not say if its image has a manifest.
+        return await _with_image(parts, source, write, shown=found is None)
 
     async def _image(self, request: web.Request) -> web.Response:
         parts = self._need()

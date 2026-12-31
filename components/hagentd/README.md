@@ -1039,6 +1039,13 @@ on each port with a secret, and the port waits for the operator again. Then it r
 columns and the row of the migration. The secrets are lost. Run it with `sqlite3 -bail`
 and the steps above.
 
+Migration `20261231032051_image_manifests` (TASK-297.1) has a revert file. The release
+before it has no definition field `machine.template`, and refuses a definition with it.
+The revert file `src/hagent_app/storage/revert/20261231032051_image_manifests.sql` removes
+the field from each definition version, the two `manifest` columns and the row of the
+migration. The chosen skills and settings of each template are lost. Run it with
+`sqlite3 -bail` and the steps above.
+
 To go back over more than one migration, run the revert files from the newest
 to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
 the data folder from before the update is the only way back with all rows.

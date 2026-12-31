@@ -1020,6 +1020,44 @@ MACHINE_REPO_NAME = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 MAX_MACHINE_REPOS = 16
 
 
+# The most skills and the most settings that a definition can choose: the limits of
+# the manifest of an image (``machine/manifest.py``).
+MAX_TEMPLATE_CHOICES = 50
+# A number of a setting. The bound keeps each one exact in JSON.
+_CHOICE_NUMBER = Field(ge=-1e15, le=1e15)
+type TemplateValue = (
+    Annotated[str, Field(max_length=1000)]
+    | bool
+    | Annotated[int, _CHOICE_NUMBER]
+    | Annotated[float, _CHOICE_NUMBER]
+    | None
+)
+
+
+class MachineTemplate(_Model):
+    """What the operator chose for the template of the machine (TASK-297.1,
+    design-machine section 3.5.1): the skills that are on or off, and the values
+    of the settings. An entry that is missing has the default of the manifest of
+    the image. The model holds only the outer bounds: ``machine/manifest.py``
+    checks the names and the values. Only a person changes it."""
+
+    skills: Annotated[dict[SkillName, bool], Field(max_length=MAX_TEMPLATE_CHOICES)] = (
+        Field(default_factory=dict)
+    )
+    settings: Annotated[
+        dict[
+            Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")],
+            TemplateValue,
+        ],
+        Field(max_length=MAX_TEMPLATE_CHOICES),
+    ] = Field(default_factory=dict)
+
+    @property
+    def custom(self) -> bool:
+        """True when the operator chose something."""
+        return bool(self.skills or self.settings)
+
+
 class MachineRepoSettings(_Model):
     """The settings of one repository that a machine registered
     (design-machine section 21). ``remote`` is the GitHub repository that
@@ -1091,6 +1129,8 @@ class MachineFields(_Model):
         ],
         Field(max_length=MAX_MACHINE_REPOS),
     ] = Field(default_factory=dict)
+    # TASK-297.1: the skills and the settings of the template. Only a person sets it.
+    template: MachineTemplate = MachineTemplate()
 
     @model_validator(mode="after")
     def _drop_other_ends(self) -> Self:
@@ -1235,6 +1275,8 @@ class AgentDefinition(_Model):
             machine.pop("provider_tools", None)
         if isinstance(machine, dict) and not machine.get("repos"):
             machine.pop("repos", None)
+        if isinstance(machine, dict) and not self.machine.template.custom:
+            machine.pop("template", None)
         return data
 
     @model_validator(mode="after")
@@ -1253,6 +1295,11 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         if self.machine.repos and not DESCRIPTORS.takes(self, "machine.repos"):
             msg = _not_a_field("machine.repos", self.kind)
+            raise ValueError(msg)
+        if self.machine.template.custom and not DESCRIPTORS.takes(
+            self, "machine.template"
+        ):
+            msg = _not_a_field("machine.template", self.kind)
             raise ValueError(msg)
         return self
 

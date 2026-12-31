@@ -47,6 +47,7 @@ async def test_the_route_lists_each_harness(api: Api) -> None:  # noqa: F811
         "machine.notify_critical",
         "machine.provider_tools",
         "machine.repos",
+        "machine.template",
         "operator_instructions",
     ]
     # TASK-210.13: only the machine has a whitelist of the definition view.
