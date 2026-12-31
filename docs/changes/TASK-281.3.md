@@ -3,5 +3,4 @@
   history starts a new chat with a link to the one before. It works for the scripted
   model and for a real one (TASK-281.3).
 - The first playground of the default agent (`mise run play`) is gone. Use
-  `mise run playground`. The scenes (`mise run scenes`) are now in
-  `components/default-template/scenes` (TASK-281.3).
+  `mise run playground` (TASK-281.3).

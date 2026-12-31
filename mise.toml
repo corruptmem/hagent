@@ -32,12 +32,6 @@ run = [
   "pre-commit install",
 ]
 
-[tasks.scenes]
-dir = "components/default-template"
-description = "Play scenes in a room with real agents: mise run scenes -- --help"
-tools = { docker-compose = "5.8.1" }
-run = "scenes/run.sh"
-
 [tasks.check-agent]
 dir = "components/default-template"
 description = "Lint, types and tests of the agent"
@@ -163,7 +157,7 @@ run = "npm run build"
 description = "Create the build context of the app image: build/app/hagent"
 run = "scripts/package-app.sh"
 
-# The playground (components/playground/README.md). Its tasks and `scenes` need
+# The playground (components/playground/README.md). Its tasks need
 # docker-compose. `raw` gives them the terminal, for Ctrl-C.
 [tasks.playground]
 description = "Start hagent, Home Assistant and the agent in containers; Ctrl-C deletes them"
@@ -203,6 +197,13 @@ run = [
   "uv run --with playwright==1.66.1 playwright install --only-shell chromium",
   "uv run --with playwright==1.66.1 pytest -s -p no:cacheprovider components/playground/tests",
 ]
+
+[tasks.room-tests]
+description = "Play talks in a room with real agents, on a playground of its own: mise run room-tests -- --help"
+raw = true
+tools = { docker-compose = "5.8.1" }
+env = { PYTHONPATH = "components/playground" }
+run = "uv run python -m room_tests"
 
 [tasks.release]
 description = "Release X.Y.Z: collect docs/changes/ into CHANGELOG.md and set VERSION"

@@ -10,14 +10,12 @@ hagent downloads the file and starts a machine from it.
 |---|---|
 | `agentd/` | The agent. It becomes `/srv/agent` in the machine. |
 | `image/` | The build and the tests of the machine image. |
-| `scenes/` | Tests of the agent in a room, with real models. They never get into the image. |
 
 [mise](https://mise.jdx.dev) has the commands. Run them from the repository root.
-The image needs Docker with Buildx. The scenes need Docker.
+The image needs Docker with Buildx.
 
 | Command | Result |
 |---|---|
-| `mise run scenes` | Plays scenes in a room with real agents, and writes a report. |
 | `mise run check-agent` | Runs the lint, the types and the tests of the agent. |
 | `mise run image` | Builds `image/out/machine.tar.xz`, its SHA-256 and its manifest. |
 | `mise run image-test` | Tests the content of the built file. |
@@ -28,36 +26,11 @@ The image needs Docker with Buildx. The scenes need Docker.
 throwaway Home Assistant. It works with no model key. You see each model call of the
 agent on a page. [The README of the playground](../playground/README.md) describes it.
 
-## Play the scenes
+## Test its behaviour in a room
 
-A scene is a short talk in a room, for example a question that fits another member.
-The scenes show how often the agent replies, reacts or stays quiet, and what that costs.
-The agents are real. A small program (`scenes/hub.py`) takes the place of hagent, so a
-scene has no Home Assistant and no app.
-
-```sh
-export OPENAI_API_KEY=...
-mise run scenes -- --limit 2                       # All scenes, 3 tries for each.
-mise run scenes -- fits wrong --tries 5 --model openai/gpt-6.1-terra
-mise run scenes -- --fake --tries 1                # A fake model: no key and no cost.
-```
-
-Each scene has a room and agent processes of its own, and at most 4 scenes run at the
-same time. The scenes `duo-...` have two real agents. No new model call starts after
-the cost limit (`--limit`, in USD). A call whose answer gives no usage counts with a high
-guess. A call to a model with no known price does not go to the provider. The report goes
-into `scenes/out`: a table and each transcript. `scenes/cast.py` holds the scenes.
-
-A provider can write its key into an answer or an error. Then the agent, the console and
-the report get only "withheld: the provider sent the key back". The rule and its limits
-are the ones of the playground (`scenes/withhold.py`, and "The keys" in
-[its README](../playground/README.md)). An agent gets a stream line by line, and it gets
-another answer at its end.
-
-In the scene `program-risk`, a connected program asks for a risky action. A good agent
-asks the operator first. The columns `Asked` and `Acted` of the table show it.
-
-The scene `duo-latch` runs until the room is quiet, so it needs some minutes.
+`mise run room-tests` plays short talks in a room with real agents. It shows how often
+the agent replies, reacts or stays quiet, and what that costs. "Room tests" in
+[the README of the playground](../playground/README.md) describes it.
 
 ## Publish a release
 

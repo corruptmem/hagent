@@ -15,8 +15,9 @@ harder to review and test together.
 
 ## Decision
 
-Keep the default agent, its image build and its scenes (tests in a room) in
-`components/default-template`. This replaces only the rule of 23 December
+Keep the default agent and its image build in
+`components/default-template`. Its tests in a room (the room tests) are in
+`components/playground` since TASK-304. This replaces only the rule of 23 December
 that kept the default agent outside this repository.
 
 - Publish images separately with tags that start with `default-template-v`.

@@ -1,10 +1,10 @@
 """One rule for the key of a provider: nobody sees an answer that has it.
 
-The scenes (``models.py``) and the recorder of the playground (``recorder.py`` in
-``components/playground``) send model calls to a provider, so they know its key. A
+The recorder (``recorder.py``) sends model calls to a provider, so it knows its key. A
 provider can write the key into an answer or an error. ``Guard`` reads each answer
-before anything keeps or shows it. It decodes the answer and looks for the key, or a
-piece of it with ``PIECE`` or more characters:
+before anything keeps or shows it. The room tests use the same rule for their report. It
+decodes the answer and looks for the key, or a piece of it with ``PIECE`` or more
+characters:
 
 - in each text, also behind the escapes of JSON in JSON;
 - in the texts of the same field, joined over the events of a stream in their order.
@@ -13,8 +13,7 @@ When it finds one, or when it cannot decode the answer, there is no answer: only
 ``withheld`` with the reason. Until then, it gives only the lines that it read to the
 end. An answer that is no stream comes at its end.
 
-It has only the standard library. The recorder runs it with Python 3.14, the tests of
-the agent with Python 3.13.
+It has only the standard library.
 """
 
 from __future__ import annotations
@@ -211,7 +210,7 @@ def _text_of(data: bytearray) -> str:
 def _is_json(text: str) -> bool:
     try:
         json.loads(text)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         return False
     return True
 

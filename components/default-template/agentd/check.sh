@@ -5,8 +5,8 @@
 set -eu
 cd "$(dirname "$0")"
 uv sync --frozen --quiet
-uv run --no-sync ruff check . ../image ../scenes ../scenes/agent/hagent-cli --config pyproject.toml
-uv run --no-sync ruff format --check . ../image ../scenes ../scenes/agent/hagent-cli --config pyproject.toml
+uv run --no-sync ruff check . ../image --config pyproject.toml
+uv run --no-sync ruff format --check . ../image --config pyproject.toml
 # A cold mypy run can take as long as the tests. Wait for both on failure.
 uv run --no-sync mypy &
 types=$!
@@ -16,6 +16,6 @@ status=0
 cpus=$(nproc)
 workers=$((cpus < 4 ? 4 : cpus > 6 ? 6 : cpus))
 uv run --no-sync pytest -c pyproject.toml -q -n "${HAGENT_AGENT_WORKERS:-$workers}" \
-    --dist worksteal tests ../scenes/tests || status=$?
+    --dist worksteal tests || status=$?
 wait "$types" || status=$?
 exit "$status"

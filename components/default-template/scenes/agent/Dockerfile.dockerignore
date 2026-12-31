@@ -1,7 +1,0 @@
-*
-!agentd/pyproject.toml
-!agentd/uv.lock
-!agentd/src
-!scenes/agent/hagent-cli
-**/__pycache__
-!image/rootfs/etc/tmux.conf

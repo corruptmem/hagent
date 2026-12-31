@@ -7,7 +7,7 @@ call goes on with no complete copy, and the page tells it.
 
 **The record keeps no header of a call**, so it keeps no key of a provider. A provider
 can write the key into its answer. Then the record keeps nothing of this answer
-(``withhold.py`` of the scenes has the rule). It keeps no request with the key either.
+(``withhold.py`` has the rule). It keeps no request with the key either.
 
 It has only the standard library and the files next to it.
 """

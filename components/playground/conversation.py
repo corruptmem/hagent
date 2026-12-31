@@ -16,7 +16,7 @@ probabilities. It has no history, so each one is a chat of its own with no link.
 four APIs of the agent: OpenAI responses, OpenAI decisions, chat completions and
 Anthropic messages. An answer in another form shows as it is.
 
-It has only the standard library and ``withhold.py`` of the scenes.
+It has only the standard library and ``withhold.py``.
 """
 
 from __future__ import annotations

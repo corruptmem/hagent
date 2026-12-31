@@ -34,9 +34,9 @@ use case. Agents build use-case logic from the generic primitives.
 - `components/hagentd/`: the hagent app (the machine harness, the channel of
   each machine and the management UI back end). A machine is the system
   container of one agent.
-- `components/default-template/`: the default agent, its machine image and
-  its scenes (tests in a room with real models). The channel API is the only
-  contract with an agent. Keep imports separate in both directions (ADR 2026-12-29).
+- `components/default-template/`: the default agent and its machine image.
+  The channel API is the only contract with an agent. Keep imports separate in both
+  directions (ADR 2026-12-29).
 - `deploy/standalone/`: the image and the install guide of the app.
   `deploy/machine/`: the set-up of Incus.
 - `components/integration/custom_components/hagent/`: the HA integration. HA
@@ -57,6 +57,7 @@ The default agent uses Python 3.13 in its own uv project.
   containers, for a test by hand (`mise run playground`) and by a program
   (`mise run playground:test`). The app has no code for it. To try a branch on the
   shared playground, run `mise run playground:service status`, then `… update <branch>`.
+  `mise run room-tests` plays talks in a room with real models on a playground of its own.
 - `components/web/`: the management UI (React, TanStack, Vite). Read
   `components/web/README.md` before you change it.
 - `docs/backlog/`: work tracking. Use the `backlog` CLI, not direct edits.
@@ -86,7 +87,7 @@ The landing runs the full check, `mise run check`. It runs:
 - `pytest`: tests.
 - the checks of hagent-cli (`check-cli`): rustfmt, clippy, `cargo test` and
   the tests against the channel of the app.
-- `check-agent` for the default agent and its scenes.
+- `check-agent` for the default agent.
 - the integration type check and tests (`typecheck-integration`,
   `test-integration`).
 - `npm run check` in `components/web/`: eslint, prettier, tsc and vitest.
