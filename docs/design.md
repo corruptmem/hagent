@@ -216,6 +216,17 @@ Writes and caps:
   records a second, measured on 2026-12-18): about 340 KiB a second,
   about 30 GB a day. With a retention delete in autocommit: about 900
   KiB a second.
+- Query times (measured on 2026-12-31 with a limit of 2 vCPU). A **warm**
+  read finds the file in the OS file cache. A **cold** read does not.
+  - A store of 10 days at 6140 pairs (3.5 GB), warm: one device over 10
+    days takes at most 400 ms. One scanner over one hour takes at most 120
+    ms.
+  - A store at the disk cap with 20 262 pairs, warm: each query takes less
+    than 900 ms.
+  - Cold: the disk sets the time. At 6140 pairs, one query reads 330 to
+    1300 pages of 4 KiB at random places. The test disk needs 6 ms for one
+    such read, and a query took 2 to 7 seconds. A cold query takes less than
+    1 second only when a read takes less than about 0.7 ms.
 - Over the disk cap (`disk_cap_mb`, default 6144), retention deletes the
   oldest data first, the raw records or the minute rows, whichever is older, and logs
   it. It keeps the last minute in each case. A memory cap
