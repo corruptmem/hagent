@@ -37,7 +37,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
-from agent_cli.meter import Meter
+from agent_cli.meter import Meter, Used
 from agent_cli.settings import CacheLifetime
 from agent_cli.store import Session, StoreError
 from agent_cli.waits import last_write
@@ -106,36 +106,6 @@ def price_of(
                 return replace(price, cache_write=write)
             return price
     return UNKNOWN if any("price" in row for row in rows) else None
-
-
-@dataclass(slots=True)
-class Used:
-    """The calls, the tokens and the cost of one turn. ``cost_usd`` is ``None`` when a
-    call has no known price. ``sure`` is false when it has an estimate for a call that
-    the provider did not measure."""
-
-    requests: int = 0
-    input: int = 0
-    cached: int = 0
-    output: int = 0
-    cost_usd: float | None = 0.0
-    sure: bool = True
-
-    @property
-    def known_usd(self) -> float | None:
-        return self.cost_usd if self.sure else None
-
-    def add(self, usage: RequestUsage, cost: float | None) -> None:
-        self.input += usage.input_tokens
-        self.cached += usage.cache_read_tokens
-        self.output += usage.output_tokens
-        known = self.cost_usd is not None and cost is not None
-        self.cost_usd = (self.cost_usd or 0) + (cost or 0) if known else None
-
-    def data(self) -> dict[str, Any]:
-        tokens = {"input": self.input, "cached": self.cached, "output": self.output}
-        cost = None if self.cost_usd is None else round(self.cost_usd, 9)
-        return {"tokens": tokens, "cost_usd": cost}
 
 
 class Spending:
@@ -412,9 +382,9 @@ class MeteredModel(WrapperModel):
         self._spending.add(usage, cost)
         self._used.add(usage, cost)
         self._used.sure = self._used.sure and sure
-        if self._meter is not None:
-            answered = response is not None and bool(response.parts)
-            self._meter.ended(reported, answered=answered)
+        self._used.last = reported or RequestUsage()
+        if self._meter is not None and response is not None and response.parts:
+            self._meter.answered()
 
     async def _metered(self, messages: list[ModelMessage]) -> list[ModelMessage]:
         return messages if self._meter is None else await self._meter.add(messages)

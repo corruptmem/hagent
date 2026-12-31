@@ -22,9 +22,11 @@ from pathlib import Path
 from pydantic_ai.messages import ModelMessage
 
 from agent_cli.edit import BadContextError, parse, prompt_at
-from agent_cli.history import CLAIMED, dump, line_of
+from agent_cli.history import dump, line_of
 
 EDIT = "context.edit.json"
+# A file that the program took, until the history has its change.
+CLAIMED = "context.claimed.json"
 REFUSED = "context.refused.json"
 VERSION = "context_version"
 
@@ -84,7 +86,9 @@ class WorkFile:
         """Give the agent a new file. Raise ``FileExistsError`` when one is there."""
         tmp = self.path.with_name(f"{EDIT}.tmp")
         try:
-            tmp.touch(mode=0o600)
+            # An older one can be the same file as ``refused``: a link of it.
+            tmp.unlink(missing_ok=True)
+            tmp.touch(mode=0o600, exist_ok=False)
             tmp.write_bytes(data)
             # Unlike a rename, a link never replaces a file.
             os.link(tmp, self.path)
@@ -94,8 +98,7 @@ class WorkFile:
 
     def take(self) -> bytes | None:
         """Take the file from the agent and return its bytes. ``None``: it is not
-        there. It stays on the disk until ``refuse``, or until the history that has the
-        change is saved."""
+        there. It stays on the disk until ``refuse`` or ``drop``."""
         try:
             os.replace(self.path, self._claimed)  # noqa: PTH105 - atomic rename
         except FileNotFoundError:
@@ -109,19 +112,13 @@ class WorkFile:
         return self.refused
 
     def drop(self) -> None:
-        """The taken file has nothing new."""
+        """Delete the taken file: it has nothing new, or the history has its change."""
         with contextlib.suppress(OSError):
             self._claimed.unlink(missing_ok=True)
 
-    def leftover(self) -> bool:
-        """Clean up after a turn that ended before the program looked at its file. True
-        when the file had a change. It is the refused one now."""
-        changed = self._put_away()
-        if self.take() is None:
-            return changed
-        return self._put_away() or changed
-
-    def _put_away(self) -> bool:
+    def stopped(self) -> bool:
+        """True when a turn stopped while it used a changed file. It is the refused one
+        now."""
         try:
             data = self._claimed.read_bytes()
         except FileNotFoundError:
@@ -131,3 +128,7 @@ class WorkFile:
             return False
         self.refuse()
         return True
+
+    def unread(self) -> bool:
+        """The same for a file that the program did not look at."""
+        return self.take() is not None and self.stopped()

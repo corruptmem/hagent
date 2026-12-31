@@ -67,7 +67,7 @@ from agent_cli.history import (
     smaller,
 )
 from agent_cli.journal import log_cause
-from agent_cli.meter import RULE, Meter, context_window
+from agent_cli.meter import RULE, Meter, Used, context_window
 from agent_cli.models import (
     BlockedError,
     CallState,
@@ -101,7 +101,7 @@ from agent_cli.replies import (
 )
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
-from agent_cli.spending import MeteredModel, Spending, Used, price_of
+from agent_cli.spending import MeteredModel, Spending, price_of
 from agent_cli.store import (
     DEFAULT_INBOX,
     FINISHED,
@@ -431,14 +431,16 @@ class Turns:
             if alone
             else ContextFile(self._history, folder, text, target, self._notes)
         )
+        used = turn.record.used
         meter = Meter(
             folder.partition("-")[0].lstrip("0"),
             turn.record.started,
             key,
             window,
-            lambda: turn.record.used.known_usd,
+            used,
             self._channel.budget,
-            first=basis.facts.get("budget") or {},
+            # After the check of a room, or after another try, it is too old.
+            first=None if used.requests else basis.facts.get("budget") or {},
             notes=[] if file is None else self._notes,
             mark=cache_mark(model, self._settings, alone=alone),
         )
@@ -449,9 +451,7 @@ class Turns:
                 pin(text).content,
                 output_type=output,
                 message_history=history,
-                model=self._metered(
-                    basis, turn.record.used, key, model, meter, alone=alone
-                ),
+                model=self._metered(basis, used, key, model, meter, alone=alone),
                 model_settings=run_settings(
                     key,
                     model,
@@ -480,10 +480,7 @@ class Turns:
                 usage_limits=UsageLimits(request_limit=None),
                 event_stream_handler=None if answer is None else stream,
             )
-        messages = result.all_messages()
-        if file is not None:
-            messages = await file.finish(messages, turn)
-        return result.output, messages
+        return result.output, result.all_messages()
 
     def _metered(  # noqa: PLR0913 - the parts of the model
         self,

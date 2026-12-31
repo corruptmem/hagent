@@ -42,7 +42,7 @@ from pydantic_ai.tools import ToolDefinition
 from agent_cli import store
 from agent_cli.channel import Channel, ChannelError, Item
 from agent_cli.delivery import NOWHERE, Delivery
-from agent_cli.spending import Used
+from agent_cli.meter import Used
 from agent_cli.store import TurnFolder
 
 log = logging.getLogger(__name__)

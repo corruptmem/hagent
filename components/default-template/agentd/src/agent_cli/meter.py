@@ -73,32 +73,58 @@ def _usd(value: object) -> str:
 
 
 @dataclass(slots=True)
+class Used:
+    """The calls, the tokens and the cost of one turn. ``cost_usd`` is ``None`` when a
+    call has no known price. ``sure`` is false when it has an estimate for a call that
+    the provider did not measure. ``last`` is the usage of the last call, or ``None``
+    before the first one. It has no tokens when the provider did not tell them."""
+
+    requests: int = 0
+    input: int = 0
+    cached: int = 0
+    output: int = 0
+    cost_usd: float | None = 0.0
+    sure: bool = True
+    last: RequestUsage | None = None
+
+    @property
+    def known_usd(self) -> float | None:
+        return self.cost_usd if self.sure else None
+
+    def add(self, usage: RequestUsage, cost: float | None) -> None:
+        self.input += usage.input_tokens
+        self.cached += usage.cache_read_tokens
+        self.output += usage.output_tokens
+        known = self.cost_usd is not None and cost is not None
+        self.cost_usd = (self.cost_usd or 0) + (cost or 0) if known else None
+
+    def data(self) -> dict[str, Any]:
+        tokens = {"input": self.input, "cached": self.cached, "output": self.output}
+        cost = None if self.cost_usd is None else round(self.cost_usd, 9)
+        return {"tokens": tokens, "cost_usd": cost}
+
+
+@dataclass(slots=True)
 class Meter:
-    """The facts of one run. ``cost`` gives the cost of the turn so far. ``budget`` asks
+    """The facts of one run. ``used`` has the calls of the turn so far. ``budget`` asks
     the app for the budget, and ``first`` is the one that the run just read. ``notes``
     has lines that the next call with an answer shows one time. ``mark`` is the mark of
-    the prompt cache, and a model with no such mark drops it. ``last`` is the usage of
-    the last call, or ``None`` when the provider did not tell it. ``called`` is false
-    before the first call: the saved history has the last one then."""
+    the prompt cache, and a model with no such mark drops it."""
 
     turn: str
     started: datetime
     key: str
     window: int | None
-    cost: Callable[[], float | None]
+    used: Used
     budget: Callable[[], Mapping[str, Any]]
     first: Mapping[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
     mark: CachePoint | None = None
-    last: RequestUsage | None = None
-    called: bool = False
     shown: int = 0
 
-    def ended(self, usage: RequestUsage | None, *, answered: bool) -> None:
-        """A call ended. ``usage`` is what the provider told, or ``None``."""
-        self.last, self.called = usage, True
-        if answered:
-            del self.notes[: self.shown]
+    def answered(self) -> None:
+        """A model answered a call, so it has the notes of it."""
+        del self.notes[: self.shown]
         self.shown = 0
 
     async def add(self, messages: list[ModelMessage]) -> list[ModelMessage]:
@@ -118,7 +144,7 @@ class Meter:
             f"now: {_time(datetime.now(UTC))}",
             f"model: {self.key}",
             f"cost today: {_usd(today)} of {_usd(daily)} USD",
-            f"cost of this turn: {_usd(self.cost())} USD",
+            f"cost of this turn: {_usd(self.used.known_usd)} USD",
             f"messages: about {size_of(messages)} tokens",
             f"context window: {window}",
             f"last call: {self._last(messages)}",
@@ -130,8 +156,8 @@ class Meter:
     def _last(self, messages: Sequence[ModelMessage]) -> str:
         """The input of the last call. For the first call of a turn, the saved history
         has it."""
-        usage = self.last
-        if not self.called:
+        usage = self.used.last
+        if usage is None:
             old = (m.usage for m in reversed(messages) if isinstance(m, ModelResponse))
             usage = next(old, None)
         if usage is None or not usage.input_tokens:

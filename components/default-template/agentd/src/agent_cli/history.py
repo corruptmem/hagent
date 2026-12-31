@@ -35,8 +35,6 @@ from agent_cli.rooms import Mark
 log = logging.getLogger(__name__)
 # The file of the history in the folder of a session.
 CONTEXT = "context.json"
-# A changed copy of the agent (``workfile``), until the history has its change.
-CLAIMED = "context.claimed.json"
 # The answer of a turn whose process died before its end.
 CUT = "[The process stopped in this turn, so nobody got an answer.]"
 # In the last message of the file while its turn runs, with the folder name of the turn.
@@ -149,12 +147,9 @@ class History:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / CONTEXT
-        self._claimed = folder / CLAIMED
         self._note = folder / "context.lost"
         # A loss that is not in the file ``_note`` yet, or an empty text.
         self._unwritten = ""
-        # This process has a change of the agent that is not on the disk yet.
-        self.edited = False
 
     @property
     def lost(self) -> str:
@@ -231,14 +226,6 @@ class History:
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
         self._replace([line_of(m) for m in saved_form(messages)], lost)
-        if self.edited:
-            self.has_edit()
-
-    def has_edit(self) -> None:
-        """The file has the change of the agent, so the changed copy can go."""
-        self.edited = False
-        with contextlib.suppress(OSError):
-            self._claimed.unlink(missing_ok=True)
 
     def _replace(self, lines: Sequence[bytes], lost: str) -> None:
         with replacing(self._path, dump(lines)):

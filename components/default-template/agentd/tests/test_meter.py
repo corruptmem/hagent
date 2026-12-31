@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 from fake_channel import FakeChannel
 from fake_provider import Provider, without_meter
-from folders import main_folder
+from folders import main_folder, main_turns
 from pydantic_ai.messages import (
     CachePoint,
     ModelMessage,
@@ -24,16 +24,17 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.usage import RequestUsage
-from test_agent import FakeModel, _do, _returned
+from test_agent import SILENT, FakeModel, _do, _returned
 from test_context import settings as settings  # noqa: PLC0414 - a fixture
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models, _turn
+from test_spending import PRICE, _priced, _read
 
 from agent_cli import meter as meters
 from agent_cli.channel import ChannelUnavailableError
 from agent_cli.history import History
-from agent_cli.meter import RULE, UNKNOWN, Meter, context_window
+from agent_cli.meter import RULE, UNKNOWN, Meter, Used, context_window
 from agent_cli.settings import Settings
-from agent_cli.spending import MeteredModel, Price, Used, _Call
+from agent_cli.spending import MeteredModel, Price, _Call
 
 START = datetime(2026, 12, 31, 10, 0, 2, tzinfo=UTC)
 
@@ -45,7 +46,8 @@ def _fields(text: str) -> dict[str, str]:
 
 
 def _meter(**budget: Any) -> Meter:
-    return Meter("12", START, "openai/x", None, lambda: None, lambda: budget)
+    used = Used(cost_usd=None)
+    return Meter("12", START, "openai/x", None, used, lambda: budget)
 
 
 def _text(messages: list[ModelMessage]) -> str:
@@ -74,7 +76,7 @@ async def test_a_value_that_nobody_knows_is_unknown() -> None:
 async def test_the_meter_has_each_value() -> None:
     """AC 1."""
     meter = _meter(spent_today_usd=0.12344, daily_usd=0.5)
-    meter.window, meter.cost = 400_000, lambda: 0.01
+    meter.window, meter.used.cost_usd = 400_000, 0.01
     meter.notes.append("context edit: used")
     usage = RequestUsage(input_tokens=30_000, cache_read_tokens=28_000)
     messages: list[ModelMessage] = [
@@ -96,7 +98,7 @@ async def test_the_meter_has_each_value() -> None:
     assert 100 <= int(found["messages"].split()[1]) < 200
     assert found["context edit"] == "used"
     # A note goes when a model answered.
-    meter.ended(usage, answered=True)
+    meter.answered()
     assert "context edit" not in _text(await meter.add(messages))
 
 
@@ -196,7 +198,7 @@ async def test_a_call_with_no_usage_makes_the_last_call_and_the_cost_unknown() -
     the estimate."""
     used = Used()
     meter = _meter()
-    meter.cost = lambda: used.known_usd
+    meter.used = used
     model = MeteredModel(
         FakeModel(lambda *_: "ok").make("k"),
         "k",
@@ -226,10 +228,39 @@ async def test_a_note_stays_until_a_call_has_an_answer() -> None:
     meter.notes.append("context edit: refused")
     for _ in range(2):
         assert "context edit" in _text(await meter.add([]))
-    meter.ended(None, answered=False)
-    assert "context edit" in _text(await meter.add([]))
     meter.notes.append("context edit: new")
-    meter.ended(None, answered=True)
+    meter.answered()
     text = _text(await meter.add([]))
     assert "refused" not in text
     assert "context edit: new" in text
+
+
+async def test_the_first_meter_after_the_check_of_a_room_has_its_cost(
+    settings: Settings,
+) -> None:
+    """The small model answered, and the app counted it."""
+    fake = _priced()
+    key = "openai/gpt-5-nano"
+    row = {"key": key, "callable": True, "problem": None, "price": PRICE}
+    fake.facts["allowed_models"].append(row)
+    fake.facts["budget"] = {"daily_usd": 1.0, "spent_today_usd": 0.01}
+    fake.members = [{"kind": "agent", "id": fake.facts["agent_id"], "name": "Me"}]
+    for text in ("Old", "Heating off"):
+        fake.write("room-1", {"kind": "person", "id": "p", "name": "Test"}, text)
+    item = fake.news(2, 2)
+
+    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
+        if len(model.seen) == 1:
+            fake.facts["budget"]["spent_today_usd"] = 0.02
+            return "yes"
+        return SILENT
+
+    model = FakeModel(script)
+    small = replace(settings, small_model=key)
+    turns = main_turns(small, fake.channel(), model.make)
+    await turns.chat(_read(fake, item), reply=False)
+    assert len(model.seen) == 2
+    found = _fields(model.meters[-1])
+    assert found["cost today"] == "0.0200 of 1.0000 USD"
+    assert found["last call"] != UNKNOWN
+    assert float(found["cost of this turn"].split()[0]) > 0

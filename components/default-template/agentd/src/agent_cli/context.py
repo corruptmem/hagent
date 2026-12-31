@@ -5,13 +5,14 @@ After each model call, the agent gets the messages of the call as ``context.edit
 ``ContextFile`` takes the file. When the agent changed it, the call uses the changed
 messages and the ones that came after them.
 
-``context.json`` stays the history of the program. A change gets into it when the
-provider took the first call with it. The same holds for the first call of a turn: the
-provider can refuse the saved history.
+``context.json`` stays the history of the program. A change gets into it, and into the
+messages of the run, only after the provider took a call with it. Until then, only that
+one call has the change. So each other end of the call (a refusal, an error, a stop or a
+crash) needs no way back: the old messages are still there. The first call of a turn is
+the same: the provider can refuse the saved history.
 
 The program checks a changed file before it uses it. A bad one changes nothing. It stays
-as ``context.refused.json``, and the meter of the next call tells the reason. When the
-provider refuses the first call after an edit, the old messages come back too.
+as ``context.refused.json``, and the meter of the next call tells the reason.
 
 ``agent-cli context`` lists the parts of the file and does the same check.
 """
@@ -19,7 +20,6 @@ provider refuses the first call after an edit, the old messages come back too.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import logging
 import os
 from collections.abc import Sequence
@@ -91,6 +91,9 @@ FILE_VAR = "AGENTD_CONTEXT"
 PROMPT_VAR = "AGENTD_CONTEXT_PROMPT"
 LIMIT_VAR = "AGENTD_CONTEXT_LIMIT"
 START = 60
+# Notes for the meter.
+USED = "context edit: used"
+NO_FILE = "context edit: not possible now, the program cannot write the file"
 
 
 def target_tokens(settings: Settings, window: int | None) -> int:
@@ -120,8 +123,11 @@ def compaction(target: int) -> TieredCompaction[Any]:
 def _live(new: ModelMessage, old: Sequence[tuple[Any, Any]]) -> ModelMessage:
     """A changed message with the live parts of the run where they did not change: the
     file has no image and no pin. ``old`` has pairs of a part in the file and the live
-    one."""
-    parts = [next((live for shown, live in old if shown == p), p) for p in new.parts]
+    one. A prompt can have the same text in another form, and it needs its pin too."""
+    parts = [
+        next((live for shown, live in old if shown == p or _same_prompt(shown, p)), p)
+        for p in new.parts
+    ]
     changed: Any = new
     message = not_open(replace(changed, parts=parts))
     if isinstance(message, ModelResponse) and not any(
@@ -130,6 +136,14 @@ def _live(new: ModelMessage, old: Sequence[tuple[Any, Any]]) -> ModelMessage:
         # OpenAI refuses the ID of a part without the reasoning before it.
         (message,) = without_reasoning([message])
     return message
+
+
+def _same_prompt(one: Any, other: Any) -> bool:
+    return (
+        isinstance(one, UserPromptPart)
+        and isinstance(other, UserPromptPart)
+        and prompt_text(one) == prompt_text(other)
+    )
 
 
 def edited(
@@ -171,15 +185,17 @@ class ContextFile(AbstractCapability[Turn]):
     notes: list[str]
     # The provider took a call of this run.
     _begun: bool = field(default=False, init=False)
+    # ``context.json`` has all that the provider took.
+    _saved: bool = field(default=False, init=False)
     # The agent has a file. The lines of its messages, and how many of them each older
     # copy has. A copy counts while the messages at its start did not change.
     _given: bool = field(default=False, init=False)
     _lines: list[bytes] = field(default_factory=list, init=False)
     _copies: dict[str, int] = field(default_factory=dict, init=False)
-    # The messages from before an edit that no call used yet, and its note.
-    _undo: list[ModelMessage] | None = field(default=None, init=False)
-    _used: str = field(default="", init=False)
-    _back: list[ModelMessage] | None = field(default=None, init=False)
+    # The messages with an edit, for the call that runs, and the ones without it. When
+    # the provider refuses the edit, only the second ones are there.
+    _edit: list[ModelMessage] | None = field(default=None, init=False)
+    _plain: list[ModelMessage] | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self._file = WorkFile(self.history.path.parent)
@@ -201,18 +217,21 @@ class ContextFile(AbstractCapability[Turn]):
     async def before_model_request(
         self, ctx: RunContext[Turn], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        self._undo = self._back = None
-        if not self._begun:
+        self._edit = self._plain = None
+        if self._begun:
+            await last_write(self._save, list(ctx.messages), ctx.deps)
+            self._edit = await last_write(self._look, list(ctx.messages))
+        else:
             await last_write(self._clean)
-        elif await last_write(self._look, ctx.messages):
-            request_context = replace(request_context, messages=list(ctx.messages))
         guard: TieredCompaction[Turn] = compaction(self.target)
         request_context = await guard.before_model_request(ctx, request_context)
-        if self._begun:
-            # The provider did not see an edit yet, so the history is the one before it.
-            safe = ctx.messages if self._undo is None else self._undo
-            await last_write(self._save, list(safe), ctx.deps)
-        return request_context
+        if self._edit is None:
+            return request_context
+        self._plain = list(request_context.messages)
+        # The guard changes the messages of its context, so the edit has its own.
+        trial = replace(ctx, messages=self._edit)
+        request_context = replace(request_context, messages=list(self._edit))
+        return await guard.before_model_request(trial, request_context)
 
     async def after_model_request(
         self,
@@ -223,23 +242,28 @@ class ContextFile(AbstractCapability[Turn]):
     ) -> ModelResponse:
         """The provider took the messages, and no tool of the response runs yet."""
         del request_context
+        edit, self._edit = self._edit, None
+        if edit is not None:
+            # The response can be there already.
+            ends = isinstance(ctx.messages[-1], ModelResponse)
+            ctx.messages[:] = [*edit, *(ctx.messages[-1:] if ends else [])]
         sent = list(ctx.messages)
-        if sent and isinstance(sent[-1], ModelResponse):
+        if isinstance(sent[-1], ModelResponse):
             sent.pop()
-        if not self._begun or self._undo is not None:
-            edit = self._undo is not None
-            self._begun, self._undo = True, None
-            await last_write(self._save, sent, ctx.deps, edit=edit)
-        await last_write(self._give, sent)
+        if not self._begun or edit is not None:
+            self._begun = True
+            await last_write(self._save, sent, ctx.deps)
+        if any(isinstance(p, ToolCallPart) for p in response.parts):
+            await last_write(self._give, sent)
         return response
 
     async def prepare_model_request(
         self, ctx: RunContext[Turn], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         del ctx
-        if self._back is None:
+        if self._plain is None or self._edit is not None:
             return request_context
-        return replace(request_context, messages=list(self._back))
+        return replace(request_context, messages=list(self._plain))
 
     async def on_model_request_error(
         self,
@@ -248,70 +272,59 @@ class ContextFile(AbstractCapability[Turn]):
         request_context: ModelRequestContext,
         error: Exception,
     ) -> ModelResponse:
-        """The provider refused the first call after an edit: take the old messages."""
-        del request_context
-        status = error.status_code if isinstance(error, ModelHTTPError) else None
-        if self._undo is None or status not in CONTENT_REFUSED:
+        """The call with an edit failed, so the edit goes. When the provider refused the
+        content, ask again with the old messages."""
+        del ctx, request_context
+        if self._edit is None:
             raise error
-        self._back, self._undo = self._undo, None
-        ctx.messages[:] = self._back
-        with contextlib.suppress(ValueError):
-            self.notes.remove(self._used)
+        self._edit = None
+        status = error.status_code if isinstance(error, ModelHTTPError) else None
+        if status not in CONTENT_REFUSED:
+            await last_write(self._refuse, "the model call with it failed")
+            raise error
         await last_write(self._refuse, "the provider refused it")
         raise RetryModelRequest from error
 
-    async def finish(
-        self, messages: list[ModelMessage], turn: Turn
-    ) -> list[ModelMessage]:
-        """The messages at the end of the run. An edit in its last step counts too. A
-        later one stays for the next turn, which refuses it."""
-        found = list(messages)
-
-        def look() -> None:
-            self._look(found)
-            # A stop from here on also keeps the edit.
-            turn.seen = found
-
-        await last_write(look)
-        return found
-
     def _clean(self) -> None:
-        """A turn can stop before the program looks at the file, for example in a
-        crash. No later turn uses its change: nothing tells how old it is."""
+        """A turn can end before a call uses the change, for example in a crash. No
+        later turn uses it: nothing tells how old it is."""
+        self._not_used()
         try:
-            if self._file.leftover():
+            if self._file.stopped():
+                # The history can have the change: the program saves it first.
+                self.notes.append(
+                    "context edit: the program stopped while it used your file. Look at"
+                    f" your messages. Your file is {self._file.refused}"
+                )
+            if self._file.unread():
                 why = "the turn ended before a call could use it"
                 self._tell(why, self._file.refused)
         except OSError as err:
             log.warning("cannot clean up the old context: %s", log_cause(err))
 
-    def _look(self, messages: list[ModelMessage]) -> bool:
-        """Take the file of the agent, and put a good change into ``messages``. True
-        when there was one."""
+    def _look(self, messages: list[ModelMessage]) -> list[ModelMessage] | None:
+        """Take the file of the agent. Return ``messages`` with its change, or ``None``
+        with no good change."""
         if not self._given:
-            return False
+            return None
         self._given = False
         try:
             data = self._file.take()
         except OSError as err:
             log.warning("cannot take the context of the agent: %s", log_cause(err))
             self._tell(f"the program cannot read the file ({err.strerror})", None)
-            return False
+            return None
         if data is None:
             self._tell("the file is not there", None)
-            return False
+            return None
         try:
             found = self._merged(data, messages)
         except BadContextError as err:
             self._refuse(str(err))
-            return False
+            return None
         if found is None:
             self._file.drop()
-            return False
-        self._undo = list(messages)
-        self.history.edited = True
-        messages[:] = found
-        return True
+        return found
 
     def _merged(
         self, data: bytes, messages: Sequence[ModelMessage]
@@ -331,14 +344,13 @@ class ContextFile(AbstractCapability[Turn]):
             raise BadContextError(msg)
         found = edited(changed, self._lines[:count], messages[:count])
         was, now = size_of(messages[:count]), size_of(found)
-        self._used = f"context edit: used. About {was} tokens became {now}"
-        self.notes.append(self._used)
+        self.notes.append(f"{USED}. About {was} tokens became {now}")
         return [_unmeasured(m) for m in (*found, *messages[count:])]
 
     def _refuse(self, why: str) -> None:
         """Keep the file that the program took, and tell the agent."""
         path: Path | None = None
-        self.history.edited = False
+        self._not_used()
         try:
             path = self._file.refuse()
         except OSError as err:
@@ -350,21 +362,29 @@ class ContextFile(AbstractCapability[Turn]):
         kept = f". Your file is {path}" if path else ""
         self.notes.append(f"context edit: refused, nothing changed. Cause: {why}{kept}")
 
-    def _save(
-        self, messages: list[ModelMessage], turn: Turn, *, edit: bool = False
-    ) -> None:
-        """``edit``: the messages have a change of the agent that the provider took. A
-        full disk never stops the turn."""
+    def _not_used(self) -> None:
+        """The call that had this note did not work."""
+        self.notes[:] = [n for n in self.notes if not n.startswith(USED)]
+
+    def _save(self, messages: list[ModelMessage], turn: Turn) -> None:
+        """Save what the provider took. A full disk never stops the turn."""
         try:
             self.history.show(messages, self.turn, lost=turn.lost, first=not turn.past)
-            turn.lost = ""
-            if edit:
-                self.history.has_edit()
         except OSError as err:
+            self._saved = False
             log.warning("cannot write the context: %s", log_cause(err))
+            return
+        turn.lost = ""
+        self._saved = True
+        # The history has the last change now, so its copy can go.
+        self._file.drop()
 
     def _give(self, messages: list[ModelMessage]) -> None:
-        """Give the agent the messages of the call."""
+        """Give the agent the messages of the call. While the history is not on the
+        disk, there is no new file: its change would take the place of the last one."""
+        if not self._saved:
+            self.notes.append(NO_FILE)
+            return
         plain = saved_form(messages)
         lines = [line_of(m) for m in plain]
         if lines[: len(self._lines)] != self._lines:
@@ -383,9 +403,7 @@ class ContextFile(AbstractCapability[Turn]):
             self._given = True
         except (OSError, BadContextError) as err:
             log.warning("cannot give the context to the agent: %s", log_cause(err))
-            self.notes.append(
-                "context edit: not possible now, the program cannot write the file"
-            )
+            self.notes.append(NO_FILE)
 
 
 # --------------------------------------------------------------------- command
@@ -447,9 +465,12 @@ remove whole messages. Keep each tool call together with its result, and keep th
 message with the prompt of this turn as it is, with its metadata. Your next model call
 uses the file. A bad file changes nothing, and the meter tells you why.
 
-A FILE in place of the context is a draft: check it here, and then copy it over the
-context. Messages that came after your copy stay. When the context changed in another
-way since then, the program refuses the draft. Then start again from the present file.
+Write a draft beside the file, for example "$AGENTD_CONTEXT.draft". Check it with
+`agent-cli context FILE`, and then move it over the file with `mv`. A command that still
+writes into the file after the end of its tool can lose its change.
+
+Messages that came after your copy stay. When the context changed in another way since
+then, the program refuses the draft. Then start again from the present file.
 
 exit code: 0 the file is good, 1 it is not, 2 a wrong command or no context
 """

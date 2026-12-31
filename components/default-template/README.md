@@ -344,9 +344,12 @@ The program checks these points:
   copy is old when an edit or the automatic compaction changed its messages later.
 
 A bad change does nothing. The bad file stays as `context.refused.json`, and the meter
-tells the reason. The old messages also come back when the provider refuses the first
-call after a change. When a turn ends before the program looks at a change, for example
-in a crash, the next turn refuses it in the same way.
+tells the reason. The old messages also stay when the call with a change fails, for
+example because the provider refuses it. A change that no call used before the end of the
+turn does nothing, and the next turn tells it.
+
+Write a draft beside the file, check it, and then move it over the file with `mv`. A
+command in the background that still writes into the file can lose its change.
 
 `agent-cli context` lists the parts of the context with their size and does the same
 check. It cannot see that a copy is old. `agent-cli context --help` has the rules.
