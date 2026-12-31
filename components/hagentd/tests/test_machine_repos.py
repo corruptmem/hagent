@@ -16,6 +16,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from hagent_app.agents.definition import AgentDefinition, MachineRepoSettings
 from hagent_app.machine.browse import BrowseError, Reader
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.mirror import Mirror
+from hagent_app.machine.problems import public_remote_problems
 from hagent_app.machine.repos import (
     MachineRepos,
     RepoError,
@@ -34,8 +36,9 @@ from hagent_app.machine.repos import (
     key_of,
     put_repo,
 )
+from hagent_app.repos.git import Git
 from hagent_app.repos.push import PushOptions
-from hagent_app.repos.remote import PushSecret, RemoteConfig
+from hagent_app.repos.remote import PublicRemote, PushSecret, RemoteConfig
 from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
@@ -315,6 +318,81 @@ async def test_the_remote_comes_from_the_definition_only(env: Env) -> None:
     env.repos.set_remotes(env.agent_id, {})
     [view] = await env.repos.view(env.agent_id)
     assert view["remote"] is None
+
+
+async def test_a_remote_that_is_public_is_reported(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository of the file protocol reads with no credential, so it is
+    public. The report ends when the operator makes it private and asks for a
+    sync."""
+    commit(env.repo)
+    env.repos.pusher._options = PushOptions(protocols=("file",))
+    env.push_to_local()
+    url = f"file://{env.remote}"
+    assert await env.repos.public_remotes(env.agent_id) == []
+    await register(env)
+    await env.repos.idle()
+    [found] = await env.repos.public_remotes(env.agent_id)
+    assert found == PublicRemote("climate-agent", url, False, None, None)
+    [view] = await env.repos.view(env.agent_id)
+    assert view["push"]["visibility"] == "public"
+    assert git(env.remote, "for-each-ref") == ""
+
+    async def private(_self: Git, _url: str, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(Git, "ls_remote", private)
+    await env.repos.sync_now(env.agent_id, "climate-agent")
+    await env.repos.idle()
+    assert await env.repos.public_remotes(env.agent_id) == []
+    assert git(env.remote, "for-each-ref") != ""
+
+
+async def test_a_remote_with_no_push_is_not_reported(env: Env) -> None:
+    commit(env.repo)
+    env.repos.pusher._options = PushOptions(protocols=("file",))
+    env.push_to_local()
+    await register(env)
+    await env.repos.idle()
+    url = f"file://{env.remote}"
+    env.repos._remotes[env.agent_id] = {"climate-agent": RemoteConfig(url, push=False)}
+    assert await env.repos.public_remotes(env.agent_id) == []
+    # ``/repos`` shows no old result either: nothing checks the remote now.
+    [view] = await env.repos.view(env.agent_id)
+    assert view["push"]["visibility"] is None
+
+
+def test_the_warning_of_a_public_remote() -> None:
+    now = datetime(2026, 12, 31, tzinfo=UTC)
+    day = timedelta(days=1)
+
+    def found(allow_public: bool, changed: str | None, warn: str | None) -> list[Any]:
+        remote = PublicRemote("climate-agent", GITHUB, allow_public, changed, warn)
+        return public_remote_problems([remote], now)
+
+    def at(days: int) -> str:
+        return (now - days * day).isoformat()
+
+    # No second confirmation: the warning stays.
+    for changed in (None, at(100)):
+        [problem] = found(False, changed, None)
+        assert "does not push" in problem.message
+        assert GITHUB in problem.message
+        assert problem.since == changed
+    # With it, only a change to public that the remote allowed at that time
+    # shows, and for some days.
+    [problem] = found(True, at(1), at(1))
+    assert "became public" in problem.message
+    assert problem.since == at(1)
+    assert found(True, at(8), at(8)) == []
+    assert found(True, at(1), None) == []
+    # The file of the state can hold any text: no failure of the problems.
+    for bad in ("yesterday", "2026-12-30T10:00:00", "", 5):
+        stored: Any = bad
+        assert found(True, stored, stored) == []
+        [problem] = found(False, stored, stored)
+        assert problem.since is None
 
 
 def test_the_definition_field_takes_github_remotes_only() -> None:

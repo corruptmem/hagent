@@ -54,7 +54,13 @@ from hagent_app.machine.browse import BrowseError, Reader
 from hagent_app.machine.mirror import Mirror, MirrorError, MirrorState, read_tip
 from hagent_app.repos.git import Git
 from hagent_app.repos.push import PushOptions, RemotePusher
-from hagent_app.repos.remote import PushSecret, PushState, RemoteConfig, load_state
+from hagent_app.repos.remote import (
+    PublicRemote,
+    PushSecret,
+    PushState,
+    RemoteConfig,
+    load_state,
+)
 from hagent_app.storage.database import transaction
 
 if TYPE_CHECKING:
@@ -692,6 +698,34 @@ class MachineRepos:
             )
         return out
 
+    async def public_remotes(self, agent_id: str) -> list[PublicRemote]:
+        """The remotes of an agent that are public, by the last check. Only a
+        remote with push on: the app does not check another one."""
+        remotes = sorted(self._remotes.get(agent_id, {}).items())
+        pushed = [(name, config) for name, config in remotes if config.push]
+        if not pushed:
+            return []
+
+        def read() -> list[PublicRemote]:
+            found: list[PublicRemote] = []
+            for name, config in pushed:
+                state = self._push_state(agent_id, name)
+                if state is None or state.url != config.url:
+                    continue
+                if state.visibility == "public":
+                    found.append(
+                        PublicRemote(
+                            name,
+                            config.url,
+                            config.allow_public,
+                            state.changed_at,
+                            state.warn_at,
+                        )
+                    )
+            return found
+
+        return await asyncio.to_thread(read)
+
     def _push_state(self, agent_id: str, name: str) -> PushState | None:
         git_dir = self.mirror.paths(agent_id, name).mirror
         if not git_dir.is_dir():
@@ -699,7 +733,8 @@ class MachineRepos:
         return load_state(git_dir)
 
     async def sync_now(self, agent_id: str, name: str) -> None:
-        """The operator asks for a sync now: the retry wait ends."""
+        """The operator asks for a sync now: the retry wait ends, and a public
+        remote is checked again."""
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             raise RepoError("not_found", "no repository with this name")
@@ -710,6 +745,7 @@ class MachineRepos:
                 self.mirror.save(agent_id, name, state.but(retry_at=None))
 
         await asyncio.to_thread(clear)
+        self.pusher.recheck(key_of(agent_id, name))
         self.nudge(agent_id, name)
 
 
@@ -739,6 +775,7 @@ def _push_view(state: PushState | None, remote: RemoteConfig | None) -> dict[str
         "pushed_at": state.pushed_at,
         "error": state.error,
         "retry_at": state.retry_at,
-        "visibility": state.visibility,
+        # With push off, no check runs: an old result must not stay.
+        "visibility": state.visibility if remote.push else None,
         "checked_at": state.checked_at,
     }

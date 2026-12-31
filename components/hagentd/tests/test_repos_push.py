@@ -481,6 +481,94 @@ async def test_the_daily_check_warns_when_the_visibility_changes(
     await pusher.stop()
 
 
+async def test_the_warning_of_an_allowed_remote_starts_at_a_change(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``warn_at``: only a repository that became public while the remote
+    allowed it. An operator who allows it later knows that it is public."""
+    bare = rig.bare()
+    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
+    public = False
+
+    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
+        return public
+
+    monkeypatch.setattr(Git, "ls_remote", ls_remote)
+    pusher = rig.pusher()
+
+    async def step(
+        allow_public: bool, now_public: bool, *, check: bool = True
+    ) -> str | None:
+        nonlocal public
+        public = now_public
+        rig.clock.now += timedelta(days=1)
+        rig.sources.remotes[REPO] = RemoteConfig(
+            bare.as_uri(), allow_public=allow_public
+        )
+        if check:
+            await pusher.check(REPO)
+        state = await pusher.push(REPO)
+        assert state is not None
+        return state.warn_at
+
+    assert await step(False, False) is None
+    assert await step(False, True) is None
+    assert await step(True, True) is None
+    assert await step(True, False) is None
+    warned = await step(True, True)
+    assert warned == rig.clock.now.isoformat()
+    assert await step(True, True) == warned
+    # The push alone drops it when the operator takes the confirmation back.
+    assert await step(False, True, check=False) is None
+    assert await step(True, True) is None
+    await pusher.stop()
+
+
+async def test_copy_now_does_not_wait_for_the_retry(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare = rig.bare()
+    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri(), allow_public=True)
+    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
+    public = True
+
+    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
+        return public
+
+    down = "the network is down"
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise GitError(down)
+
+    monkeypatch.setattr(Git, "ls_remote", ls_remote)
+    pusher = rig.pusher()
+    with monkeypatch.context() as patch:
+        patch.setattr(Git, "push", broken)
+        failed = await pusher.push(REPO)
+    assert failed is not None
+    assert failed.visibility == "public"
+    assert failed.retry_at is not None
+    public = False
+    # A push of its own waits for the retry time.
+    waited = await pusher.push(REPO)
+    assert waited == failed
+
+    pusher.recheck(REPO)
+    await pusher.idle()
+
+    state = await pusher.state(REPO)
+    assert state is not None
+    assert (state.visibility, state.error, state.retry_at) == ("private", None, None)
+    assert _head_of(bare) == await rig.service.git(REPO).head()
+    await pusher.stop()
+
+
+async def test_copy_now_with_no_remote_keeps_nothing(rig: Rig) -> None:
+    pusher = rig.pusher()
+    pusher.recheck(REPO)
+    assert pusher._recheck == set()
+
+
 async def test_a_failed_public_check_fails_closed(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:

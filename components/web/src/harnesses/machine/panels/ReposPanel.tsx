@@ -93,6 +93,9 @@ function RepoRow({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
           <StatusChip tone="error">Copy failed</StatusChip>
         ) : null}
         {push.error ? <StatusChip tone="error">Push failed</StatusChip> : null}
+        {push.visibility === "public" ? (
+          <StatusChip tone="warning">Public repository</StatusChip>
+        ) : null}
       </div>
       <p className="meta">
         Copied:{" "}
@@ -184,7 +187,16 @@ function RemoteControl({
               placeholder="https://github.com/owner/repository"
               value={draft.url}
               onChange={(e) => {
-                setDraft({ ...draft, url: e.target.value });
+                const url = e.target.value;
+                // The second confirmation is for one repository: a new
+                // address needs it again.
+                const other =
+                  current?.allow_public && url.trim() !== current.url;
+                setDraft({
+                  ...draft,
+                  url,
+                  allow_public: other ? false : draft.allow_public,
+                });
               }}
             />
             <p className="muted" id={`${id}-url-help`}>

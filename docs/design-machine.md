@@ -1123,6 +1123,27 @@ The rules of this section apply, with these differences:
   a short fault (for example 500, 503 or the Anthropic 529). The errors
   of the channel itself (a refusal, the 502 of the key case, a reply that
   is not JSON) carry `x-should-retry: false`.
+- **In-flight 402 (TASK-186).** OpenRouter can refuse a request with HTTP 402
+  and the reason `in_flight_budget_exhausted`. The balance then cannot cover the
+  other requests that still run. The same request can work after they end. No
+  SDK retries a 402. So the channel sends the request again, before the machine
+  gets a byte of the answer:
+  - It waits for the `Retry-After` of the reply plus a random part of up to half
+    of it. With no `Retry-After`, it waits for a backoff from 5 s.
+  - It sends the request at most 8 times. All waits together are at most 120 s.
+    A `Retry-After` or a backoff above the rest of this time ends the call at
+    once. The channel does not make a backoff shorter.
+  - The budget reservation stays during the waits. The call has one record, with
+    the result of the last attempt.
+  - The waits end when the program closes its connection, when the operator
+    switches the agent off, or when the maintenance mode starts. A call that ends
+    in a wait costs nothing.
+  - After the last attempt, the machine gets the 402 with its `retry-after` and
+    with `x-should-retry: false`. So an SDK adds no retries of its own. The
+    message of the error starts with the reason, so the error of a turn names it.
+  - Each retry and the end of the retries give a warning in the log.
+  - Every other HTTP 402 passes at once.
+  - The channel does not retry an error inside an open stream.
 - The meter records each call with the purpose `machine`.
 - **A call that breaks (TASK-292.2).** The connection to the provider can fail before
   the machine has a part of the answer. The machine then gets `upstream_error` (502)
@@ -6774,6 +6795,7 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
 | `model_not_callable` | The app blocks the model that a program with no model setting must use: the saved choice of an older machine, else the first row of `allowed_models`. Another model can be callable, because a program must not skip a blocked choice. The app does not know the setting of a program, so the message says that a program with its own model can still work. The UI adds the steps to another model (section 5.4). | The relay and price checks of `allowed_models` in `GET /self`. |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
 | `model_call_refused` | The provider refused the last model call: HTTP 400, 401, 403, 404, 413 or 422, or an account with no credit or quota (402, or 429 with a quota code). Or the app refused it for an effort cap (section 5.1). `since` is the time of that call. | the model calls of the meter, and the last check of each capped model in the memory of the app |
+| `remote_public` | The GitHub repository of a remote is public (section 21.7). This is a warning: it stops no work, and no item waits for it. One for each repository. | the last public check of the push |
 
 - **An agent that does not start.** The app looks at the journal of the machine only when
   no program read the inbox `default` for 10 s, and at most once each 15 s. So an agent
@@ -8684,6 +8706,26 @@ of the agent.
 `RemotePusher` pushes `main` of the mirror. It reads the mirrors through a
 `PushSource`. The backoff, the check of a public repository and the
 fail-closed rules apply.
+
+**A public remote (TASK-66.11).** The app pushes to a public repository only
+with `allow_public`. This is the second confirmation of the operator. The UI
+removes it when the operator changes the address of the remote. The app shows a
+warning with the problems of the agent (`remote_public`, section 18.8), and
+`/repos` marks the repository:
+
+- With no `allow_public`, the warning shows while the repository is public.
+- With `allow_public`, the warning shows for 7 days after the daily check sees
+  the repository change from private to public. A repository that was public at
+  the first check shows no warning.
+- The 7 days need `allow_public` at the time of that check. An operator who sets
+  `allow_public` after the warning knows that the repository is public, so the
+  warning ends. The push state keeps this time as `warn_at`.
+- A remote with `push` off has no check and no warning, and `/repos` shows no
+  visibility for it.
+
+"Copy now" does not wait for the retry time of a failed push. It checks a public
+remote again at once. So a warning ends as soon as the operator makes the
+repository private.
 
 The token comes from `GitHubComponent.push_secret_for(url)`. It is an
 installation token with `contents: write`, narrowed to the one repository

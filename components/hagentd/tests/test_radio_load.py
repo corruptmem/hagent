@@ -442,64 +442,56 @@ def test_query_times_on_ten_days(tmp_path: Path) -> None:
     path = tmp_path / "radio.sqlite"
     fill = _fill(path, days, pairs, random.Random(2542))  # noqa: S311 - test data
     now = fill.pop("now")
-    times: dict[str, Any] = {}
-    # A cold read, then a warm one. Before the cold read, the test drops
-    # the pages of the file from the OS file cache (posix_fadvise).
-    for label in ("cold", "warm"):
-        if label == "cold":
-            _drop_file_cache(path)
-        conn = connect(path, cache_kib=8 * 1024, read_only=True)
+    conn = connect(path, cache_kib=8 * 1024, read_only=True)
+    device_id = conn.execute(
+        "SELECT id FROM devices WHERE address = '02:00:00:00:01:2C'"
+    ).fetchone()[0]
+    conn.close()
+    device: dict[str, Any] = {
+        "device": "02:00:00:00:01:2C",
+        "since": now - days * 86400,
+        "until": now,
+    }
+    long = f"device_{days:g}_days"
+    cases: dict[str, Any] = {
         # ``history`` returns at most MAX_ROWS rows; the full minute rows of
         # one device over 10 days are about three times as many. Time the
         # query of ``history`` without that bound.
-        device_id = conn.execute(
-            "SELECT id FROM devices WHERE address = '02:00:00:00:01:2C'"
-        ).fetchone()[0]
-        ms, rows = _timed(
-            queries._minute_history,
-            conn=conn,
-            device_id=device_id,
-            scanner_id=None,
-            since=now - days * 86400,
-            until=now,
-            bucket=1,
-            limit=10**7,
-        )
-        times[f"device_{days:g}_days_{label}_ms"] = ms
-        times["device_rows"] = len(rows)
-        ms, value = _timed(
-            queries.history,
-            conn=conn,
-            device="02:00:00:00:01:2C",
-            since=now - days * 86400,
-            until=now,
-            limit=queries.MAX_ROWS,
-        )
-        times[f"device_{days:g}_days_max_rows_{label}_ms"] = ms
-        ms, value = _timed(
-            queries.history,
-            conn=conn,
-            device="02:00:00:00:01:2C",
-            since=now - days * 86400,
-            until=now,
-            bucket_minutes=60,
-        )
-        times[f"device_{days:g}_days_hourly_{label}_ms"] = ms
-        ms, value = _timed(
-            queries.history,
-            conn=conn,
+        long: lambda conn: queries._minute_history(
+            conn, device_id, None, now - days * 86400, now, 1, 10**7
+        ),
+        f"{long}_max_rows": lambda conn: queries.history(
+            conn, **device, limit=queries.MAX_ROWS
+        ),
+        f"{long}_hourly": lambda conn: queries.history(
+            conn, **device, bucket_minutes=60
+        ),
+        "scanner_hour": lambda conn: queries.history(
+            conn,
             scanner=_scanner(7)["source"],
             since=now - 3600,
             until=now,
             limit=queries.MAX_ROWS,
-        )
-        times[f"scanner_hour_{label}_ms"] = ms
-        times["scanner_hour_rows"] = len(value["rows"])
-        ms, _ = _timed(queries.devices, conn=conn, since=now - 3600, area="area-3")
-        times[f"devices_in_area_{label}_ms"] = ms
-        ms, _ = _timed(queries.device, conn=conn, address="02:00:00:00:01:2C")
-        times[f"device_full_{label}_ms"] = ms
+        ),
+        "devices_in_area": lambda conn: queries.devices(
+            conn, since=now - 3600, area="area-3"
+        ),
+        "device_full": lambda conn: queries.device(conn, address=device["device"]),
+    }
+    times: dict[str, Any] = {}
+    values: dict[str, Any] = {}
+    # Each query has a cold read, then a warm one. Before the cold read, the
+    # test drops the pages of the file from the OS file cache (posix_fadvise)
+    # and opens a new connection. One drop for all queries is not enough: a
+    # query reads pages that a later query needs.
+    for name, query in cases.items():
+        _drop_file_cache(path)
+        conn = connect(path, cache_kib=8 * 1024, read_only=True)
+        for label in ("cold", "warm"):
+            times[f"{name}_{label}_ms"], values[name] = _timed(query, conn=conn)
         conn.close()
+    times["device_rows"] = len(values[long])
+    times["scanner_hour_rows"] = len(values["scanner_hour"]["rows"])
     _report("queries", {**fill, **times})
     assert times[f"device_{days:g}_days_warm_ms"] < 1000
     assert times["scanner_hour_warm_ms"] < 1000

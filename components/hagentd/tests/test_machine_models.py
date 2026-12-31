@@ -1091,6 +1091,9 @@ async def _none() -> dict[str, Any] | None:
 
 
 class _NullWriter:
+    def closed(self) -> bool:
+        raise AssertionError
+
     async def read(self, parts: Any) -> tuple[bytearray, Any]:
         raise AssertionError
 

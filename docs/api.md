@@ -1692,8 +1692,9 @@ In the chat, an operator message has `resendable` too.
 
 Returns what stops the work of the agent now (TASK-210.33, TASK-210.36,
 TASK-210.38, `design-machine.md` section 18.8): a full disk, an inbox that the
-agent does not read, or a cause of no model call.
-The list is empty when the agent can work.
+agent does not read, or a cause of no model call. It also warns of a public
+remote of a repository (TASK-66.11).
+The list is empty when the agent can work and there is no warning.
 
 ```json
 {"problems": [{"code": "model_call_refused",
@@ -1705,9 +1706,14 @@ The list is empty when the agent can work.
 
 - `code` is `disk_start_failed`, `disk_full`, `agent_not_started`, `inbox_not_read`,
   `model_not_callable`, `budget_spent`, `model_call_refused`, `inbox_behind`,
-  `inbox_limit` or `restart_needed`. A disk problem comes first, then
-  `inbox_not_read` and `inbox_behind`. `inbox_limit` and then `restart_needed`
-  come last.
+  `inbox_limit`, `remote_public` or `restart_needed`. A disk problem comes
+  first, then `inbox_not_read` and `inbox_behind`. `inbox_limit`,
+  `remote_public` and `restart_needed` come last, in this order.
+- `remote_public` (TASK-66.11): the last check found the GitHub repository of a
+  remote public (design-machine section 21.7). It stops no work of the agent.
+  `message` names the repository. `since` is the time at which the check saw it
+  change from private, or `null`. With `allow_public`, the problem shows for 7
+  days after a change that happened while the remote had `allow_public`.
 - `restart_needed` (TASK-259): the machine runs since before an update of hagent
   that needs a restart of the machine. The agent works until then. The next start
   of the machine ends this problem.
@@ -2721,7 +2727,8 @@ run.
   code and a fixed text.
 - `remote`: `null` with no remote; then no push runs.
 - `push`: the state of the push to the current remote (`pushed`, `error`,
-  `retry_at`, `visibility`).
+  `retry_at`, `visibility`). `visibility` is `public`, `private` or `null`. It
+  is `null` for a remote with `push` off.
 
 The machine has the channel routes `GET /self/repos`,
 `GET`, `PUT` and `DELETE /self/repos/{name}` and
@@ -2730,7 +2737,8 @@ route sets or shows a remote.
 
 `POST api/agents/{id}/machine/repos/{name}/sync`
 
-A sync now, also before `retry_at`. 202 `{"queued": true}`, or 404
+A sync now, also before `retry_at` of the copy and of the push. A public remote is
+checked again. 202 `{"queued": true}`, or 404
 `not_found` with no such repository.
 
 ### Files of a machine
