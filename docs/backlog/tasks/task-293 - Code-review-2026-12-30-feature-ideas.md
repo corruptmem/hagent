@@ -1,9 +1,10 @@
 ---
 id: TASK-293
 title: 'Code review 2026-12-30: feature ideas'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-30 04:45'
+updated_date: '2026-12-31 00:28'
 labels:
   - review
   - idea
@@ -21,5 +22,11 @@ The full review of the code proposed 22 generic features. Each subtask holds one
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The operator decided on each idea
+- [x] #1 The operator decided on each idea
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The operator chose all 22 ideas on 2026-12-30. All are built and on main (81e2bfab).
+<!-- SECTION:FINAL_SUMMARY:END -->
