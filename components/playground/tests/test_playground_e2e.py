@@ -728,7 +728,8 @@ def test_a_service_takes_trigger_items_and_wakes_the_model(world: World) -> None
         before, default = calls(), len(items("default"))
         for value in (12, 34):
             change(value)
-            until(lambda v=value: f"took {v}" in taken(), f"item of {value}")
+            line = f"took {value}"
+            until(lambda: line in taken(), f"item of {value}")  # noqa: B023
         # A turn would call the model at once.
         time.sleep(5)
         assert calls() == before
