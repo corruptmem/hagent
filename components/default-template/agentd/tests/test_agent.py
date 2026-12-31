@@ -2327,6 +2327,42 @@ async def test_an_item_that_arrives_at_the_stop_comes_back_soon(
     assert leases == [worker.STOP_LEASE]
 
 
+async def test_a_cancel_waits_for_a_renewal_on_its_way(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the renewal can reach the app after the give-back of the stop, and the item
+    waits for the end of the long lease."""
+    fake = FakeChannel()
+    channel = fake.channel()
+    agent = Worker(
+        channel,
+        main_turns(settings, channel, FakeModel(lambda *_: "").make),
+        InboxFiles(inbox_folder(settings)),
+    )
+    item = fake.put("message", {"text": "Hi"})
+    asked, go = threading.Event(), threading.Event()
+    renew = channel.renew
+
+    def slow(*args: Any) -> None:
+        asked.set()
+        assert go.wait(60)
+        renew(*args)
+
+    monkeypatch.setattr(channel, "renew", slow)
+    renewal = asyncio.create_task(agent._lease(item, worker.LEASE))
+    await _until(asked.is_set)
+    renewal.cancel()
+    try:
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not renewal.done()
+    finally:
+        go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await renewal
+    assert _leases(fake, item) == [worker.LEASE]
+
+
 async def test_a_new_block_during_the_wait_for_the_reader_stays(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

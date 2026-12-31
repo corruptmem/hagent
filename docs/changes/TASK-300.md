@@ -6,3 +6,4 @@
 - Channel: the new routes are `GET /config-files`, `GET /config-files/<path>` and `POST /config-files/changes`. `POST /requests` takes the kind `config_files`. The app needs the integration of this release for them (TASK-300).
 - hagent-cli has the commands `config-file list`, `get` and `propose`, and `request create-config-files` (TASK-300).
 - Default agent: the instructions describe the config files (TASK-300).
+- Default agent: after a stop, an open item comes back in 30 seconds also when a renewal of its lease was on its way (TASK-300).
