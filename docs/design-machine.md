@@ -147,24 +147,29 @@ Sources:
   agent from the socket that accepted the connection. No header, token,
   path or body field names the agent. A field that claims an agent ID is
   ignored for identity.
-- The app owns the socket. The socket has mode 0666. The owner is the
+- The app makes the socket. The socket has mode 0600. The owner is the
   host UID that maps to root in the machine: the pinned
   `security.idmap.base` of the machine (decision D1). Root in the machine
-  sees `root` as the owner. The machine sees the host directory through
-  a read-only bind at `/hagent/ipc` (TASK-256), so root in the machine
-  cannot delete or replace the socket (TASK-210.3, tested).
+  sees `root` as the owner. A process of another user in the machine uses the
+  TCP address. The machine sees the host directory through a read-only disk
+  device at `/hagent/ipc`, so root in the machine cannot delete or replace
+  the socket (TASK-259, tested).
 - Only host root and the machine may reach a socket. Otherwise each local
   user of the sandbox host could connect to a socket, and the channel
   would treat that user as the agent.
   - `channels/` has mode 0711 and the host owner root. Each user may
     pass, no user may list it.
-  - `channels/<machine>/` has mode 0700. Its owner is the pinned
-    `security.idmap.base` of the machine. LXC mounts the directory with
-    that user ID. A directory of host root with mode 0700 fails the start
-    ("Permission denied", tested). Since TASK-256, the bind is `optional`
-    (section 3.2): the machine then starts without `/hagent/ipc`, and the
-    TCP channel still works. The app sets the owner before each start.
-  - The proxy device runs as host root. TASK-210.3 tested that the host
+  - `channels/<machine>/` has mode 0710 and the host owner root (TASK-259). Its
+    group is the host group of root in the machine. So root in the machine
+    passes to the sockets, and only host root may write. No other host user
+    passes.
+  - `hagent.sock` and `egress.sock` have mode 0600. This is the second rule
+    against the other host users. Incus makes the socket of a port as host
+    root, and no other user may write to it (section 18.16).
+  - The app sets the owner and the mode at each start of the app, also for a
+    machine that runs. Then it removes each entry that is not a socket of the
+    app or of a port. It does not follow a link.
+  - The proxy device runs as host root. A test proves that the host
     user `nobody` cannot connect and the machine can.
 - The outer shell pins `security.idmap.base` for each machine, so the
   socket owner stays correct after a restart (spike, section 2). It takes
@@ -200,9 +205,9 @@ mount covers another.
 | In the machine | What | Mechanism |
 |---|---|---|
 | `/hagent/` | A plain folder. Root owns it. | The image |
-| `/hagent/ipc/hagent.sock` | The channel socket. | One `raw.lxc` mount entry (decision D1): a read-only bind of the host directory `channels/<machine>/` at `hagent/ipc`, with `optional` and `create=dir`. The directory keeps its owner (the pinned idmap base) and its mode 0700. |
-| `/hagent/bin/` | The tools of the app: `hagent-cli` (section 3.7) and a README. | Disk device `hagent-bin`, read-only. All machines share one host folder, `bin/`. The app writes it at each start as one set, with the `.data` symlink swap of section 3.6. |
-| `/hagent/run/` | The runtime files: the env file of section 3.3 and the metadata of section 3.6. | Disk device `hagent-run`, read-only. One host folder for each machine, `meta/<machine>/`. |
+| `/hagent/ipc/hagent.sock` | The channel socket. | Disk device `hagent-ipc`, read-only (TASK-259). One host folder for each machine, `channels/<machine>/`. |
+| `/hagent/bin/` | The tools of the app: `hagent-cli` (section 3.7) and a README. | Disk device `hagent-bin`, read-only. All machines share one host folder, `tools/`. The app writes it at each start as one set, with the `.data` symlink swap of section 3.6. |
+| `/hagent/run/` | The runtime files: the env file of section 3.3 and the metadata of section 3.6. | Disk device `hagent-run`, read-only. One host folder for each machine, `run/<machine>/`. |
 | `http://127.0.0.1:3180` | The channel over TCP, for stock libraries that need a TCP URL. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3180`, connect to the host endpoint of this machine. |
 | `http://127.0.0.1:3128` | The egress proxy. | Proxy device, `bind=instance`, listen `tcp:127.0.0.1:3128`, connect to the egress socket of this machine (section 10). |
 | `/mnt/broken/` | A broken version, read-only, only after a revert with this option. | Disk device (section 11). |
@@ -214,43 +219,59 @@ with the stock `debian/13` image
 
 **Security.** The three mounts keep the properties of section 3.1:
 
-- Only host root and the machine reach the socket. The host directory has
-  mode 0700 and the owner of root in the machine.
-- Root in the machine cannot change a mount: each one is read-only, and a
-  remount as writable fails. Root in the machine can unmount a folder. It
-  then sees the folder of its own root disk, never the host source.
-- The bind has the option `optional`. Root in the machine can put a file at
-  `/hagent` or at `/hagent/ipc`. We expect that LXC then skips the mount,
-  and the machine starts without the socket. The TCP channel still works.
-  Without the option, the machine does not start again until a revert.
-- A start that fails for the two disk devices runs again without
-  `/hagent/bin`. When that start also fails, it runs without `/hagent/run`
-  too (section 3.6). `/hagent/run` holds the env file, so it goes last.
-- `/hagent/ipc` is on the root disk of the machine. Root in the machine
-  can write there.
-- Root in the machine can put a symlink at `/hagent` or at `/hagent/ipc`.
-  We expect that LXC refuses a mount target with a symlink in its path.
-  `optional` then skips the mount, so the bind does not go to another
-  place. This is not proven yet. `test_machine_incus.py` tests both cases
-  on the VM. Change this text when the test passes.
-- The app gives no signal when LXC skips the bind.
+- Only host root and the machine reach the socket (section 3.1).
+- Root in the machine cannot write to a host folder. Two rules hold, and each
+  one is sufficient (TASK-259):
+  - The mount is an Incus disk device with `readonly=true`. The kernel locks
+    the read-only flag.
+  - Host root owns the folder and its files, and no other user may write to
+    them. The machine shows `nobody` as the owner of these files.
+- The allowlist permits exactly one form of each of the three devices. The app
+  uses no other way to share a host folder with a machine. `/mnt/broken`
+  (section 11) shows a read-only snapshot, and the app adds it only to a stopped
+  machine.
+- Root in the machine can unmount a folder. It then sees the folder of its own
+  root disk, never the host source. It can write there.
+- Root in the machine can put a file at `/hagent` or in the place of a folder.
+  A start then fails. The app starts the machine again without `/hagent/bin`,
+  then also without `/hagent/ipc`, then also without `/hagent/run`. After a
+  start that works, the app adds each of these devices to the running machine
+  again. Incus then replaces a file in the place of a folder (tested). A device
+  stays away only when Incus refuses it, for example when `/hagent` is a file.
+  Without `/hagent/ipc`, the
+  TCP channel still works.
+- Root in the machine can put a symlink at `/hagent` or in the place of a
+  folder. This makes no mount outside the machine (tested).
 - systemd mounts its own `/run`.
 - At a start or reconnect, the app refuses the old layout if it finds
   a device named `hagent-opt` or `hagent-meta`, or a mount at
   `/run/hagent` in `raw.lxc`. For other changes to the devices or
   settings, it logs one warning per machine and start. It continues to
   open the channel and repair the devices of the tools, the metadata
-  and the egress proxy. It resets a changed `raw.lxc` only when the
+  and the egress proxy. It removes a `raw.lxc` text only when the
   machine is stopped.
+- An app before TASK-259 used other mounts for the three folders. The next start
+  of the machine replaces these mounts in one request, and a revert does the same. When Incus refuses the
+  request, the machine does not start.
+- A machine that runs through the update needs a restart to finish it. The app
+  never stops such a machine itself, because its programs can control a device at
+  that moment. Instead:
+  - The app shows the problem `restart_needed` (section 18.8).
+  - The app sets the owner and the mode of the channel directory (section 3.1).
+    It replaces the two other devices, and tries again after an error.
+  - The app writes its files into new host folders, `tools/` and `run/`. It never
+    reads, writes or runs a file in the former folders `bin/` and `meta/`. They
+    stay, because Incus needs them for a revert to an older version. The app
+    removes `meta/<machine>/` with the agent.
 - To remove a device, the app must send the whole instance to Incus.
-  It checks all remaining devices and the `raw.lxc` bind before it
-  sends the request.
+  It checks all remaining devices and `raw.lxc` before it sends the
+  request.
 
 A machine has no Incus profile. The outer shell creates it with exactly
-five devices: the root disk on the machine pool, `/hagent/bin`,
-`/hagent/run`, the TCP channel proxy and the egress proxy (section 10).
-`raw.lxc` gives `/hagent/ipc`. So a network interface in a profile cannot
-reach a machine. The allowlist of the outer shell
+six devices: the root disk on the machine pool, `/hagent/ipc`, `/hagent/bin`,
+`/hagent/run`, the TCP channel proxy and the egress proxy (section 10). It has
+no `raw.lxc`. So a network interface in a profile cannot reach a machine. The
+allowlist of the outer shell
 (`components/hagentd/src/hagent_app/machine/allowlist.py`) refuses each other
 config key, device name and device value before a request goes to Incus. A
 create must set each key of the allowlist, so that no machine starts
@@ -557,25 +578,26 @@ skills and the trigger data are text that the agent gets in any case.
 
 **Mechanism.**
 
-- The host directory is `<root_dir>/meta/<machine>/`. The app makes it
+- The host directory is `<root_dir>/run/<machine>/`. The app makes it
   before it creates or starts the machine, because Incus refuses a disk
-  device with no source. `meta/` has mode 0711, as `channels/`. The same
+  device with no source. `run/` has mode 0711, as `channels/`. The same
   directory holds the env file of section 3.3. It is a plain file, not a
   part of the set below.
 - The machine sees the directory at `/hagent/run` (disk device
   `hagent-run`).
-- The device is `readonly=true`. Root in the machine cannot write to the
-  directory and cannot mount it again as writable. The allowlist of the
+- The device is `readonly=true` (section 3.2). Root in the machine cannot write
+  to the directory. In the machine, `nobody` owns the files. The allowlist of the
   outer shell refuses each other source, path or mode.
 - A machine that started without the device gets it at the next
   invocation. Incus adds a disk device to a machine that runs, so the
-  design needs no restart. The same check adds `hagent-bin`. A test on a
+  design needs no restart. The same check adds `hagent-bin` and
+  `hagent-ipc`, each one with its own request. A test on a
   real Incus server proves this step (`test_machine_incus.py`). A revert
   brings back the devices of the version, so the app sets the device again
   after each revert. The app checks the device once after each app start
   and once after each restore, not at each invocation.
-- Root in the machine can put a file or a symlink at `/hagent/run` or
-  `/hagent/bin`. This does not stop the machine:
+- Root in the machine can put a file or a symlink at `/hagent/run`,
+  `/hagent/bin` or `/hagent/ipc`. This does not stop the machine:
   - When Incus refuses to add the device to a machine that runs, the app
     logs the error. The machine runs on without `/hagent/run`.
   - When a start with the device fails, the app waits 1 s and starts the
@@ -584,12 +606,13 @@ skills and the trigger data are text that the agent gets in any case.
     wait. Until then, Incus can say that the machine runs although it is
     off. So the app reads the state before it believes this answer.
   - When the second start fails too, the app removes the devices of
-    `/hagent/bin` and `/hagent/run` and starts the machine once more. When
-    this start works, the app logs an error that names the two folders and
-    the cause. When it fails too, the app adds the devices again and gives
-    the first error. Without `/hagent/run`, the machine also has no env
-    file: the default agent then uses
-    its defaults, which are the values of the env file.
+    `/hagent/bin`, `/hagent/ipc` and `/hagent/run`, in this order, until a
+    start works. Then it adds them to the running machine again. Incus
+    replaces a file in the place of a folder at this step. The app logs a
+    warning, or an error that names the folders that Incus refused. When no
+    start works, the app adds the devices again and gives the first error.
+    Without `/hagent/run`, the machine also has no env file: the default
+    agent then uses its defaults, which are the values of the env file.
   - On a real Incus server, root in the machine can unmount `/hagent/run`
     and put a file there. LXC cannot mount a directory on a file, so the next
     start with the device fails. The Incus error gives only `forkstart` and
@@ -5288,7 +5311,7 @@ address also permits a private address (section 10.2).
 - **Disk use.** The disk use of a version is its exclusive size: the
   data that only this snapshot holds.
 - **Revert.** Only the operator reverts, from the UI or the management
-  API. The app checks the devices and the `raw.lxc` channel mount that
+  API. The app checks the devices and the `raw.lxc` text that
   Incus saved in each snapshot. The date of the snapshot does not tell
   which mounts it has. Only the old layout (section 3.2) prevents a
   revert. The UI offers only Export and Delete for that layout.
@@ -5797,6 +5820,9 @@ Decided on 2026-12-09:
     directory at `/run/hagent`, or the `/.hagent` method of (b).
   - Socket owner: the mapped root, with `shift=true`.
   - `/mnt/broken`: correct file owners (`shift=true`).
+  - Since TASK-256, the channel path is not below `/run`. So it needs no
+    `raw.lxc`: since TASK-259, it is a read-only disk device. The app gives the
+    socket the mapped root as its owner (section 3.1).
 - (b) A restricted Incus project with `restricted.devices.proxy=allow`.
   - Channel path: a disk device at `/.hagent` and the tmpfiles entry
     `L+ /run/hagent - - - - /.hagent` in the image. If the agent deletes
@@ -6743,6 +6769,7 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
 | `agent_not_started` | The machine runs, and the program of the agent ended 3 times or more after the last read of the inbox `default` (TASK-293.19). No item needs to wait. `log` has the last 8 lines of the agent, the causes that systemd names for the end of the service (4 at most), and the line of its last end. It takes the place of `inbox_not_read` and `inbox_behind` for `default`. | the journal of the machine and the reads of the channel |
 | `inbox_not_read` | The machine runs, an item waits in an inbox, and no program read this inbox for 5 minutes (below). One problem for each inbox. `since` is the time of the last read, or null when no read came since the app started. The message names the time with no read and the possible causes. The UI adds the next step. | the reads of the channel and the state records |
 | `inbox_behind` | A program reads an inbox, but 20 items or more each wait for 30 minutes and no read took them (below). One problem for each inbox. `since` is the time since which 20 items wait. | `machine_inbox` and the state records |
+| `restart_needed` | The machine runs since before an update that changed its mounts (section 3.2, TASK-259). It needs a restart. The agent works until then. The next start ends this problem. | the config of the machine in Incus |
 | `inbox_limit` | A limit refused an event of a program in the machine in the last 24 hours (section 5.7.6). One problem for each limit, and for each full inbox. The message names the limit. `since` is the time of the last record, which can be up to one minute before the last refusal. The program got an error, and the chat still works. | `machine_inbox_drops` |
 | `model_not_callable` | The app blocks the model that a program with no model setting must use: the saved choice of an older machine, else the first row of `allowed_models`. Another model can be callable, because a program must not skip a blocked choice. The app does not know the setting of a program, so the message says that a program with its own model can still work. The UI adds the steps to another model (section 5.4). | The relay and price checks of `allowed_models` in `GET /self`. |
 | `budget_spent` | The budget of the agent or of the machine agents is spent. `until` is the start of the next budget day. | the meter |
@@ -7713,8 +7740,8 @@ port device with owner `uid=0`, `gid=0` and mode `644`. Incus makes it as root
 of the host. Root in the machine is an unprivileged user of the host. So the
 machine cannot connect to the socket, also through its read-only view at
 `/hagent/ipc`. The machine cannot use the host side of its own port. Another
-user of the host cannot connect either: the host directory of the machine has
-mode `700`. Only root of the host can connect.
+user of the host cannot connect either: a connection needs the write permission
+of the socket. Only root of the host can connect.
 
 The app runs as root in its container, so it connects. If a later version runs
 the app as another user, the allowlist must permit the `uid`, `gid` and

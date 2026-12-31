@@ -103,7 +103,7 @@ async def _check(env: Env) -> None:
 
 
 def _folder(env: Env, agent: Agent) -> Path:
-    return env.root / "meta" / f"hagent-{agent.id}"
+    return env.root / "run" / f"hagent-{agent.id}"
 
 
 def _read(env: Env, agent: Agent, name: str) -> Any:
@@ -656,7 +656,7 @@ async def test_a_skill_with_an_unsafe_path_is_left_out(
         {"name": "bad", "state": "invalid"}
     ]
     assert list((_folder(env, agent) / "skills").iterdir()) == []
-    assert not (env.root / "meta" / "x").exists()
+    assert not (env.root / "run" / "x").exists()
 
 
 def test_a_json_file_past_its_limit_holds_the_error() -> None:
@@ -788,7 +788,6 @@ async def test_a_new_machine_has_the_read_only_device(env: Env) -> None:
         "source": str(_folder(env, agent)),
         "path": "/hagent/run",
         "readonly": "true",
-        "shift": "true",
     }
 
 
@@ -799,8 +798,10 @@ async def test_a_new_machine_has_the_read_only_device(env: Env) -> None:
         {"path": "/etc"},
         {"source": "/"},
         {"source": "/var/lib/hagent-machines/meta"},
-        {"source": "/var/lib/hagent-machines/meta/hagent-other"},
+        {"source": "/var/lib/hagent-machines/run/hagent-other"},
         {"recursive": "true"},
+        # The device has one permitted form (TASK-259).
+        {"shift": "true"},
     ],
 )
 async def test_the_allowlist_refuses_another_metadata_device(
@@ -900,7 +901,7 @@ async def test_a_blocked_hot_add_is_logged_once_and_the_machine_runs(
     env.fake.blocked_devices.add(RUN_DEVICE)
     await env.restart_machine()
     _use_library(env)
-    text = "cannot add /hagent/bin and /hagent/run to the machine"
+    text = "cannot add the folders below /hagent to the machine"
     await wait_until(lambda: text in caplog.text)
     await _idle(env)
     await env.machine.ensure(agent.id)
@@ -939,6 +940,26 @@ async def test_a_machine_with_a_blocked_mount_starts_without_it(
     env.fake.blocked_devices.clear()
     await env.machine.ensure(agent.id)
     assert RUN_DEVICE in instance["devices"]
+
+
+async def test_the_mounts_come_back_after_a_start_without_them(
+    env: Env, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-259: the app adds each missing folder again after the start. So no
+    folder stays away."""
+    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
+    agent = await _machine(env)
+    await _idle(env)
+    assert env.fake is not None
+    instance = env.fake.instances[f"hagent-{agent.id}"]
+    before = dict(instance["devices"])
+    await env.machine.halt(agent.id)
+    env.fake.failing_starts = 4
+    await env.machine.ensure(agent.id)
+    assert _status(env, agent.id) == "Running"
+    assert instance["devices"] == before
+    assert "started only without /hagent/bin and /hagent/ipc and" in caplog.text
+    assert "started without /hagent" not in caplog.text
 
 
 @pytest.mark.parametrize("false_running", [0, 1, 3])

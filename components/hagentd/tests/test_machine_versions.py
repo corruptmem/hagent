@@ -985,7 +985,7 @@ async def test_a_revert_repairs_edited_mounts_and_limits(
     devices = snap["devices"]
     devices["root"] = {**devices["root"], "size": "20GiB", "limits.read": "1MiB"}
     devices["eth0"] = {"type": "nic", "nictype": "bridged"}
-    for name in ("hagent-run", "hagent-bin", "hagent-egress"):
+    for name in ("hagent-ipc", "hagent-run", "hagent-bin", "hagent-egress"):
         devices[name] = {"type": "disk", "source": "other"}
     assert (await box.versions.listing(AGENT)).versions[0].revert_error is None
     result = await box.versions.revert(AGENT, saved.id, mount_broken=False)
@@ -2203,7 +2203,7 @@ async def test_a_field_that_the_agent_cannot_see_wakes_nobody(
     """The app reads these fields. No route and no file of the machine has
     them, so the agent can do nothing with the wake."""
     agent = await env.machine_agent()
-    meta = Path(env.machine._machines().config.root_dir) / "meta"
+    meta = Path(env.machine._machines().config.root_dir) / "run"
 
     async def seen() -> list[Any]:
         found: list[Any] = [
