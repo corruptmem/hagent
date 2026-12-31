@@ -46,11 +46,12 @@ from hagent_app.maintenance.gate import RunGate
 from hagent_app.repos.git import Git, GitError
 from hagent_app.repos.push import PushOptions, RemotePusher, Revision
 from hagent_app.repos.remote import PushSecret
-from hagent_app.repos.serve import RECEIVE, GitHttp
+from hagent_app.repos.serve import RECEIVE, UPLOAD, GitHttp
 from hagent_app.repos.store import GitStore
-from hagent_app.repos.wire import ZERO, packet
+from hagent_app.repos.wire import HEADS, ZERO, packet
 from hagent_app.storage import Database
 from helpers.agents import definition
+from helpers.fake_git import FakeGit
 from helpers.fake_incus import short_dir
 from helpers.git_host import TOKEN, GitHost, git_host
 from helpers.wait import HANG_SECONDS, wait_until
@@ -296,6 +297,14 @@ async def _port(sock: Path) -> AsyncIterator[int]:
         yield server.sockets[0].getsockname()[1]
     finally:
         server.close()
+
+
+@pytest.fixture
+def fake_git(monkeypatch: pytest.MonkeyPatch) -> FakeGit:
+    """No git process starts. Name it before ``world``: ``door`` looks at it then."""
+    git = FakeGit()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", git.spawn)
+    return git
 
 
 @pytest.fixture
@@ -1328,6 +1337,7 @@ class Changes:
 
     world: World
     name: str
+    branches: Callable[[], dict[str, str]]
     target: _Site | None = None
     sites: dict[_Site, None] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
@@ -1349,7 +1359,7 @@ class Changes:
     async def _change(self) -> None:
         await self.world.point(self.name)
         # No other task runs between the change and this read.
-        self.heads = _heads(self.world)
+        self.heads = self.branches()
 
     def drive(self, patch: pytest.MonkeyPatch, owner: Any, name: str) -> None:
         original = getattr(owner, name)
@@ -1362,95 +1372,252 @@ class Changes:
         patch.setattr(owner, name, driven)
 
 
-def _heads(world: World, folder: Path | None = None) -> dict[str, str]:
-    done = run(
-        folder or world.repos.origins.repo(world.key()),
-        {"PATH": os.environ["PATH"]},
-        *("git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
-    )
-    return dict(line.split(" ") for line in done.ok().splitlines())
-
-
-PARTS = 8
 # A new remote with no branch, and one with another history.
 NEXT = ("empty", "distinct")
+COMMANDS = ("main", "topic", "fetch", "timer")
+EMPTY_PACK = b"PACK\0\0\0\2\0\0\0\0" + bytes.fromhex(
+    "029d08823bd8a8eab510ad6ac75c823cfd3ed31e"
+)
 
 
+class RealGit:
+    """The commands of a machine and the state of all repositories, with git."""
+
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.commit = ""
+
+    async def prepare(self, command: str) -> None:
+        world = self.world
+        await ready(world)
+        for name in NEXT:
+            world.host.add(name)
+        await world.person("distinct", name=NEXT[1])
+        self.commit = await world.one.commit("pending")
+        if command in {"fetch", "timer"}:
+            await world.person("new")
+            await world.person("branch", "fix")
+
+    def folders(self) -> list[Path]:
+        host = self.world.host
+        return [
+            self.world.repos.origins.folder(self.world.key()),
+            self.world.one.work,
+            *(host.repo(name) for name in (REPO, *NEXT)),
+        ]
+
+    def save(self) -> None:
+        for n, folder in enumerate(self.folders()):
+            shutil.copytree(folder, self.world.root / "saved" / str(n))
+
+    def load(self) -> None:
+        for n, folder in enumerate(self.folders()):
+            shutil.rmtree(folder)
+            shutil.copytree(self.world.root / "saved" / str(n), folder)
+
+    def heads(self, name: str | None = None) -> dict[str, str]:
+        """The branches of the store, or of a remote."""
+        world = self.world
+        done = run(
+            world.repos.origins.repo(world.key())
+            if name is None
+            else world.host.repo(name),
+            {"PATH": os.environ["PATH"]},
+            *("git", "for-each-ref", "--format=%(refname) %(objectname)", HEADS),
+        )
+        return dict(line.split(" ") for line in done.ok().splitlines())
+
+    async def fetch(self) -> None:
+        await self.world.one.git("fetch", "origin")
+
+    async def push(self, branch: str) -> bool:
+        done = await self.world.one.git("push", "origin", f"main:{branch}")
+        return done.code == 0
+
+
+class MemoryGit(RealGit):
+    """The same with ``FakeGit`` and the two requests of each git command."""
+
+    def __init__(self, world: World, git: FakeGit) -> None:
+        super().__init__(world)
+        self.git = git
+        self.saved: Any = None
+
+    async def prepare(self, command: str) -> None:
+        git, url = self.git, self.world.host.url
+        first = git.commit("first")
+        git.remotes = {
+            url(REPO): {HEADS + "main": first},
+            url(NEXT[0]): {},
+            url(NEXT[1]): {HEADS + "main": git.commit("distinct")},
+        }
+        await register(self.world)
+        await self.world.set()
+        self.commit = git.commit("pending", first)
+        if command in {"fetch", "timer"}:
+            git.remotes[url(REPO)] = {
+                HEADS + "main": git.commit("new", first),
+                HEADS + "fix": git.commit("branch", first),
+            }
+
+    def folders(self) -> list[Path]:
+        # The state files of the app.
+        return super().folders()[:1]
+
+    def save(self) -> None:
+        super().save()
+        self.saved = self.git.save()
+
+    def load(self) -> None:
+        super().load()
+        self.git.load(self.saved)
+
+    def heads(self, name: str | None = None) -> dict[str, str]:
+        world = self.world
+        refs = (
+            self.git.stores[world.repos.origins.repo(world.key())].refs
+            if name is None
+            else self.git.remotes[world.host.url(name)]
+        )
+        return {ref: c for ref, c in refs.items() if ref.startswith(HEADS)}
+
+    async def fetch(self) -> None:
+        async with aiohttp.ClientSession(headers={"Git-Protocol": "version=2"}) as http:
+            await self._ask(http, UPLOAD, b"0000")
+
+    async def push(self, branch: str) -> bool:
+        ref = HEADS + branch
+        async with aiohttp.ClientSession() as http:
+
+            def command(refs: str) -> bytes:
+                found = [
+                    line.split(" ")[0][-40:]
+                    for line in refs.splitlines()
+                    if line.endswith(" " + ref)
+                ]
+                line = f"{(found or [ZERO])[0]} {self.commit} {ref}\0report-status"
+                return packet(line.encode()) + b"0000" + EMPTY_PACK
+
+            return f"ok {ref}" in await self._ask(http, RECEIVE, command)
+
+    async def _ask(
+        self,
+        http: aiohttp.ClientSession,
+        service: str,
+        body: bytes | Callable[[str], bytes],
+    ) -> str:
+        """What git does: read the refs, and then send the request."""
+        url = self.world.one.url
+        async with http.get(f"{url}/info/refs?service={service}") as answer:
+            refs = await answer.text()
+            if answer.status != 200:
+                return refs
+        async with http.post(
+            f"{url}/{service}",
+            data=body if isinstance(body, bytes) else body(refs),
+            headers={"Content-Type": f"application/x-{service}-request"},
+        ) as answer:
+            return await answer.text()
+
+
+async def _at_a_wait(
+    git: RealGit,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    name: str,
+    target: _Site | None = None,
+) -> Changes:
+    """Run ``command`` and change the remote to ``name`` at ``target``. The new remote
+    gets only what the store had at this time, and nothing when it has another
+    history."""
+    world = git.world
+    with monkeypatch.context() as patch:
+        # Back to the first remote, with no fetch.
+        patch.setattr(world.repos, "nudge", lambda *_: None)
+        patch.setattr(world.repos.pusher, "nudge", lambda *_: None)
+        await world.point(REPO)
+    git.load()
+    theirs = git.heads(name)
+    world.stale()
+    change = Changes(world, name, git.heads, target)
+    with monkeypatch.context() as patch:
+        change.drive(patch, GitHttp, "answer")
+        change.drive(patch, MachineRepos, "_sync_origin")
+        # These run in a task of their own.
+        change.drive(patch, GitStore, "receive")
+        change.drive(patch, GitStore, "_move")
+        done = False
+        if command == "timer":
+            await world.repos.poll()
+            await world.repos.idle()
+        elif command == "fetch":
+            await git.fetch()
+        else:
+            done = await git.push(command)
+        if target is None:
+            # The command works when nothing changes.
+            assert git.heads() == git.heads(REPO)
+            assert done or command in {"fetch", "timer"}
+            return change
+        await change.start()
+        await world.repos.idle()
+    assert change.heads is not None
+    found, store = git.heads(name), git.heads()
+    if done:
+        # Only a push that the store has is a success.
+        assert store[HEADS + command] == git.commit, target
+    if name == NEXT[1]:
+        assert (found, store) == (theirs, change.heads), target
+    else:
+        allowed = set(change.heads.values()) | ({git.commit} if change.late else set())
+        assert set(found.values()) <= allowed, target
+    return change
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+async def test_the_remote_changes_at_each_place(
+    fake_git: FakeGit, world: World, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """One change for each line of the app that waits in a push or in a fetch, also for
+    a line that waits for another function."""
+    git = MemoryGit(world, fake_git)
+    await git.prepare(command)
+    git.save()
+    seen: set[tuple[str, int]] = set()
+    places = []
+    for site in (await _at_a_wait(git, monkeypatch, command, NEXT[0])).sites:
+        if not seen.issuperset(site):
+            places.append(site)
+        seen.update(site)
+    assert len(places) > 10, places
+    for site in places:
+        for name in NEXT:
+            await _at_a_wait(git, monkeypatch, command, name, site)
+
+
+# About 30 minutes of CPU time: run it after a change of the locks or of the revision.
+PARTS = 8
+
+
+@pytest.mark.skipif(
+    os.environ.get("HAGENT_ORIGIN_FULL") != "1",
+    reason="HAGENT_ORIGIN_FULL=1 runs each wait with the real git",
+)
 @pytest.mark.parametrize("part", range(PARTS))
-@pytest.mark.parametrize("command", ["main", "topic", "fetch", "timer"])
-async def test_the_remote_changes_at_each_wait(  # noqa: PLR0915 - one run for each await
+@pytest.mark.parametrize("command", COMMANDS)
+async def test_the_remote_changes_at_each_wait(
     world: World, monkeypatch: pytest.MonkeyPatch, command: str, part: int
 ) -> None:
-    """Change the remote at each await of a push and of a fetch. The new remote gets
-    only what the store had at this time, and nothing when it has another history. The
-    two kinds take turns, and the other push or fetch has them the other way round."""
-    await ready(world)
-    for name in NEXT:
-        world.host.add(name)
-    await world.person("distinct", name=NEXT[1])
-    commit = await world.one.commit("pending")
-    if command in {"fetch", "timer"}:
-        await world.person("new")
-        await world.person("branch", "fix")
-    origins = world.repos.origins
-    folders = [
-        origins.folder(world.key()),
-        world.host.repo(),
-        *(world.host.repo(name) for name in NEXT),
-        world.one.work,
-    ]
-    saved = world.root / "saved"
-    for n, folder in enumerate(folders):
-        await asyncio.to_thread(shutil.copytree, folder, saved / str(n))
-    theirs = _heads(world, world.host.repo(NEXT[1]))
-
-    async def once(target: _Site | None, name: str) -> Changes:
-        with monkeypatch.context() as patch:
-            # Back to the first remote, with no fetch.
-            patch.setattr(world.repos, "nudge", lambda *_: None)
-            patch.setattr(world.repos.pusher, "nudge", lambda *_: None)
-            await world.point(REPO)
-        for n, folder in enumerate(folders):
-            await asyncio.to_thread(shutil.rmtree, folder)
-            await asyncio.to_thread(shutil.copytree, saved / str(n), folder)
-        world.stale()
-        change = Changes(world, name, target)
-        with monkeypatch.context() as patch:
-            change.drive(patch, GitHttp, "answer")
-            change.drive(patch, MachineRepos, "_sync_origin")
-            # These run in a task of their own.
-            change.drive(patch, GitStore, "receive")
-            change.drive(patch, GitStore, "_move")
-            done = None
-            if command == "timer":
-                await world.repos.poll()
-                await world.repos.idle()
-            elif command == "fetch":
-                await world.one.git("fetch", "origin")
-            else:
-                done = await world.one.git("push", "origin", f"main:{command}")
-            if target is None:
-                return change
-            await change.start()
-            await world.repos.idle()
-        assert change.heads is not None
-        found = _heads(world, world.host.repo(name))
-        store = _heads(world)
-        if done is not None and done.code == 0:
-            # Only a push that the store has is a success.
-            assert store[f"refs/heads/{command}"] == commit, target
-        if name == NEXT[1]:
-            assert (found, store) == (theirs, change.heads), target
-        else:
-            allowed = set(change.heads.values()) | ({commit} if change.late else set())
-            assert set(found.values()) <= allowed, target
-        return change
-
-    sites = list((await once(None, NEXT[0])).sites)
+    """One change for each way to each wait, with git. The two kinds of a new remote
+    take turns, and the other push or fetch has them the other way round."""
+    git = RealGit(world)
+    await git.prepare(command)
+    git.save()
+    sites = list((await _at_a_wait(git, monkeypatch, command, NEXT[0])).sites)
     assert len(sites) > 20, sites
     turn = command in {"topic", "timer"}
     for n, site in list(enumerate(sites))[part::PARTS]:
-        await once(site, NEXT[(n + turn) % 2])
+        await _at_a_wait(git, monkeypatch, command, NEXT[(n + turn) % 2], site)
 
 
 async def test_a_branch_below_main(world: World) -> None:
