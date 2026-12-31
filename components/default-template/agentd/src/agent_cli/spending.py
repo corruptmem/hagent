@@ -4,6 +4,9 @@ The meter stands around the model, so it sees each call: the ones of a turn, of 
 invocation and of the quick check of a room. The price comes from hagent (``price`` in a
 row of ``allowed_models``, ``GET /self``). An older app does not know this field, and
 then the price list of Pydantic AI counts. An app that gives ``null`` knows no price.
+Some models cost more above a size of the input. Then ``price`` is the highest price,
+and ``price_tiers`` has the price for each size. The sum uses the one of the size of the
+call.
 
 The tokens are the ones that the provider reports. So is the cost, when the provider
 gives one (OpenRouter). The budget of hagent stays the exact one.
@@ -20,7 +23,7 @@ import json
 import math
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from http import HTTPStatus
 from typing import Any, Literal
 from uuid import uuid4
@@ -63,14 +66,25 @@ class CostLimitError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Price:
-    """USD for one million tokens."""
+    """USD for one million tokens. With ``tiers``, the own rates are the highest ones.
+    Each tier has the size of the input where it starts, the lowest first."""
 
     input: float
     cache_read: float
     cache_write: float
     output: float
+    tiers: tuple[tuple[int, Price], ...] = field(default=(), kw_only=True)
 
     def cost(self, usage: RequestUsage) -> float:
+        """The cost by the size of the call."""
+        rates = self
+        for start, tier in self.tiers:
+            if usage.input_tokens >= start:
+                rates = tier
+        return rates.most(usage)
+
+    def most(self, usage: RequestUsage) -> float:
+        """The cost with the highest rates."""
         fresh = usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens
         return (
             max(fresh, 0) * self.input
@@ -78,6 +92,16 @@ class Price:
             + usage.cache_write_tokens * self.cache_write
             + usage.output_tokens * self.output
         ) / MILLION
+
+
+def _rates(found: Mapping[str, Any], *, hour: bool) -> Price:
+    price = Price(
+        *(float(found[k]) for k in ("input", "cache_read", "cache_write", "output"))
+    )
+    if hour:
+        write = max(price.cache_write, HOUR_WRITE * price.input)
+        return replace(price, cache_write=write)
+    return price
 
 
 def price_of(
@@ -92,19 +116,19 @@ def price_of(
             found = row["price"]
             if not isinstance(found, Mapping):
                 return UNKNOWN
+            hour = cache == "1h" and "anthropic/" in key
             try:
-                price = Price(
-                    **{
-                        k: float(found[k])
-                        for k in ("input", "cache_read", "cache_write", "output")
-                    }
-                )
+                price = _rates(found, hour=hour)
             except (KeyError, TypeError, ValueError):
                 return UNKNOWN
-            if cache == "1h" and "anthropic/" in key:
-                write = max(price.cache_write, HOUR_WRITE * price.input)
-                return replace(price, cache_write=write)
-            return price
+            try:
+                tiers = tuple(
+                    (int(tier["min_input_tokens"]), _rates(tier, hour=hour))
+                    for tier in row.get("price_tiers") or ()
+                )
+            except (KeyError, TypeError, ValueError):
+                return price  # The highest one: the sum is never too low.
+            return replace(price, tiers=tiers)
     return UNKNOWN if any("price" in row for row in rows) else None
 
 
@@ -308,14 +332,16 @@ class MeteredModel(WrapperModel):
         settings: ModelSettings | None,
         parameters: ModelRequestParameters,
     ) -> float:
-        """The most that a call can cost."""
+        """The most that a call can cost. Its size is not known yet, so the highest
+        price counts."""
         tokens = _request_size(messages, parameters) // LEAST_BYTES
         own = self.wrapped.settings or {}
         output = (settings or {}).get("max_tokens") or own.get("max_tokens")
         usage = RequestUsage(input_tokens=tokens, output_tokens=output or MOST_OUTPUT)
         # The input can also be a write of the prompt cache, and that costs more.
         written = replace(usage, cache_write_tokens=tokens)
-        return max(self._cost(usage) or 0, self._cost(written) or 0)
+        cost = self._price.most if isinstance(self._price, Price) else self._cost
+        return max(cost(usage) or 0, cost(written) or 0)
 
     @property
     def _priced(self) -> bool:

@@ -2399,6 +2399,7 @@ class MachineComponent:
                         "problem_code": code,
                         "effort_cap": agent.definition.machine.effort_caps.get(name),
                         "price": relay.price(name),
+                        "price_tiers": relay.price_tiers(name),
                         **relay.listing(MACHINE.kind, name),
                         "context_window": relay.context_window(name),
                     }

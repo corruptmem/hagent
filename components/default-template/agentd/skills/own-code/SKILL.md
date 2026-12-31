@@ -5,7 +5,7 @@ description: >-
   you change your instructions, your settings, your model, your tools or any file in
   /srv/agent. Load it also before you write a program that watches Home Assistant, waits
   for a trigger or reads an inbox, and wakes you only when it is necessary. A plain job at
-  a time or for a file needs only systemd-services.
+  a time or for a file does not need it.
 metadata:
   title: Its own code and events
   summary: >-
@@ -101,7 +101,7 @@ with a list of words.
 | The event | How your service gets it |
 |---|---|
 | a state in Home Assistant | It subscribes: `hagent-cli ha send-commands` |
-| a time, or something in this machine | a timer or a path unit (skill `systemd-services`) |
+| a time, or something in this machine | a timer or a path unit of systemd |
 | a trigger of the operator | an inbox with a name. Only the operator can set it, on your page in `/subscriptions` |
 | a person uses a control of yours in HA | `hagent-cli input set … --inbox NAME` |
 | the answer to a question or a request | `hagent-cli message ask … --inbox NAME` |

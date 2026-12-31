@@ -294,9 +294,51 @@ restored copy has the same agents: read "The entities of a copy" in section 10.
 
 ## 7. Update
 
-Tell the agents before you stop the app, so that they can prepare. The **maintenance
-mode** is the state in which no agent runs. It stays on through the update. Use Settings >
-Maintenance in the UI, or these commands:
+An update has two parts. In the first part, hagent runs: you build the new image and copy
+the data one time. This takes about 10 minutes. In the second part, no agent runs. It
+takes about one minute, and longer when the app has much data to migrate.
+
+Read `CHANGELOG.md` before an update. For changes on `main` since the last
+release, read the notes in `docs/changes/`. Do the steps in one shell.
+
+**Prepare, while hagent runs.**
+
+1. Get the new version:
+
+   ```sh
+   cd /opt/hagent-src
+   sudo git pull
+   ```
+
+2. Build the new image. The build gives the tag `latest` to the new image, and the unit
+   starts `latest`. So give this tag back to the old image directly after the build. Then
+   an unplanned restart of the app starts the old version, and the new version never opens
+   data that has no copy:
+
+   ```sh
+   sudo podman tag localhost/hagent:latest localhost/hagent:previous
+   sudo deploy/standalone/build.sh &&
+     sudo podman tag localhost/hagent:latest localhost/hagent:next
+   sudo podman tag localhost/hagent:previous localhost/hagent:latest
+   ```
+
+3. Make the backup folder. Copy the unit, and copy the data for the first time. This copy
+   is not complete, because the app writes. It only makes the last copy fast. `rsync` is a
+   Debian package:
+
+   ```sh
+   backup=$(sudo mktemp -d /var/lib/hagent.bak.XXXXXXXX) &&
+     sudo rsync -a /var/lib/hagent/ "$backup/data/" &&
+     printf 'Backup folder: %s\n' "$backup"
+   sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"
+   ```
+
+   Keep the folder name that the command prints. If a copy fails, stop here.
+
+**Stop the agents.** An agent can control a device at this moment. So look at the agents
+first, and choose a good time. The **maintenance mode** is the state in which no agent
+runs. hagent tells the agents before, so that they can prepare. The mode stays on through
+the update. Use Settings > Maintenance in the UI, or these commands:
 
 ```sh
 M="sudo podman exec hagent python -m hagent_app.maintenance"
@@ -311,14 +353,6 @@ restart, the state is also `stopping` until hagent checked the machines again. `
 `wait` check them anew before they answer `maintenance`. When you update Incus too, use
 `wait` again after it.
 
-After `wait`, do the steps below. After the new version runs and you looked at the
-UI, start the agents again:
-
-```sh
-$M wait --timeout 120
-$M end
-```
-
 | Command | Use |
 |---|---|
 | `start [--prepare SECONDS] [--expected SECONDS] [--reason TEXT]` | Plan the stop and tell the agents. |
@@ -332,15 +366,78 @@ the app refused it, 2 for a wrong argument, 3 when `wait` found no planned stop,
 time of `wait` is over, 5 when the app does not run or starts now, and 6 when the answer
 of the app is too large. The command needs root on the host, and no login.
 
+**A version with no maintenance mode.** Version 0.6.0 and older do not have this command. It
+then prints `No module named hagent_app.maintenance`. Such a version cannot tell the agents.
+So ask each agent in its chat to bring its devices into a safe state, and wait for the
+answer. Then stop the app before the machines, because a running app starts them again:
+
+```sh
+sudo systemctl stop hagent
+project=default   # `project` of the `machine` settings.
+sudo incus list --project "$project" user.hagent.managed=true status=running -c nsD
+sudo incus stop --project "$project" --timeout 60 <machine> <machine>
+```
+
+Name only the machines of this installation. The new version starts them again by itself.
+
+**Change the version.**
+
+1. Stop the app, and make the last copy. An older version does not open a database that a
+   newer version changed, so this copy is the only way back:
+
+   ```sh
+   sudo systemctl stop hagent
+   sudo rsync -a --delete /var/lib/hagent/ "$backup/data/"
+   ```
+
+   If the copy fails, stop here, and start the app again.
+2. Install the unit again. It belongs to the new image, so do not leave this step out:
+
+   ```sh
+   cd /opt/hagent-src
+   sudo install -m 644 deploy/standalone/hagent.container /etc/containers/systemd/hagent.container
+   ```
+
+   With [machine agents](../machine/README.md), also install their files again:
+
+   ```sh
+   sudo install -m 644 deploy/machine/hagent.container.d-machine.conf \
+     /etc/containers/systemd/hagent.container.d/machine.conf
+   sudo install -m 755 deploy/machine/hagent-qgroup-check.sh /usr/local/sbin/hagent-qgroup-check
+   ```
+
+   Put your own settings in another drop-in file, for example `publish.conf`. When you
+   changed one of these files by hand, compare them first.
+3. Start the new version:
+
+   ```sh
+   sudo podman tag localhost/hagent:next localhost/hagent:latest
+   sudo systemctl daemon-reload
+   sudo systemctl start hagent
+   ```
+
+   The app migrates its database at the start: it changes the tables to the form that the
+   new version needs. This can take minutes. The health check does not end the app in this
+   time (section 8).
+4. Look at the UI. When you used the maintenance mode, start the agents again:
+
+   ```sh
+   $M wait --timeout 120
+   $M end
+   ```
+
+5. Write a message to each agent, and look for its answer. Then remove old images:
+   `sudo podman image prune -f`. The tag `previous` keeps the old image for the way back.
+
 **Restart each machine that ran through the update.** An update can change the folders that
 hagent gives to a machine. A machine gets such a change only at its start. The update of
 TASK-259 is such a change: the three folders below `/hagent` become locked read-only disk
 devices, and root of the host owns them. This is a security change, so do not leave this
 step out.
 
-- With the maintenance mode, each machine was off. It has the change after its next start, and
+- When each machine was off during the update, it has the change after its next start, and
   you need no other step.
-- Without the maintenance mode, a machine can run through the update. hagent does not stop
+- Else a machine can run through the update. hagent does not stop
   it, because its programs can control a device at that moment. The page of its agent then
   shows "Restart the machine to finish the update". Choose a good moment, open `/status` in
   the chat of the agent, and restart the machine. The problem goes away after the restart.
@@ -352,46 +449,7 @@ write wrong data. So always make the copy, and put it back when you go back. The
 its moment: when the mode was on, the new version is in the mode again after the next
 update. End it then.
 
-1. Stop the app and copy the data folder. An older version does not open a
-   database that a newer version changed, so the copy is the only way back:
-
-   ```sh
-   sudo systemctl stop hagent
-   backup=$(sudo mktemp -d /var/lib/hagent.bak.XXXXXXXX) &&
-     sudo cp -a /var/lib/hagent "$backup/data" &&
-     printf 'Backup folder: %s\n' "$backup"
-   ```
-
-   Keep the folder name that the command prints. If the copy fails, stop here.
-   Give the old image its own tag, and copy the unit in the same shell. The build moves the
-   tags `<version>` and `latest` to the new image, and step 6 deletes an
-   image with no tag:
-
-   ```sh
-   sudo podman tag localhost/hagent:latest localhost/hagent:previous
-   sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"
-   ```
-
-   To go back, do each step of "Back to the version before" below.
-2. Get the new version:
-
-   ```sh
-   cd /opt/hagent-src
-   sudo git pull
-   ```
-
-3. Build the image again: `sudo deploy/standalone/build.sh`.
-4. Install the unit again, if `deploy/standalone/hagent.container`
-   changed, then run `sudo systemctl daemon-reload`.
-5. Start the app: `sudo systemctl start hagent`.
-6. Remove old images: `sudo podman image prune -f`.
-
-Read `CHANGELOG.md` before an update. For changes on `main` since the last
-release, read the notes in `docs/changes/`. The app migrates its
-database at the start: it changes the tables to the form that the new version needs.
-This can take minutes. The health check does not end the app in this time (section 8).
-
-**Back to the version before.** The old image needs the copy of the data folder from step 1.
+**Back to the version before.** The old image needs the copy of the data folder.
 When you start the old image on the database of the new version, the app ends at once with
 the exit status 3 and changes nothing. The log names the unknown migrations:
 
@@ -405,8 +463,8 @@ ways out:
 
 - Go forward: start the new image again. Nothing is lost.
 - Go back: do all of the steps below, in this order. They put back the data, the unit and
-  the image of step 1. Use the backup folder from the most recent update. If you opened
-  a new shell, set `backup` to the folder name that step 1 printed. Check that
+  the image of the last update. Use the backup folder of this update. If you opened
+  a new shell, set `backup` to the folder name that the update printed. Check that
   `$backup/data` and `$backup/hagent.container` exist. The changes after the copy
   stay in `/var/lib/hagent.new`. If that path already exists, move it aside first.
 
@@ -431,6 +489,22 @@ ways out:
 
    systemd uses the old unit only after the `daemon-reload`. Without it, the health check
    of the new unit can end the old image during a long start.
+
+   Then raise the counter of the inbox items. The copy does not know the items that came
+   after it, so the app would give their numbers a second time. But an agent remembers the
+   numbers that it finished: it would end a new message with such a number and not read it.
+   This also applies when you restore another older copy of the data:
+
+   ```sh
+   sudo podman run --rm --network none -v /var/lib/hagent:/data \
+     --entrypoint python localhost/hagent:previous -c '
+   import sqlite3
+   db = sqlite3.connect("/data/hagent.db")
+   db.execute("UPDATE sqlite_sequence SET seq = seq + 1000000 WHERE name = ?", ("machine_inbox",))
+   db.commit()
+   print(*db.execute("SELECT * FROM sqlite_sequence"))'
+   ```
+
 3. Only for a version from step 1: prepare the machines (below).
 4. Start the app: `sudo systemctl start hagent`. When the copy is from the maintenance mode,
    the app is in the mode again. Look at the UI, then end the mode with `$M end`.
@@ -471,11 +545,11 @@ sudo mv "$root/bin" "$old/"
 - While the old app runs, do not revert a machine to a version from the time of the newer app.
 
 After an update that brought no migration, the old image also opens the present database.
-Then leave out the `mv` and the `cp -a` of step 2. The other steps stay.
+Then leave out the `mv`, the `cp -a` and the counter of step 2. The other steps stay.
 
 **Update from version 0.6.0 or older.** The unit does not name the AppArmor
 profile `hagent` and the seccomp profile `/etc/hagent/seccomp.json` any more.
-So install the unit again (step 4). After the app runs, remove the two files
+So install the unit again ("Change the version", step 2). After the app runs, remove the two files
 that nothing uses:
 
 ```sh
@@ -521,7 +595,7 @@ stack of the blocked code.
 sudo journalctl -u hagent | grep -A 40 "loop stall"
 ```
 
-An install from before TASK-293.2 needs the new unit (step 4 of section 7). Without it,
+An install from before TASK-293.2 needs the new unit (section 7, "Change the version", step 2). Without it,
 Podman shows the failure and does not end the container. Use an image from before
 TASK-293.2 only with its own unit: its check also fails during a long start. To go back
 to such an image, do each step of "Back to the version before" in section 7.

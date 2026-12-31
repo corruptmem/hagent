@@ -16,5 +16,5 @@
   the cache never stops an agent. An agent with Claude Opus 5.5, a long history
   and the default daily budget of 0.50 USD can still make only about one call
   each day, as before. Give it a higher budget.
-- Update the app before the machines. A machine that exists needs the new agent:
-  build the image (version 6) and run `deploy/machine/update-agent.sh`.
+- Update the app before the machines. A machine that exists needs the new agent: see
+  "Update an agent that exists" in `components/default-template/README.md`.

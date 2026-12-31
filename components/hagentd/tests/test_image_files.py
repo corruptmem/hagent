@@ -133,13 +133,33 @@ def test_the_way_back_loads_the_old_unit_before_the_start() -> None:
     ``daemon-reload``. The old app starts last, after the step that prepares the
     machines for it (TASK-259)."""
     text = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    text = text[text.index("\n## 7. Update\n") :]
     update, _, section = text.partition("**Back to the version before.**")
     assert "backup=$(sudo mktemp -d /var/lib/hagent.bak." in update
-    assert 'sudo cp -a /var/lib/hagent "$backup/data"' in update
     assert (
         'sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"'
         in update
     )
+    # The build moves the tag that the unit starts. Until the last copy, this tag
+    # stays on the old image. The last copy comes after the stop of the app.
+    change = [
+        "podman tag localhost/hagent:latest localhost/hagent:previous",
+        "deploy/standalone/build.sh &&",
+        "podman tag localhost/hagent:latest localhost/hagent:next",
+        "podman tag localhost/hagent:previous localhost/hagent:latest",
+        'rsync -a /var/lib/hagent/ "$backup/data/" &&',
+        "systemctl stop hagent",
+        'rsync -a --delete /var/lib/hagent/ "$backup/data/"',
+        "install -m 644 deploy/standalone/hagent.container"
+        " /etc/containers/systemd/hagent.container",
+        "podman tag localhost/hagent:next localhost/hagent:latest",
+        "systemctl daemon-reload",
+        "systemctl start hagent",
+    ]
+    commands = re.findall(r"^ *sudo ([^`\n]+)", update, re.M)
+    # The way of a version with no maintenance mode stops the app on its own.
+    commands.remove("systemctl stop hagent")
+    assert [command for command in commands if command in change] == change
     section = section.partition("**Update from")[0]
     way, _, prepare = section.partition("**Prepare the machines for a version")
     # The commands in the blocks and in the text, and the place of the preparation.
@@ -154,6 +174,8 @@ def test_the_way_back_loads_the_old_unit_before_the_start() -> None:
         'cp "$backup/hagent.container" /etc/containers/systemd/hagent.container',
         "podman tag localhost/hagent:previous localhost/hagent:latest",
         "systemctl daemon-reload",
+        # No inbox item gets the number of an item that an agent finished before.
+        "podman run --rm --network none -v /var/lib/hagent:/data \\",
         "prepare the machines (below)",
         "systemctl start hagent",
     ]

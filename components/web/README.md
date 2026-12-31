@@ -610,8 +610,8 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   body, so the scroll box of the options does not cut it. The arrow keys,
   Home and End move the focus; Escape closes the menu and gives the focus
   back to the button (TASK-210.41).
-- At phone width all composer controls stay on one row. A choice shows only
-  its value. The options
+- At phone width all composer controls stay on one row. A choice has its
+  label in small text above its value, and no arrow (TASK-297). The options
   then scroll sideways in their part of the row, and a fade at the right
   edge shows that more follow.
 - The budget meter shows the used part of the daily budget as a percent

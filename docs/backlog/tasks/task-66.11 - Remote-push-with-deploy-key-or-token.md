@@ -1,11 +1,11 @@
 ---
 id: TASK-66.11
 title: Remote push with deploy key or token
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28 04:39'
-updated_date: '2026-12-18 22:24'
+updated_date: '2026-12-31 06:59'
 labels:
   - code-first
 dependencies:
@@ -26,9 +26,9 @@ Push `main` from the app after each commit when the core sets a remote (design s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With `code_agents` off, no behaviour changes, and a test proves it
+- [x] #1 With `code_agents` off, no behaviour changes, and a test proves it
 - [x] #2 The push secret never enters the working tree, the sandbox or the logs
-- [ ] #3 A public remote needs a second confirmation, and a daily check warns when visibility changes
+- [x] #3 A public remote needs a second confirmation, and a daily check warns when visibility changes
 - [x] #4 A push failure does not block commits; the app retries with backoff and shows the state
 <!-- AC:END -->
 
@@ -84,3 +84,9 @@ created: 2026-12-18 22:24
 TASK-66 was archived on 2026-12-18 (TASK-255: machine agents only). This task stays: repository push of machine agents (TASK-241.7) depends on it. Treat it as part of TASK-241.
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+A public remote needs the second confirmation, and a new address removes it. The daily check warns, and the page of the agent shows a public repository. Criterion 1 has no subject any more: the flag code_agents is gone. Landed as dc172059 after a review.
+<!-- SECTION:FINAL_SUMMARY:END -->

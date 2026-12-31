@@ -5,12 +5,10 @@
   gone. This needs image version 2.
 - **Update each machine that exists in the same step as the app.** A machine
   keeps its old default agent, and the old agent does not read the inbox. It
-  gives no answer and shows no error. `deploy/machine/update-agent.sh` puts
-  the new agent into a machine. Back up the app database and save a version
-  of the machine first. The chat history of the agent is empty after the
-  update. A revert to an older version brings the old agent back, so save a
-  new version directly after the update. `deploy/machine/README.md`, section
-  9, gives the steps.
+  gives no answer and shows no error. `components/default-template/README.md`,
+  "Update an agent that exists", gives the steps. An agent from before this
+  change starts with an empty chat history. A revert to an older version brings
+  the old agent back, so save a new version directly after the update.
 - The default agent gives each answer one time, also after a lost response, a
   long outage of the app or a full disk. With a spent budget or no callable
   model, triggers, wakes and decisions wait for the next budget day or a

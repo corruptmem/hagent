@@ -24,5 +24,5 @@
   keeps them, and its curl calls count outside the turn.
 - `GET api/agents/{id}/chat/timeline` gives the cost and the new field
   `model_calls` of a machine turn.
-- A machine that exists needs the new agent: build the image (version 4) and
-  run `deploy/machine/update-agent.sh`.
+- A machine that exists needs the new agent: see "Update an agent that exists" in
+  `components/default-template/README.md`.

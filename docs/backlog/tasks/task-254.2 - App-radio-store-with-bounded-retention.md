@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-12-18 15:32'
-updated_date: '2026-12-25 21:10'
+updated_date: '2026-12-31 06:59'
 labels:
   - radio
   - app
@@ -87,4 +87,6 @@ Fix round 1 (review 2026-12-18), commits 84fda536 and 080991c4, branch rebased o
 - Schema stays version 1: no store file exists outside the tests.
 
 2026-12-25 backlog review at 6339f742. Criterion 1: retention_deletes_old_raw_and_minutes. Criterion 2: the load test at 5000 records a second in these notes. Criterion 4: restart_keeps_data_and_shows_the_gap (test_radio_store.py). Criterion 5: RadioStore.test.tsx. Criterion 3 needs a measurement on the VM with a filled long window.
+
+2026-12-31: the load test now times each query on its own with a cold file cache (dc172059). On the build server, whose disk needs 6 ms for a random read, cold queries take 2 to 10 s, and warm ones less than 1 s. The server of the install reads a random block in 0.13 ms (300 reads), and 0.7 ms is enough for the target. So the store layout stays. Criterion 3 stays open until a measurement with the live store.
 <!-- SECTION:NOTES:END -->

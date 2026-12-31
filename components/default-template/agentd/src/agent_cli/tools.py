@@ -412,9 +412,10 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
         return (lines[0].lstrip("#!").strip() if lines else "") or "Run a command"
     if tool == "attach_file":
         return f"Look at {Path(str(args.get('path') or 'a file')).name}"
-    if tool in {"load_capability", "load_skill"}:
-        return f"Read the skill {args.get('name') or args.get('id') or ''}".strip()
     return None
+
+
+LOADS = frozenset({"load_capability", "load_skill"})
 
 
 @dataclass
@@ -452,9 +453,9 @@ class EmptyEnd(AbstractCapability[Turn]):
 @dataclass
 class Steps(AbstractCapability[Turn]):
     """Hold back a post when the room has newer messages (``Turn.late``). Post a step
-    before each other tool call, and give a command the trace of its
-    call. The hook runs inside the span of the
-    tool call, so the step links to this span."""
+    before each other tool call (after it for a skill), and give a command the trace of
+    its call. The hooks run inside the span of the tool call, so the step links to this
+    span."""
 
     async def before_tool_execute(
         self,
@@ -471,11 +472,7 @@ class Steps(AbstractCapability[Turn]):
                 raise SkipToolExecution(late)
         text = step_text(call.tool_name, args) if ctx.deps.steps else None
         if text is not None:
-            try:
-                await asyncio.to_thread(ctx.deps.channel.step, text)
-            except ChannelError as err:
-                # A step is only information. It never stops the work.
-                log.info("the step did not post: %s", log_cause(err))
+            await self._post(ctx, text)
         context = traceparent()
         if call.tool_name == "shell" and context is not None:
             # hagent-cli sends it, so the app counts its calls under this step.
@@ -483,3 +480,32 @@ class Steps(AbstractCapability[Turn]):
             line = f"export TRACEPARENT={shlex.quote(context)}\n"
             return {**args, "command": line + args["command"]}
         return args
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: WrapToolExecuteHandler,
+    ) -> Any:
+        del tool_def
+        if not ctx.deps.steps or call.tool_name not in LOADS:
+            return await handler(args)
+        # Only the result tells if the skill is on.
+        name = args.get("name") or args.get("id") or ""
+        try:
+            result = await handler(args)
+        except Exception:
+            await self._post(ctx, f"Did not load the skill {name}")
+            raise
+        await self._post(ctx, f"Read the skill {name}")
+        return result
+
+    async def _post(self, ctx: RunContext[Turn], text: str) -> None:
+        try:
+            await asyncio.to_thread(ctx.deps.channel.step, text)
+        except ChannelError as err:
+            # A step is only information. It never stops the work.
+            log.info("the step did not post: %s", log_cause(err))

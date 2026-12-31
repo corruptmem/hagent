@@ -21,6 +21,19 @@ def stream(*events: Json) -> str:
     return "".join(f"event: x\ndata: {json.dumps(e)}\n\n" for e in events)
 
 
+def test_the_effort_of_a_call_is_the_last_one_of_its_input() -> None:
+    first = {"effort": "low", "summary": "auto"}
+    new = [
+        {"type": "configuration_update", "reasoning": {"effort": e}}
+        for e in ("high", "medium")
+    ]
+    request = {"model": "m", "reasoning": first, "input": [new[0], {"a": 1}, new[1]]}
+    settings = conversation.settings_of(request)
+    assert settings["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert first["effort"] == "low"
+    assert conversation.settings_of({**request, "input": "Hi"})["reasoning"] == first
+
+
 class OpenAI:
     """The responses API."""
 
