@@ -6,7 +6,7 @@ Give a sub-agent an inbox. Then it stays, and each of its answers wakes you:
 
 ```sh
 # Start a helper that waits for messages
-tmux new-session -d -s helper 'agent-cli --new helper --inbox helper --default-reply inbox:default --max-cost 1; hagent-cli inbox add sub-agent "helper ended with exit status $?"'
+tmux new-session -d -s helper 'agent-cli --new helper --inbox helper --default-reply inbox:default --max-cost 1 --max-time 1800; hagent-cli inbox add sub-agent "helper ended with exit status $?"'
 # Ask it, now and later
 hagent-cli inbox add ask 'Read /srv/jobs/helper/brief.md and do it.' --inbox helper
 ```

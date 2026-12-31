@@ -22,7 +22,10 @@ StartLimitIntervalSec=0
 ExecStart=/usr/bin/python3 -u /srv/jobs/level/level.py sensor.tank_level 20 30
 StateDirectory=level
 Restart=always
+# 10 s after the first end, and up to 60 s after more of them.
 RestartSec=10
+RestartSteps=5
+RestartMaxDelaySec=60
 MemoryMax=100M
 
 [Install]
@@ -64,12 +67,16 @@ turn after this one. Tell the operator that it works when you saw it.
 
 - `subscribe_entities` with `entity_ids` gives the present states first, in `event.a`:
   `{"sensor.tank_level": {"s": "55", "a": {…}, "lc": 1767225600.0}}`. `s` is the state, `a`
-  the attributes and `lc` the time of the last change. A change comes in `event.c`:
-  `{"sensor.tank_level": {"+": {"s": "54"}}}`. This is the best choice for some entities.
+  the attributes and `lc` the time of the last change. **Each later change comes in `event.a`
+  too**, with the whole new state. An entity that is gone, or that left your scope, comes in
+  `event.r`: `["sensor.tank_level"]`. Home Assistant itself also has the form `event.c` with
+  the difference only: hagent never sends it. This is the best choice for some entities.
 - `subscribe_events` with `event_type` gives one kind of event, for example `state_changed`
   with `event.data.entity_id` and `event.data.new_state.state`. It gives no present state.
 - You get only the events of your scope. **A wrong ID, or an entity outside your scope, gives
-  no error**: `event.a` is empty, and nothing comes after it.
+  no error**: it is not in the first `event.a`. An entity can also be missing there for some
+  seconds while Home Assistant starts, and comes later. `level.py` shows how to tell the two
+  apart.
 - Look at the real data before you write the code:
 
 ```sh
@@ -98,7 +105,7 @@ hagent-cli inbox add door-closed --inbox door; hagent-cli inbox add door-open --
 sleep 3; journalctl -u door.service -n 10 --no-pager
 ```
 
-An inbox holds up to 10,000 waiting items. When a service is gone for good, remove also the
+One inbox holds up to 1,000 waiting items. After that, a new one fails with `inbox_full`. When a service is gone for good, remove also the
 trigger that fills its inbox.
 
 ## Wake yourself with little cost

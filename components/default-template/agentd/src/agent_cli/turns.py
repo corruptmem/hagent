@@ -138,7 +138,7 @@ LEARNED = (
     " history has only my answer. The folder of the turn has its steps.]"
 )
 # ``metadata.skills`` of a session that gets none.
-NO_SKILLS: tuple[list[Any], dict[str, Any], str] = ([], {}, "")
+NO_SKILLS: tuple[list[Any], dict[str, Any], str, str] = ([], {}, "", "")
 SKILLS_HEAD = "# Skills from other sources"
 
 
@@ -405,7 +405,7 @@ class Turns:
         key = model_key(self._settings, basis.facts)
         model = self._models(key)
         effort = reasoning_effort(self._settings, basis.facts)
-        skills, levels, note = (
+        skills, levels, note, guide = (
             await asyncio.to_thread(
                 metadata.skills, self._settings.metadata, self._settings.skills
             )
@@ -421,6 +421,7 @@ class Turns:
         extra = [starter] if starter else []
         extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
         extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
+        extra += [guide] if guide else []
 
         # Only an answer that must come grows in the chat as a draft.
         answer = turn.answer if turn.reply else None

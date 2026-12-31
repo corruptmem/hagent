@@ -73,11 +73,11 @@ def test_a_skill_is_short_and_names_only_files_that_exist(name: str) -> None:
         assert (SKILLS / file).is_file(), file
 
 
-def test_the_instructions_name_each_skill() -> None:
-    text = Settings().instructions
-    assert text is not None
-    named = re.findall(r"^- `([a-z0-9-]+)`: ", text.read_text(), re.M)
-    assert sorted(set(named) & set(BUILT_IN)) == BUILT_IN
+def test_the_instructions_name_no_skill() -> None:
+    """The operator can switch each one off. The program adds the ones that are on."""
+    text = INSTRUCTIONS.read_text()
+    assert not [name for name in BUILT_IN if name in text]
+    assert "/srv/agent/skills" not in text
 
 
 @pytest.mark.parametrize(
@@ -87,13 +87,18 @@ def test_the_instructions_name_each_skill() -> None:
         "Never read `default` from the shell or from a service",
         "Never let code do this with a list of words or a pattern",
         "Test each service and each watcher before you say that it works",
+        "It acks an item only after the work is done",
+        "Never bind a service to `agentd.service`",
+        "The clock is UTC",
         # The own program
+        "When the save fails, change nothing and tell the operator",
         "hagent-cli version save",
         "import agentd, agent_cli.__main__",
         "systemd-run --on-active=20 systemctl reload agentd",
         "Do not change your model without the agreement of the operator",
         # The own history
         "Do not change or delete them",
+        "Never change your context to hide a mistake or a word of the operator",
         # The shell
         "Look at a path before you delete it",
     ],
@@ -250,6 +255,28 @@ async def test_the_agent_offers_the_skills_that_are_on(
     assert "How to four." not in text
     # The skill of hagent is there as before.
     assert "How to heat." in text
+
+
+async def test_the_agent_hears_only_of_the_skills_that_are_on(
+    settings: Settings,
+) -> None:
+    settings = replace(settings, skills=SKILLS, instructions=INSTRUCTIONS)
+    fake = FakeChannel()
+    text = await _instructions(settings, fake)
+    assert all(f"\n- `{name}`: " in text for name in BUILT_IN)
+
+    off, *on = BUILT_IN
+    _choose(settings.metadata, skills={off: False})
+    text = await _instructions(settings, fake)
+    assert f"\n- `{off}`: " not in text
+    assert all(f"\n- `{name}`: " in text for name in on)
+
+    _choose(settings.metadata, skills=dict.fromkeys(BUILT_IN, False))
+    text = await _instructions(settings, fake)
+    assert "Never bind a service" in " ".join(text.split())
+    assert "load_capability" not in text
+    assert "# Your skills" not in text
+    assert not [name for name in BUILT_IN if name in text]
 
 
 async def test_a_skill_of_hagent_replaces_one_of_the_template(

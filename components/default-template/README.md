@@ -284,7 +284,10 @@ skill:
    reads `title` and `summary` of `metadata`. With `default: off` in `metadata`, the skill
    is off until the operator switches it on.
 2. Name each file of the skill in `image/tests/test_content.py`.
-3. Name the skill in the section "Your skills" of `instructions.md`.
+
+Do not name a skill in `instructions.md`. The program adds a line for each skill that is on
+(`metadata.py`), so the agent never hears of one that the operator switched off. A rule that
+prevents harm belongs in `instructions.md`.
 
 ### The files of the agent
 

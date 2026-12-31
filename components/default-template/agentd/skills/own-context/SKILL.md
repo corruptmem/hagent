@@ -81,36 +81,35 @@ message 12: `.[12].parts[0]` in jq. The kind of a part says what you can shorten
 agent-cli context --largest 10
 ```
 
-Make a draft, check it, and then copy it over the file. Take the numbers from your own list:
+Do the whole edit in **one** command: make a draft, check it, and use it only when the check is
+good. Take the numbers from your own list:
 
 ```sh
-# Replace two old results by one sentence each, in a draft
+# Replace two old results by one sentence each, check the draft and use it
 jq '.[12].parts[0].content = "(removed: the list of 400 entities. Notes: /srv/jobs/tank/notes.md)"
-  | .[16].parts[0].content = "(removed: the log. It had no error)"' "$AGENTD_CONTEXT" > /tmp/draft.json
-# Check the draft
-agent-cli context --largest 5 /tmp/draft.json
+  | .[16].parts[0].content = "(removed: the log. It had no error)"' "$AGENTD_CONTEXT" > "$AGENTD_CONTEXT.draft" \
+  && agent-cli context --largest 5 "$AGENTD_CONTEXT.draft" \
+  && mv "$AGENTD_CONTEXT.draft" "$AGENTD_CONTEXT"
 ```
 
-```sh
-# Use it: my next call has the smaller context
-cp /tmp/draft.json "$AGENTD_CONTEXT" && rm /tmp/draft.json
-```
+Your next model call has the smaller context. The draft is private: do not put it into `/tmp`.
 
 To remove whole old turns, delete the messages from the prompt of one turn up to the message
 before the prompt of a later turn: `jq 'del(.[2:30])'`. Look at `agent-cli context` first: the
 messages 2 and 30 must both be a `user-prompt`.
 
-Do the edit in one or two calls right after you looked: each call adds messages at the end, and
-the numbers of the old ones stay the same.
+Messages that come after your draft stay. But a draft is too old when the context changed in
+another way since then, for example when your program shortened it. Then it is refused. Start
+again from `$AGENTD_CONTEXT`.
 
 What must stay:
 
-- the prompt of this turn, with no change;
+- the message with the prompt of this turn, with no change, also in its `metadata`;
 - each tool call together with its result: never remove one of the two;
 - the last words of the operator, their decisions and their rules;
 - what you still need for this task.
 
-A bad file changes nothing: the old content comes back, and the meter gives the reason
-(`context edit: refused`). Your file is then in `context.refused.json` beside it. After a good
-one, the meter says `context edit: used` with the old and the new size. Tell the operator
-nothing about an edit, except when they asked for it.
+Only the meter of the next call says if the edit worked. `context edit: used` gives the old and
+the new size. `context edit: refused` gives the reason: nothing changed, and your file is in
+`context.refused.json` beside it. Tell the operator nothing about an edit, except when they
+asked for it.

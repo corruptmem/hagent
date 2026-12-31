@@ -2965,7 +2965,7 @@ async def test_only_the_trusted_skill_of_a_set_gets_into_the_instructions(
 def test_a_machine_without_hagent_gets_the_brief_from_self(tmp_path: Path) -> None:
     facts = {"operator_instructions": "Be brief."}
     assert metadata.brief(tmp_path / "none", facts) == "Be brief."
-    assert metadata.skills(tmp_path / "none", tmp_path / "none") == ([], {}, "")
+    assert metadata.skills(tmp_path / "none", tmp_path / "none") == ([], {}, "", "")
 
 
 # ------------------------------------------------------------------- history
@@ -3563,7 +3563,7 @@ def test_a_wrong_number_in_the_settings_gives_the_default(
 
 def test_the_packaged_instructions_apply_without_the_file(tmp_path: Path) -> None:
     text = starter_instructions(tmp_path / "missing.md")
-    assert "## Your skills" in text
+    assert "## Your own services" in text
 
 
 async def test_a_command_gets_the_trace_of_the_turn(
