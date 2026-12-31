@@ -4,6 +4,7 @@ title: 'Origin of a machine repository: fetch from GitHub and push through hagen
 status: In Progress
 assignee: []
 created_date: '2026-12-31 13:38'
+updated_date: '2026-12-31 13:44'
 labels: []
 dependencies: []
 parent_task_id: TASK-299
@@ -27,3 +28,9 @@ hagent serves git to the machine at an address that only this machine reaches. I
 - [ ] #6 A repository with no GitHub remote works too: hagent keeps its main
 - [ ] #7 An agent with the automatic copy keeps it until the operator changes it, and the page of the repository shows which way is active
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Plan approved on 2026-12-31. The machine uses http://127.0.0.1:3180/git/<name>.git with no secret. One store for each repository. With a remote, main of GitHub is the truth; without one, the store is. A push goes to a staging ref, then to GitHub, and only then into the store. The operator selects the way for each repository: copy (default) or origin. Branches of connected programs stay in hagent. A fetch fails while GitHub is down.
+<!-- SECTION:PLAN:END -->
