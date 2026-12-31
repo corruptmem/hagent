@@ -820,6 +820,7 @@ which check applies. "Budget" says whether the call pays.
 | `/ha/api/...`, `/ha/api/websocket` | native | HA level and scope of design section 8 | no |
 | `/directory/...` | hagent | none: each agent, names and notes only (section 5.18) | no |
 | `/notes/...` | hagent | the right `tools.notes` of the definition (section 5.19) | no |
+| `/config-files/...` | hagent | the right `tools.config_files` of the definition (section 5.20) | no |
 | `/outputs/...` | hagent | the agent's own outputs and devices | no |
 | `/inputs/...` | hagent | the agent's own managed inputs | no |
 | `/self` | hagent | the agent itself | no |
@@ -2908,6 +2909,7 @@ read.
 | `machine.template` | `template.json` (section 3.6). The definition view does not show it: the skills panel and the settings panel edit it (TASK-297.1). |
 | `tools.radio` | The `/radio` paths (section 5.12) and the radio triggers of the scheduler. The permissions panel has a switch for it (TASK-254.3). |
 | `tools.notes` | The `/notes` paths (section 5.19). The permissions panel has a switch for it (TASK-291). |
+| `tools.config_files` | The `/config-files` paths (section 5.20) and `GET /self/scope`. The permissions panel has a switch for it (TASK-300). |
 | `guardrails.max_ha_changes` | The HA path (section 5.2). The executor limits service calls that can change HA and admin changes. |
 | `guardrails.max_outputs`, `guardrails.max_output_changes`, `guardrails.output_keys`, `guardrails.output_platforms` | The `/outputs` routes and the managed inputs (section 5.3). |
 
@@ -2961,14 +2963,17 @@ field in the body, in the request object and in the decision (TASK-260):
 | `egress` | `egress`: a list of 1 to 20 hosts, for example `["api.example.com:443"]` | `machine.egress` (section 10.1) |
 | `radio` | `radio`: `true`. The body can leave it out. | `tools.radio` (section 5.12) |
 | `notes` | `notes`: `true`. The body can leave it out. | `tools.notes` (section 5.19) |
+| `config_files` | `config_files`: `true`. The body can leave it out. | `tools.config_files` (section 5.20) |
 | `automations` | `automations`: an object with `view: true`, `run` (`true`, or a list of 1 to 50 automations) and `propose: true`. At least one of them. | `tools.ha.automations` (section 5.17) |
 | `automation_change` | `change`: the facts of a new or changed automation | HA, not the definition (section 5.17). `POST /requests` does not take this kind. |
+| `file_change` | `change`: the facts of a change of config files | HA, not the definition (section 5.20). `POST /requests` does not take this kind. |
 
 The rules of this section apply to each kind: the routes, the limits, the
 card, the decision, the expiry and the undo. The rules that name `ha` or HA
 apply to `ha_scope` only. "Requests for hosts, the radio data and notes" below
-gives the rules of `egress`, `radio`, `notes` and `automations`. Section 5.17 gives the
-rules of `automation_change`.
+gives the rules of `egress`, `radio`, `notes`, `config_files` and `automations`.
+Section 5.17 gives the rules of `automation_change`, and section 5.20 the rules of
+`file_change`.
 
 Request object:
 
@@ -3270,8 +3275,8 @@ The chat and the decision:
     inbox.
 
 **Requests for hosts, the radio data and notes** (TASK-260, TASK-291). A **part**
-is one host of `machine.egress`, or one of the switches `tools.radio` and
-`tools.notes`. For `automations` (TASK-290), a part is `view`, `run` (each
+is one host of `machine.egress`, or one of the switches `tools.radio`,
+`tools.notes` and `tools.config_files`. For `automations` (TASK-290), a part is `view`, `run` (each
 automation), `run:<entity ID>` or `propose`. An agent cannot ask for `change`:
 the app refuses it with `request_not_allowed`.
 
@@ -3320,7 +3325,7 @@ the app refuses it with `request_not_allowed`.
   HA is not connected.
 
 `machine/request_kinds.py` holds the list of the kinds, and
-`machine/part_grants.py` the rules of `egress`, `radio` and `notes`.
+`machine/part_grants.py` the rules of `egress`, `radio`, `notes` and `config_files`.
 `machine/automation_grants.py` has the rules of `automations`.
 
 Later kinds: the daily budget, the machine limits. Each new kind is a change of
@@ -4288,6 +4293,137 @@ never is an order. They also say that the agent tells the operator what it chang
 `available`, `read`, `get`, `set`, the name of the event and the domain of the services.
 Another integration needs one more class with these six members, and its services in the
 refusal of `ha.call_service` (`tools/scope.py`). The routes, the right and the log stay.
+
+### 5.20 Config files: `/config-files/...` (TASK-300)
+
+A **config file** is a YAML file in the config folder of HA, for example
+`configuration.yaml` or `packages/heating.yaml`. A template file (`.jinja`) is one
+too. The right is `tools.config_files`. It is off by default. `tools.ha.admin` does
+not include it. It opens these routes:
+
+| Request | Function |
+|---|---|
+| `GET /config-files` | `{"files": [{"path", "size", "read_only", "ha_writes"}], "truncated"}`. At most 2000 files. |
+| `GET /config-files/<path>` | `{"path", "content", "digest", "read_only", "ha_writes"}` |
+| `POST /config-files/changes` | Body: `{"files": [{"path", "base", "content"}], "reason", "inbox"}`. Propose a change. |
+
+- `base` is the digest that the agent read: the SHA-256 of the file. `base: null`
+  means a new file. `content` is the whole new content. `content: null` deletes the
+  file.
+- The channel has no route that approves a change, and none that reloads or restarts
+  HA. No setting and no right writes with no question.
+- A call without the right gives `scope_denied` and never reaches HA
+  (`test_machine_config_files.py`).
+- A **link problem** gives `ha_unavailable`: no connection, an integration before
+  link revision 27, or the option of HA that is off. The message says what a person
+  must do, and where.
+
+**Two switches.** The operator of hagent gives the right to one agent. A person with
+access to the settings of HA turns on the option "Allow hagent to read and change
+config files" of the integration. Both are off by default. Without the option, the
+integration touches no file.
+
+**What is closed.** No agent can read, change or include these paths:
+
+- Each name that starts with a dot, for example `.storage`.
+- Each name that starts with `secret`, for example `secrets.yaml`.
+- The folders `appdaemon`, `backup`, `backups`, `custom_components`, `deps`,
+  `esphome`, `media`, `node_modules`, `pyscript`, `python_scripts`, `tts`, `www` and
+  `zigbee2mqtt`.
+- Each file that does not end in `.yaml`, `.yml` or `.jinja`. This closes the
+  databases and the logs.
+- Each path with `..`, and each symlink.
+
+A change cannot add an `!include` of a closed path or an `!env_var`. One that the file
+has already can stay.
+Without this rule, a change could show a closed file in HA. `automations.yaml` is
+read-only here: the routes of section 5.17 change it.
+
+The app and the integration each have their own code for these rules
+(`ha/config_files.py`, `config_rules.py`). Neither trusts the other. Both run the
+cases of `docs/config-file-rules.json`. The integration opens each folder below the
+one before, and never follows a symlink.
+
+**Private data.** The agent can read a password that a person typed in a YAML file
+outside `secrets.yaml`. The panel and the card of the request say so.
+
+**The check.** HA checks the whole configuration before a person sees the change, and
+again before the write. The check runs in a process of its own, on two copies of the
+config folder: one from before and one from after the change. So the event loop of HA
+does not run the check, and a bad file never gets into the live folder.
+
+- The change fails when the configuration after it has a problem that it did not have
+  before. The agent gets the text of HA with `bad_request`. The integration removes
+  the values of `secrets.yaml` from this text.
+- The check ends after 180 s with an error.
+- The check installs no package. HA cannot check an integration whose package is not
+  there. The card names it (`unchecked`). HA installs the package at its next start.
+- The check cannot see a problem that occurs only at run time, for example a wrong
+  password.
+
+**A proposal.** The answer is a harness request of the kind `file_change`
+(section 5.10). Its field `change` is:
+
+```json
+{"files": [{"path": "packages/heating.yaml", "action": "edit",
+            "old": "<digest>", "new": "<digest>", "ha_writes": false}],
+ "digest": "<digest>", "reload": ["input_boolean.reload"], "restart": [],
+ "unused": [], "unchecked": [], "active": null, "problem": null,
+ "writing": false, "operation": null, "undoing": false}
+```
+
+- `digest` stands for each path with its old and its new digest. The approval names
+  it. The app then sends exactly the stored content, or nothing.
+- `ha_writes` is true for a file that HA writes itself, for example `scripts.yaml`.
+- `reload` and `restart` say what makes the change active. `unused` names the files
+  that the configuration does not use.
+- The object holds no content. The content is in the table `machine_request_files`. It
+  goes with the request.
+- The same open proposal again gives the same request. Another content is another
+  request, and the open one stays as it is. So no agent and no connected program can
+  change what a person sees on a card.
+
+**The approval.** The rules are the rules of an automation (section 5.17): the same
+people decide on the same routes, and an approval also works after the agent lost the
+right. The integration compares each file with its old digest. When one differs,
+it writes nothing, and the approval fails with `conflict`. After a refusal, the
+request stays open, the card shows the reason, and the agent gets a `wake` item with
+the event `file_change_refused`.
+
+**The write.** One write runs at a time, for all agents. The integration writes all
+files or none:
+
+1. It writes a **journal** with the old and the new contents to the disk.
+2. It writes each new file next to its target, then renames it.
+3. It writes the result, then deletes the journal.
+
+When HA stops between the steps, the integration finds the journal at the next start.
+It writes the rest of the change, because the change passed its check. When a file has
+a third content then, it puts the old contents back and makes a repair issue. HA can
+read its configuration before the integration does this. So one start of HA can see a
+part of the files.
+
+**No answer.** The app stores the operation before it calls HA. When no answer comes,
+the card shows `writing`. The app asks the integration for the result of this
+operation until it knows it, also after a restart. It never sends the write again. A
+person can end the wait after 420 s.
+
+**Active or not.** The write reloads nothing. `active` is false until a person starts
+the reload or the restart on the card. The restart needs its own confirmation. The
+integration sends an ID of the start of HA. A new ID after the write means that HA
+restarted, so the change is active. The `request_decision` item also has `active`,
+`reload`, `restart`, `unused` and `unchecked`.
+
+**The undo.** A person can undo an approved change while each file is as the change
+left it. The integration checks the old content as each other write. Else the undo
+fails with `conflict`. The agent gets a `wake` item with the event
+`file_change_undone`.
+
+**The records.** Each call, each proposal, each write and each reload has a row in the
+audit log with the paths and the digests. No row and no log line has a content.
+
+`tools/config_file_tools.py` has the two reads. `machine/config_files.py` and
+`machine/file_decisions.py` have the change.
 
 ## 6. Limits
 
@@ -6076,9 +6212,10 @@ of another harness.
 | `GET api/agents/{id}/machine/requests?state=<open or all>` | none | `200` with `{"requests": [<request with "entities" and "grant">]}` |
 | `POST api/agents/{id}/machine/requests/{request_id}/approve` | `{"note": "<optional>", "subset": <optional, shape of the field of the kind>, "dry_run": <optional, default false>, "base_version": <integer>}` | `200` with `<request>` and the new definition version. Without `subset`, the app grants the whole request. With `subset`, it grants that part (section 5.10, "Partial approval"); the state is `partially_approved`, or `approved` when the subset holds the whole request. With `dry_run: true`, the app saves nothing and returns `{"grant", "grant_problem"}` for the subset, so the card can show the grant of a selection. `base_version` is the definition version of the grant that the operator saw. It is required, except with `dry_run: true`. 400 `bad_request` (no `base_version`; the subset is empty, not a subset of the request, or opens a part that it leaves out); 409 `conflict` (not open); 409 `version_conflict` (the definition changed after `base_version`); 503 `ha_unavailable` (the app cannot resolve the current scope); 422 `definition_invalid` (the merge fails the validation; the request stays open). |
 | `POST api/agents/{id}/machine/requests/{request_id}/deny` | `{"note": "<optional>"}` | `200` with `<request>`. 409 `conflict`. |
-| `GET api/agents/{id}/machine/requests/{request_id}/content` | none | Only for `automation_change`: `200` with `{"digest", "name", "diff", "names"}` (section 5.17, `docs/api.md`). 404 `not_found` for another kind. |
+| `GET api/agents/{id}/machine/requests/{request_id}/content` | none | For `automation_change`: `200` with `{"digest", "name", "diff", "names"}` (section 5.17, `docs/api.md`). For `file_change`: `200` with `{"digest", "files"}` (section 5.20). 404 `not_found` for another kind. |
+| `POST api/agents/{id}/machine/requests/{request_id}/activate` | `{"action": "reload"}` or `{"action": "restart", "confirm": true}` | Only for `file_change`. `200` with `<request>`. 400 `bad_request` (a restart with no `confirm: true`); 409 `conflict` (nothing to do). |
 
-For `automation_change`, the body of `approve` is `{"digest": "<digest>", "note":
+For `automation_change` and `file_change`, the body of `approve` is `{"digest": "<digest>", "note":
 "<optional>"}` with no other field.
 
 The UI form of a request adds `title`: the app text that names the permission,
@@ -6086,9 +6223,9 @@ as in the pin. It adds `entities`: for each requested entity, the
 entity ID, the friendly name and `known` (HA knows it). It also adds
 `grant`: `{"base_version", "read_add", "control_add", "services_add",
 "services_any", "changes"}`, the changes that an approval of the whole
-request makes now (section 5.10, TASK-248.2). For the kinds `egress` and
-`radio` and `notes`, `entities` is empty and `grant` is `{"base_version", "add",
-"changes"}`: `add` lists the hosts, or `radio` or `notes`.
+request makes now (section 5.10, TASK-248.2). For the kinds `egress`,
+`radio`, `notes` and `config_files`, `entities` is empty and `grant` is
+`{"base_version", "add", "changes"}`: `add` lists the hosts, or the name of the kind.
 
 - `read_add` and `control_add` hold the entities and domains that go into
   `tools.ha.read` and `tools.ha.control`. `services_add` holds the names

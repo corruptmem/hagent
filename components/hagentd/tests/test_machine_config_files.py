@@ -1,5 +1,5 @@
 """TASK-300: the config files of HA for a machine agent (design-machine section
-5.18).
+5.20).
 
 The test plays the agent over its UNIX socket and the operator over the
 management API. ``FakeConfigFiles`` plays the integration. The safety rules:

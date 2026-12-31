@@ -1,4 +1,4 @@
-"""The channel routes of the config files of HA (design-machine section 5.18,
+"""The channel routes of the config files of HA (design-machine section 5.20,
 TASK-300).
 
 - ``GET /config-files``: the tool ``config_files.list``.

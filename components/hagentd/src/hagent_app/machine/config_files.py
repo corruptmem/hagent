@@ -1,5 +1,5 @@
 """The changes of the config files of HA (TASK-300, design-machine section
-5.18).
+5.20).
 
 ``ConfigFileChanges`` serves the channel. An agent with the switch
 ``tools.config_files`` sends a change of one or more files. It is a harness

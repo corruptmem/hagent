@@ -1,5 +1,5 @@
 """The config files of HA: the rules, the difference for the card, and the calls
-to the integration (TASK-300, design-machine section 5.18).
+to the integration (TASK-300, design-machine section 5.20).
 
 The integration has the same rules in ``config_rules.py``. Neither side trusts
 the other, so each one has its own code. The tests of both sides read

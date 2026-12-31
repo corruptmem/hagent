@@ -1,5 +1,5 @@
 -- TASK-300: harness requests for the config files of HA (design-machine
--- section 5.18).
+-- section 5.20).
 --
 -- The new kinds:
 --   config_files  the right to read the config files and to propose changes.
