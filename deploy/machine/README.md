@@ -21,11 +21,10 @@ the design.
 
 The app checks these points once at each start (design-machine section
 14). If one fails, the UI shows the machine harness as unavailable with
-the reason code, and code and pipeline agents work as before.
+the reason code.
 
 | Check | Reason code |
 |---|---|
-| The install is a standalone install. | `app_install` |
 | The admin socket answers, with the API extensions that the app uses. | `incus_unreachable` |
 | The app is trusted on the socket, and the project exists. | `incus_access` |
 | The pool exists. | `pool_missing` |
@@ -183,7 +182,7 @@ the container:
 - The app mounts the pool at its start. The unit pulls in
   `incus.service` (`Wants=`) and starts after it, because Incus mounts
   the pool at its own start. When Incus does not start, the app starts,
-  the machine harness is unavailable, and the code agents run on.
+  and the machine harness is unavailable.
 
 When Incus stops or restarts after the app start:
 
@@ -297,8 +296,7 @@ guardrail.
 
 ### Refused networks of the egress proxy
 
-The egress proxy refuses private addresses and the networks of the sandbox
-host. Some networks of the home look public to the app. Add them in the UI:
+The egress proxy refuses private addresses and the networks of the host. Some networks of the home look public to the app. Add them in the UI:
 Settings, Machine agents, Network. The setting
 `machine.egress_refused_networks` holds one network on each line, in CIDR form
 (address and prefix length). The proxy refuses each address in them for each

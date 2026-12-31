@@ -1,0 +1,2 @@
+- hagent removes the unused code for sub-agents of the app: the bounds check, the parent in the API and the UI, the budget of a parent and the sub-agent codes (for example `peer_sub_agent`). The definition field `guardrails.sub_agent_depth` goes; a stored definition with it still loads. An old agent with a parent stays in the list of unsupported agents, and a delete of its parent deletes it too.
+- hagent removes the unused guard of the model calls of the removed harnesses.
