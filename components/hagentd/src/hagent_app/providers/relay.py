@@ -20,7 +20,7 @@ channel drops the parsed body. The relay:
    rest of a budget, the relay gives the marks 5 minutes, and then removes them;
 4. sends the request to the provider with the key of the app, and writes
    the reply to the channel: JSON, or the SSE events of a stream as they
-   come;
+   come. It sends a request again only for an in-flight 402 (below);
 5. records the usage and the cost of the reply.
 
 Terms:
@@ -36,6 +36,22 @@ Terms:
   ``openrouter/anthropic/claude-sonnet-5.5``. A model ID with no known
   provider prefix goes to the default provider of the family (``openai``
   or ``anthropic``).
+
+In-flight 402 (TASK-186): OpenRouter can refuse a request with HTTP 402 and
+the reason ``in_flight_budget_exhausted``. The balance then cannot cover the
+other requests that still run, and the same request can work after they end.
+No SDK retries a 402, so the relay does, before the agent gets a byte. It
+waits for the ``Retry-After`` of the reply plus a random part, else for a
+backoff (``retry.RetryPolicy``). It sends the request at most
+``in_flight_attempts`` times, and all waits together are at most
+``IN_FLIGHT_WAIT_SECONDS``. A ``Retry-After`` or a backoff that does not fit
+in the rest of this time ends the retries. The reservation stays during the
+waits, so the budgets count the call. The call has one record, with the result
+of the last attempt. The relay stops the waits when the program closes its
+connection or the maintenance mode starts. After the last attempt, the agent
+gets the 402 with ``x-should-retry: false``, so its SDK adds no retries. The
+message of the error starts with the reason. Every other HTTP 402 goes to the
+agent at once.
 
 Secrets: the relay removes the key of the agent (a dummy) and adds the key
 of the app. Only allowlisted headers of the provider reply reach the
@@ -63,6 +79,7 @@ gives one), and the usage or the estimate.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -81,6 +98,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx2
+from pydantic_ai.exceptions import ModelHTTPError
 
 from hagent_app import json_text
 from hagent_app.json_body import CacheMark, Changes, Content, Fields, ModelBody, whole
@@ -109,10 +127,14 @@ from hagent_app.providers.config import (
 )
 from hagent_app.providers.effort_cap import has_effort, real_cap
 from hagent_app.providers.errors import (
+    IN_FLIGHT_REASON,
     QUOTA_CODES,
     BudgetExceededError,
     PriceUnknownError,
     ProviderHTTPError,
+    in_flight_exhausted,
+    refusal_status,
+    retry_after,
 )
 from hagent_app.providers.meter import (
     CallSpec,
@@ -123,6 +145,7 @@ from hagent_app.providers.meter import (
 from hagent_app.providers.output_limits import most_output, output_limits
 from hagent_app.providers.prices import DECISIONS, TokenUsage
 from hagent_app.providers.provider_tools import ProviderAccess, problem
+from hagent_app.providers.retry import RetryPolicy
 
 if TYPE_CHECKING:
     from hagent_app.providers.cache import CacheTable
@@ -244,6 +267,14 @@ CONNECT_SECONDS = 10.0
 # A provider reply with one of these statuses can echo a part of the key.
 _AUTH_STATUSES = frozenset({401, 403})
 _HTTP_ERROR = 400
+_HTTP_PAYMENT_REQUIRED = 402
+# The longest time that one call waits for the other requests of the OpenRouter
+# account to end (in-flight 402). It is well below the 600 s that the stock SDKs
+# wait for an answer.
+IN_FLIGHT_WAIT_SECONDS = 120.0
+# The wait checks each step that the program is still there.
+_PAUSE_STEP_SECONDS = 1.0
+_sleep = asyncio.sleep
 
 
 class RelayRefusal(Exception):  # noqa: N818 - a refusal, not a fault
@@ -272,6 +303,9 @@ def _budget_text(agent_id: str | None, err: BudgetExceededError) -> str:
 
 class ChannelWriter(Protocol):
     """The reply side of one channel request (the channel server)."""
+
+    def closed(self) -> bool:
+        """True when the program closed its connection."""
 
     async def json(self, status: int, body: Any, headers: Mapping[str, str]) -> None:
         """Send a whole JSON reply."""
@@ -807,6 +841,46 @@ class UpstreamError(ProviderHTTPError):
         where = " in the stream" if in_stream else ""
         super().__init__(f"{start}{where}: {text}", status)
         self.in_stream = in_stream
+
+
+async def _error_body(response: httpx2.Response) -> bytes:
+    """The body of an error reply, at most ``MAX_ERROR_BYTES``."""
+    raw = b""
+    with contextlib.suppress(httpx2.HTTPError):  # the status is enough
+        async for part in response.aiter_bytes():
+            raw += part[: MAX_ERROR_BYTES - len(raw)]
+            if len(raw) == MAX_ERROR_BYTES:
+                break
+    return raw
+
+
+def _in_flight_error(
+    model: str, response: httpx2.Response, raw: bytes
+) -> ModelHTTPError | None:
+    """The error of an in-flight 402, or ``None`` for each other reply."""
+    if response.status_code != _HTTP_PAYMENT_REQUIRED:
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    err = ModelHTTPError(response.status_code, model, body, headers=response.headers)
+    return err if in_flight_exhausted(err) else None
+
+
+def _given_up(err: ModelHTTPError, attempts: int, waited: float) -> bytes:
+    """The body of an in-flight 402 for the agent. The message starts with the
+    reason, so that the error of a turn names it, also when it is cut."""
+    body = cast("dict[str, Any]", err.body)
+    wrapped = body.get("error")
+    error: dict[str, Any] = wrapped if isinstance(wrapped, dict) else body
+    text = (
+        f"{IN_FLIGHT_REASON}: attempts {attempts}, waited {waited:.0f} s."
+        f" {error.get('message') or ''}"
+    ).strip()
+    changed = {**error, "message": text}
+    found = {**body, "error": changed} if isinstance(wrapped, dict) else changed
+    return json_text.dumps(found).encode()
 
 
 class ModelRelay:
@@ -1355,14 +1429,18 @@ class ModelRelay:
         self, prepared: PreparedCall, call: MeteredCall, writer: ChannelWriter
     ) -> None:
         family = prepared.family
-        seen = _Seen()  # its clock starts with the call
-        response = await self._client.send(prepared.request, stream=True)
+        response, raw, seen, gave_up = await self._answer(prepared, call, writer)
         try:
             out_headers = {
                 k: v for k in PASS_HEADERS if (v := response.headers.get(k)) is not None
             }
+            if gave_up:
+                # The relay made the retries. An SDK that retries on top of them
+                # multiplies the requests and the waits.
+                out_headers.update(NO_RETRY)
             if response.status_code >= _HTTP_ERROR:
-                await self._error(family, response, out_headers, writer)
+                status = response.status_code
+                await self._error(family, status, raw, out_headers, writer)
             # Until the usage is known: the provider does the work, also when the
             # program is away before the answer starts.
             call.usage_unknown()
@@ -1388,20 +1466,91 @@ class ModelRelay:
         finally:
             await response.aclose()
 
+    async def _answer(
+        self, prepared: PreparedCall, call: MeteredCall, writer: ChannelWriter
+    ) -> tuple[httpx2.Response, bytes, _Seen, bool]:
+        """Send the request, and send it again while the reply is an in-flight 402
+        (module docstring). Return the last reply, the body of an error reply,
+        the statistics of the last attempt, and whether the retries of an
+        in-flight 402 ended. The caller closes the reply."""
+        policy = RetryPolicy()
+        spec = prepared.spec
+        limit = min(IN_FLIGHT_WAIT_SECONDS, self._config().chat_request_timeout_seconds)
+        attempt, waited = 1, 0.0
+        while True:
+            seen = _Seen()  # its clock starts with the attempt
+            response = await self._client.send(prepared.request, stream=True)
+            if response.status_code < _HTTP_ERROR:
+                return response, b"", seen, False
+            # The provider bills nothing for a refusal: also a cut from here to
+            # the next request costs nothing.
+            call.idle = refusal_status(response.status_code)
+            try:
+                raw = await _error_body(response)
+                err = _in_flight_error(spec.model, response, raw)
+            except BaseException:
+                await response.aclose()
+                raise
+            if err is None:
+                return response, raw, seen, False
+            # The balance is near its end: the credit watcher reads it soon.
+            if attempt == 1 and self._meter.on_payment_required is not None:
+                self._meter.on_payment_required(spec.provider)
+            delay = policy.in_flight_delay(attempt, err)
+            asked = retry_after(err)
+            left = limit - waited
+            # The total wait can cut the random part on top of a ``Retry-After``.
+            # It never cuts a backoff: a shorter one is a retry too soon.
+            needed = delay if asked is None else asked
+            if delay is not None and left > 0 and needed is not None and needed <= left:
+                delay = min(delay, left)
+                _LOG.warning(
+                    "model call of agent %s got HTTP 402 %s (attempt %d), retry in"
+                    " %.1f s",
+                    spec.agent_id,
+                    IN_FLIGHT_REASON,
+                    attempt,
+                    delay,
+                )
+                await response.aclose()
+                completed, elapsed = await self._pause(delay, writer)
+                waited += elapsed
+                if completed:
+                    call.idle = False  # the next request goes out now
+                    attempt += 1
+                    continue
+            _LOG.warning(
+                "model call of agent %s got HTTP 402 %s, no more retries after"
+                " attempt %d and %.0f s of waiting",
+                spec.agent_id,
+                IN_FLIGHT_REASON,
+                attempt,
+                waited,
+            )
+            return response, _given_up(err, attempt, waited), seen, True
+
+    async def _pause(self, seconds: float, writer: ChannelWriter) -> tuple[bool, float]:
+        """Wait ``seconds``. The wait ends early when the program is away or the
+        maintenance mode started: then no request goes out again. Return whether
+        the wait ran to its end, and the seconds that it waited."""
+        left = seconds
+        while not (writer.closed() or self._meter.gate.closed):
+            if left <= 0:
+                return True, seconds
+            step = min(left, _PAUSE_STEP_SECONDS)
+            await _sleep(step)
+            left -= step
+        return False, seconds - left
+
     async def _error(
         self,
         family: Family,
-        response: httpx2.Response,
+        status: int,
+        raw: bytes,
         headers: dict[str, str],
         writer: ChannelWriter,
     ) -> None:
-        status = response.status_code
-        raw = b""
-        with contextlib.suppress(httpx2.HTTPError):  # the status is enough
-            async for part in response.aiter_bytes():
-                raw += part[: MAX_ERROR_BYTES - len(raw)]
-                if len(raw) == MAX_ERROR_BYTES:
-                    break
+        upstream = status
         text = redact(raw.decode("utf-8", "replace"), self._keys)
         if status in _AUTH_STATUSES:
             # The body can hold a part of the key (for example "sk-...abcd").
@@ -1419,7 +1568,7 @@ class ModelRelay:
                 message = f"the provider returned HTTP {status}"
                 body = family_error(family, "upstream_error", message)
         await writer.json(status, body, headers)
-        raise UpstreamError(response.status_code, text[:500])
+        raise UpstreamError(upstream, text[:500])
 
     async def _stream(  # noqa: PLR0913, PLR0917 - one stream and its parts
         self,

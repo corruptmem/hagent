@@ -62,6 +62,78 @@ describe("the problems of a machine agent (TASK-210.36)", () => {
     expect(within(box).getByText("10 inbox items wait.")).toBeVisible();
   });
 
+  it("warns of a public repository with no waiting items (TASK-66.11)", async () => {
+    const message = "The GitHub repository of climate-agent is public";
+    machineApp({
+      problems: [
+        {
+          code: "remote_public",
+          message,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 3,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText(
+      "A repository of the agent is public",
+    );
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(message)).toBeVisible();
+    expect(box.getByText(/^Seen as public: /)).toBeVisible();
+    expect(box.queryByText(/inbox items wait/)).toBeNull();
+  });
+
+  it("keeps the chat open with a public repository and a restart", async () => {
+    machineApp({
+      problems: [
+        {
+          code: "remote_public",
+          message: "The GitHub repository of climate-agent is public",
+          since: null,
+          until: null,
+        },
+        {
+          code: "restart_needed",
+          message: "hagent has a security update that needs a restart",
+          since: null,
+          until: null,
+        },
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    expect(await screen.findByText("The agent has warnings")).toBeVisible();
+    expect(screen.getByText(/restart the machine in \/status/)).toBeVisible();
+  });
+
+  it("keeps a past failed call with a public repository", async () => {
+    machineApp({
+      problems: [
+        {
+          code: "model_call_refused",
+          message: CAUSE,
+          since: "2026-12-10T10:00:00+00:00",
+          until: null,
+        },
+        {
+          code: "remote_public",
+          message: "The GitHub repository of climate-agent is public",
+          since: "2026-12-11T10:00:00+00:00",
+          until: null,
+        },
+      ],
+      waiting: 0,
+    });
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const title = await screen.findByText("The agent has warnings");
+    const box = within(title.parentElement as HTMLElement);
+    expect(box.getByText(/^Time: /)).toBeVisible();
+    expect(box.getByText(/^Seen as public: /)).toBeVisible();
+    expect(screen.queryByText("The agent cannot work")).toBeNull();
+  });
+
   it("names the full disk and the next step (TASK-210.38)", async () => {
     const message = "The machine does not start. Next step: start the service";
     const disk = {

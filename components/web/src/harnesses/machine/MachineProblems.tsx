@@ -8,7 +8,8 @@
  * ends again and again (TASK-293.19), and a restart that an update of hagent
  * needs (TASK-259). The inbox items wait, and
  * the agent posts nothing about it. So the chat, the status panel and the
- * machine screen show the cause.
+ * machine screen show the cause. A public remote of a repository
+ * (TASK-66.11) is a warning in the same place, and it stops no work.
  */
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -31,6 +32,7 @@ const TITLES: Record<string, string> = {
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
   model_not_callable: "The default model of the agent is blocked",
+  remote_public: "A repository of the agent is public",
   restart_needed: "Restart the machine to finish the update",
 };
 const NO_MODEL = "The agent cannot call its model";
@@ -44,12 +46,23 @@ const titleOf = (p: MachineProblem) =>
     ? NO_READER
     : (TITLES[p.code] ?? NO_MODEL);
 
+const isPublic = (p: MachineProblem) => p.code === "remote_public";
+
 /** The chat still works with these problems. */
 const chatWorks = (p: MachineProblem) =>
   isNamed(p) ||
+  isPublic(p) ||
   p.code === "inbox_behind" ||
   p.code === "inbox_limit" ||
   p.code === "restart_needed";
+
+/** The title when the chat works, and the problems are of more than one kind. */
+const mixedTitle = (problems: MachineProblem[]) => {
+  if (problems.some(isPublic)) return "The agent has warnings";
+  return problems.some((p) => p.code === "restart_needed")
+    ? "The agent has problems"
+    : "The inboxes of the agent have problems";
+};
 
 /** A restart stops a program that only works for a long time, so the logs
  * come first. */
@@ -89,23 +102,28 @@ export function MachineProblems({ agentId }: { agentId: string }) {
   });
   if (!data || data.problems.length === 0) return null;
   // With no waiting item, the agent makes no new call. So the app does not
-  // know if the cause of a refused call is still there.
+  // know if the cause of a refused call is still there. A public repository
+  // stops no work, so it does not change this.
+  const work = data.problems.filter((p) => !isPublic(p));
   const past =
     data.waiting === 0 &&
-    data.problems.every((p) => p.code === "model_call_refused");
+    work.length > 0 &&
+    work.every((p) => p.code === "model_call_refused");
   const titles = new Set(data.problems.map(titleOf));
   const [first] = titles;
   const title = past
-    ? "The last model call failed"
+    ? work.length === data.problems.length
+      ? "The last model call failed"
+      : mixedTitle(data.problems)
     : titles.size === 1
       ? first
       : data.problems.every(chatWorks)
-        ? data.problems.some((p) => p.code === "restart_needed")
-          ? "The agent has problems"
-          : "The inboxes of the agent have problems"
+        ? mixedTitle(data.problems)
         : "The agent cannot work";
   // The number is about the inbox of the chat.
-  const waiting = data.problems.every(isNamed) ? 0 : data.waiting;
+  const waiting = data.problems.every((p) => isNamed(p) || isPublic(p))
+    ? 0
+    : data.waiting;
   return (
     <div className="warning-box machine-problems" role="status">
       <strong>{title}</strong>
@@ -133,11 +151,13 @@ export function MachineProblems({ agentId }: { agentId: string }) {
             </p>
           ) : p.since ? (
             <p className="meta">
-              {past
-                ? "Time"
-                : p.code === "inbox_behind"
-                  ? "Waiting since"
-                  : "Last try"}
+              {isPublic(p)
+                ? "Seen as public"
+                : past
+                  ? "Time"
+                  : p.code === "inbox_behind"
+                    ? "Waiting since"
+                    : "Last try"}
               : {formatDate(p.since)}
             </p>
           ) : null}

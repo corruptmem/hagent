@@ -203,11 +203,13 @@ def provider_refused(err: BaseException) -> bool:
         status = err.status
     else:
         return False
-    return (
-        status is not None
-        and status in _HTTP_CLIENT_ERROR
-        and status != _HTTP_REQUEST_TIMEOUT
-    )
+    return status is not None and refusal_status(status)
+
+
+def refusal_status(status: int) -> bool:
+    """True for an HTTP status with which the provider refuses a request before
+    it processes it: a 4xx, but not a request timeout (408)."""
+    return status in _HTTP_CLIENT_ERROR and status != _HTTP_REQUEST_TIMEOUT
 
 
 # The transport phases of a ``ModelConnectionError`` after which the

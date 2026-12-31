@@ -124,7 +124,8 @@ push only when the operator sets `allow_public`.
   form of the URL (`git@host:owner/repo` gives
   `https://host/owner/repo`), before the first push to a URL and then
   once a day. A public remote gets a push only when the operator sets
-  `allow_public`. A change of the result logs a warning.
+  `allow_public`. A change of the result logs a warning, and the UI shows a
+  warning (design-machine section 21.7).
   The check has three results (TASK-66.11.1). A read that works: public.
   An HTTP 401 answer to the read with no credential: private. GitHub
   answers 401 for a private repository and for a missing one, and git

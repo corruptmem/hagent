@@ -131,6 +131,7 @@ from hagent_app.machine.problems import (
     inbox_problem,
     last_call,
     limit_problems,
+    public_remote_problems,
     refused_call,
     restart_problem,
     start_problem,
@@ -2413,13 +2414,17 @@ class MachineComponent:
         """What stops the work of the agent now (section 18.8): a full disk
         first, then each inbox that no program reads or where items build up,
         then the causes of no model call, then the limits that refused its inbox
-        items, then a restart that an update needs. ``waiting`` is true when its inbox
+        items, then each public remote of a repository, then a restart that an
+        update needs. ``waiting`` is true when its inbox
         ``default`` has items that did not end."""
         found = await self._model_problems(agent, waiting=waiting)
         spent = any(p.code == "budget_spent" for p in found)
         self._saw_budget(agent.id, spent=spent)
         inboxes = await self._inbox_problems(agent, spent=spent)
         found = [*inboxes, *found, *await self._limit_problems(agent.id)]
+        if self.repos is not None:
+            public = await self.repos.public_remotes(agent.id)
+            found += public_remote_problems(public, datetime.now(UTC))
         if self.machines is None or self._config is None:
             return found
         use = await self.machines.disk_use(agent.id)
