@@ -240,9 +240,7 @@ export interface AgentDefinition {
   /** The brief of the operator (TASK-210.30). */
   operator_instructions: string | null;
   guardrails: {
-    max_chain_depth: number;
     /** null: no limit for one invocation (task-52). */
-    max_model_calls: number | null;
     /** The most managed outputs of the agent (task-64). */
     max_outputs: number;
     /** The most changed output values in 60 s (TASK-241.5). */

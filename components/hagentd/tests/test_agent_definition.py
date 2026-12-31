@@ -18,8 +18,6 @@ def test_defaults_match_the_design() -> None:
     d = _parse(definition())
     assert d.skills == ()
     assert "models" not in d.to_data()["guardrails"]
-    assert d.guardrails.max_chain_depth == 10
-    assert d.guardrails.max_model_calls is None
     assert d.result.type == "text"
     assert d.tools.ha.access_level == "none"
     assert not d.tools.ha.enabled
@@ -81,15 +79,6 @@ VALID: list[tuple[str, dict[str, Any]]] = [
         "skills",
         definition(skills=[{"name": "heating-review"}, {"name": "a1", "version": 3}]),
     ),
-    (
-        "recursion limits",
-        definition(
-            guardrails__max_chain_depth=3,
-            guardrails__max_model_calls=0,
-        ),
-    ),
-    ("no model call limit", definition(guardrails__max_model_calls=None)),
-    ("model call limit", definition(guardrails__max_model_calls=200)),
     ("inputs", definition(inputs={"entities": ["sensor.t"], "devices": ["abc123"]})),
     (
         "structured result",
@@ -345,21 +334,6 @@ INVALID: list[tuple[str, dict[str, Any], str]] = [
         "skill twice",
         definition(skills=[{"name": "a"}, {"name": "a", "version": 2}]),
         "",
-    ),
-    (
-        "zero chain depth",
-        definition(guardrails__max_chain_depth=0),
-        "guardrails.max_chain_depth",
-    ),
-    (
-        "too many model calls",
-        definition(guardrails__max_model_calls=100_001),
-        "guardrails.max_model_calls",
-    ),
-    (
-        "negative model calls",
-        definition(guardrails__max_model_calls=-1),
-        "guardrails.max_model_calls",
     ),
 ]
 

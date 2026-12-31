@@ -72,14 +72,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Instructions",
     help: "The fallback instructions: what the agent is for and how it must work, in plain text. The agent reads this text in each agent turn. The agent cannot change it. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
   },
-  "guardrails.max_chain_depth": {
-    label: "Maximum handlers per call",
-    help: "The most handlers that run in one invocation. A handler whose match is false does not count. When the limit is reached, the next handlers do not run and the fallback gets the invocation, with the reason. 1 to 50.",
-  },
-  "guardrails.max_model_calls": {
-    label: "Maximum handler model calls per call",
-    help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
-  },
   "guardrails.max_ha_changes": {
     label: "Maximum HA changes per minute",
     help: "Limit HA service changes and admin changes across all calls of this agent in 60 seconds. Reads do not count. Set the limit in Outputs. Empty turns it off. Zero blocks each change. Choose a value well above normal use.",
@@ -877,7 +869,7 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a time trigger of the agent that delivers to the code. event: an event trigger of the agent that delivers to the code. review: a trigger that delivers to the conversation, which always goes to the fallback (before TASK-160, the minimum wake-up). Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. The value wake is from an agent of a removed kind.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a time trigger of the agent. event: an event trigger of the agent. review: a review that a trigger or the operator started. system: an invocation that the app makes. assist: an Assist conversation. chat: the Chat tab. The values test and wake are from older releases.",
   },
   "invocation.path": {
     name: "Path",

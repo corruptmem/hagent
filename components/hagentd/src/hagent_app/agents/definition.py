@@ -801,10 +801,6 @@ OutputKeyPattern = Annotated[str, _match(_OUTPUT_KEY_PATTERN, "output key patter
 class Guardrails(_Model):
     """The limits of the core that the agent cannot change (design 7.1).
 
-    - ``max_chain_depth``: the most handlers that one invocation passes.
-    - ``max_model_calls``: the most model calls of handlers in one
-      invocation. ``None`` (the default) sets no limit for one invocation:
-      the daily budget still applies (task-52).
     - ``max_outputs``: the most managed outputs that the agent defines with
       the ``/outputs`` routes (task-64).
     - ``max_ha_changes``: the most HA service and admin changes in 60 s.
@@ -818,13 +814,8 @@ class Guardrails(_Model):
       (design-code-first 7.1). A new output needs a key that matches one of
       the patterns (``*`` and ``?`` as in shell patterns) and one of the
       platforms. Empty (the default) permits each key or platform.
-
-    The app enforces the limits outside the agent (task-51.4,
-    ``guardrails/``).
     """
 
-    max_chain_depth: int = Field(default=10, ge=1, le=50)
-    max_model_calls: int | None = Field(default=None, ge=0, le=100_000)
     max_outputs: int = Field(default=100, ge=0, le=500)
     max_ha_changes: int | None = Field(
         default=None, ge=0, le=600, exclude_if=lambda value: value is None
@@ -1130,6 +1121,9 @@ REMOVED_FIELDS = (
     "guardrails.rollback",
     # TASK-255.3: nothing makes a sub-agent in the app.
     "guardrails.sub_agent_depth",
+    # TASK-255.3: the limits of the pipeline handlers.
+    "guardrails.max_chain_depth",
+    "guardrails.max_model_calls",
     "history",
     "models.summary",
     "retrieval",
