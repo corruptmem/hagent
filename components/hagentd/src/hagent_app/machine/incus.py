@@ -290,6 +290,15 @@ class IncusClient:
         result = await self._request("GET", f"/1.0/instances/{quote(name)}/state")
         return dict(result)
 
+    async def host_resources(self) -> dict[str, Any]:
+        """The memory and the CPUs of the host."""
+        return dict(await self._request("GET", "/1.0/resources") or {})
+
+    async def pool_resources(self, pool: str) -> dict[str, Any]:
+        """The space of a storage pool."""
+        path = f"/1.0/storage-pools/{quote(pool, safe='')}/resources"
+        return dict(await self._request("GET", path) or {})
+
     async def host_networks(self) -> list[IPNetwork]:
         """The networks of each interface of the sandbox host, from its
         addresses. Only the project ``default`` lists the interfaces that Incus

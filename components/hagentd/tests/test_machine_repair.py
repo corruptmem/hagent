@@ -10,6 +10,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -22,7 +23,7 @@ from hagent_app.http.server import _error_middleware
 from hagent_app.machine import component as component_module
 from helpers.fake_incus import FakeIncus
 from helpers.wait import WAIT_SECONDS, wait_until
-from test_machine_harness import Env, _self, _status
+from test_machine_harness import Env, _get, _self, _status
 from test_machine_harness import env as env  # noqa: PLC0414 - the fixture
 
 
@@ -581,3 +582,67 @@ async def test_a_new_value_changes_only_its_own_limit(env: Env) -> None:
     assert data["config"]["limits.cpu.allowance"] == _BY_HAND["limits.cpu.allowance"]
     assert data["config"]["limits.processes"] == _BY_HAND["limits.processes"]
     assert data["devices"]["root"]["size"] == _BY_HAND_DISK
+
+
+# ------------------------------------------------- GET /self/limits (TASK-301)
+
+
+async def _limit_facts(sock: Path) -> dict[str, Any]:
+    status, found = await _get(sock, "/self/limits")
+    assert status == 200
+    return dict(found)
+
+
+async def test_self_limits_shows_this_machine_and_not_the_host(env: Env) -> None:
+    """The host has 32 GiB and 8 CPUs, and another machine runs too."""
+    agent_id, other = await _agent(env), await _agent(env)
+    sock = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
+    fake = _fake(env)
+    config = fake.instances[f"hagent-{agent_id}"]["config"]
+    config["limits.memory"] = "768MiB"
+    started = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    for name in (agent_id, other):
+        fake.instances[f"hagent-{name}"]["last_used_at"] = started
+    lines = []
+    for name, size in ((agent_id, 300), (other, 900)):
+        values = {
+            "memory_MemTotal_bytes": 1024 * 2**20,
+            "memory_MemFree_bytes": (1024 - size) * 2**20,
+            "memory_OOM_kills_total": size // 100,
+            "procs_total": size // 10,
+        }
+        labels = f'name="hagent-{name}",project="default"'
+        lines += [f"incus_{k}{{{labels}}} {v}" for k, v in values.items()]
+    fake.metrics = "\n".join(lines) + "\n"
+    assert env.machine.records is not None
+    assert await env.machine.records.look(metrics=True)
+    found = await _limit_facts(sock)
+    rows = {r["resource"]: r for r in found["limits"]}
+    memory = rows["memory"]
+    assert (memory["limit"], memory["used"], memory["peak"]) == (768, 300, 300)
+    # The setting is 1024 MiB. The host has more.
+    assert (memory["most"], memory["unit"], memory["field"]) == (
+        1024,
+        "MiB",
+        "memory_mib",
+    )
+    assert (rows["processes"]["limit"], rows["processes"]["used"]) == (2000, 30)
+    assert (rows["cpu"]["limit"], rows["cpu"]["most"]) == (1, 1)
+    assert (rows["disk"]["limit"], rows["disk"]["unit"]) == (10, "GiB")
+    assert str(32 * 1024) not in json.dumps(found)
+    # Without Incus, nothing is known, and no old number stays as the limit.
+    fake.instance_error = True
+    rows = {r["resource"]: r for r in (await _limit_facts(sock))["limits"]}
+    assert rows["memory"]["limit"] is None
+
+
+async def test_the_host_can_be_smaller_than_the_setting(env: Env) -> None:
+    agent_id = await _agent(env)
+    sock = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
+    _fake(env).space = {"total": 6 * 2**30, "used": 2**30}
+    rows = {r["resource"]: r for r in (await _limit_facts(sock))["limits"]}
+    # The disk has 10 GiB already: a request takes nothing away.
+    assert rows["disk"]["most"] == 10
+    _fake(env).instances[f"hagent-{agent_id}"]["devices"]["root"]["size"] = "2GiB"
+    rows = {r["resource"]: r for r in (await _limit_facts(sock))["limits"]}
+    assert rows["disk"]["most"] == 6

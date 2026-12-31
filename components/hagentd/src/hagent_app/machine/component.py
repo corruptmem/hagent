@@ -100,6 +100,18 @@ from hagent_app.machine.lifecycle import (
     Machines,
     running_machines,
 )
+from hagent_app.machine.limit_facts import (
+    FIELDS,
+    NAMES,
+    UNKNOWN_HOST,
+    Host,
+    HostReader,
+    limits_by_field,
+    most,
+    peak_by_field,
+    settings_by_field,
+    use_by_field,
+)
 from hagent_app.machine.limits import LimitCheck, effective, in_incus
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
@@ -142,7 +154,14 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
-from hagent_app.machine.resources import GIB, MIB, Resource, Resources
+from hagent_app.machine.resources import (
+    GIB,
+    MIB,
+    Resource,
+    Resources,
+    kills_of,
+    read_row,
+)
 from hagent_app.machine.restores import RESTORE_DIR, MachineRestores
 from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
@@ -154,6 +173,7 @@ from hagent_app.machine.states import (
     StateRecords,
     caused,
     error_text,
+    read_mark,
 )
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from hagent_app.machine.terminal_api import TerminalApi, TerminalParts
@@ -284,6 +304,7 @@ class MachineComponent:
         # (TASK-210.9, TASK-210.24, TASK-210.25), for the operator only.
         self.records: StateRecords | None = None
         self.resources: Resources | None = None
+        self._host: HostReader | None = None
         self.monitor: MachineMonitor | None = None
         self.logs: MachineLogs | None = None
         self.terminals = TerminalApi(self._terminal_parts)
@@ -491,6 +512,7 @@ class MachineComponent:
         )
         # Each stop and restart ends the reads of the file browser first.
         machines.stopping = self.browse.stopping
+        self._host = HostReader(self._incus, config.pool)
         self.resources = Resources(
             ctx.db,
             limits=self._limit_bytes,
@@ -643,6 +665,7 @@ class MachineComponent:
                 ha_client=ctx.ha,
                 directory=directory if self._tools is not None else None,
                 scope=self._scope,
+                limits=self._limit_facts,
                 budget=self._own_budget,
                 ui=self.ui,
                 header=self.header,
@@ -1579,6 +1602,53 @@ class MachineComponent:
         return (
             None if use is None else max(0, use.used - machines.image_bytes(agent_id))
         )
+
+    async def host(self) -> Host:
+        """What the host has now, or nothing known."""
+        if self._host is None:
+            return UNKNOWN_HOST
+        try:
+            return await self._host.read()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the resources of the host: %r", err)
+            return UNKNOWN_HOST
+
+    async def _limit_facts(self, agent_id: str) -> dict[str, Any] | None:
+        """``GET /self/limits``: the numbers of this machine, and nothing else about
+        the host."""
+        config, resources = self._config, self.resources
+        if self._db is None or config is None or resources is None:
+            return None
+        if await self._own_agent(agent_id) is None:
+            return None
+        now, host, (row, mark) = await asyncio.gather(
+            self._machines().limits_now(agent_id),
+            self.host(),
+            self._db.run(lambda c: (read_row(c, agent_id), read_mark(c, agent_id))),
+        )
+        limits = limits_by_field(now)
+        can = most(limits, settings_by_field(config), host)
+        sample = resources.sample(agent_id)
+        use = use_by_field(sample)
+        peak = peak_by_field(row, use)
+        return {
+            "limits": [
+                {
+                    "resource": NAMES[field][0],
+                    "limit": limits[field],
+                    "used": use[field],
+                    "peak": peak[field],
+                    "most": can[field],
+                    "unit": NAMES[field][1],
+                    "field": field,
+                }
+                for field in FIELDS
+            ],
+            "memory_kills": kills_of(mark),
+            "last_kill_at": row.kills.last_at,
+            "started_at": None if mark is None else mark.started_at,
+            "measured_at": None if sample is None else sample.at.isoformat(),
+        }
 
     async def _memory_kills(self, agent_id: str) -> list[bytes] | None:
         return None if self.logs is None else await self.logs.memory_kills(agent_id)

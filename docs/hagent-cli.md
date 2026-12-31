@@ -97,6 +97,25 @@ Errors: `not_found`.
 hagent-cli self get-scope
 ```
 
+### hagent-cli self get-limits
+
+The limits of your machine, the use now, the peak and what a request can get.
+
+Route: `GET /self/limits`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+One row for memory, disk, cpu and processes. used and peak are the numbers of the host for this machine, read each 30 seconds. The memory is without the file cache, and the disk is without the image. peak counts from the start of the machine. most is the highest limit that a person can give you now: above it, the operator must change the machine setting first. - is not known. free and /proc in the machine can show other numbers. memory_kills is the number of processes that the kernel stopped since the start of the machine, because its memory was full. To get more: hagent-cli request create-limits.
+
+```sh
+hagent-cli self get-limits
+```
+
 ## inbox
 
 The work that waits for you.
@@ -818,6 +837,32 @@ To change an automation, you need --view and --propose. To add one, --propose is
 
 ```sh
 hagent-cli request create-automations --reason 'To fix the night light' --view --propose
+```
+
+### hagent-cli request create-limits
+
+Ask the operator for more memory, disk, CPU or processes for your machine.
+
+Route: `POST /requests`
+
+| Argument | Meaning |
+|---|---|
+| `--reason TEXT` | Why you need it, and what you did first to use less. - reads stdin. Required. |
+| `--memory MIB` | The new memory limit in MiB. |
+| `--disk GIB` | The new disk limit in GiB. |
+| `--cpus NUMBER` | The new CPU limit, for example 1.5. |
+| `--processes NUMBER` | The new limit of processes and threads. |
+| `--inbox NAME` | The inbox that gets the decision or the end of the request. The default is default. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `conflict`, `request_not_allowed`, `rate_limited`.
+
+Give the new total and not the difference: hagent-cli self get-limits shows the limits now. A person can approve, approve less or deny. The change needs no restart. When needs_setting in the answer names a limit, your number is above the machine setting: the operator must raise the setting first, or can approve less. The decision comes later as an inbox item of the kind request_decision. Do not wait for it, and do not ask again at once after a denial or an expiry. conflict means that a limit is already as high as the one that you ask for.
+
+```sh
+hagent-cli request create-limits --reason 'The import needs 1.5 GB at its peak' --memory 2048
 ```
 
 ### hagent-cli request withdraw
