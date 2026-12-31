@@ -103,7 +103,7 @@ class Skill(_Part):
     """One skill of the template. ``default``: on for a new agent."""
 
     name: Annotated[str, Field(max_length=MAX_NAME), AfterValidator(_skill_name)]
-    title: _Text = ""
+    title: Annotated[str, Field(max_length=MAX_LABEL), _Plain] = ""
     description: _Text = ""
     default: bool
 

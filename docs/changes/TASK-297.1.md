@@ -1,0 +1,3 @@
+- New machine agent page: a machine image can tell which skills and settings its template has. The page shows a switch for each skill and a control for each setting. They are folded away with good defaults, so a name is still enough. An image with no such list works as before (TASK-297.1).
+- Agent page: the Skills panel shows the skills of the template apart from the installed skills. The new Settings panel (`/settings`) has the settings of the template. The machine gets each change with no restart (TASK-297.1).
+- Management API: the image check gives the manifest of the image, and the definition has the field `machine.template`. Only a person can change it. The create fails when the image holds another manifest than the page showed (TASK-297.1).

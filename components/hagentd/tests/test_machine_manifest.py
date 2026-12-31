@@ -141,6 +141,7 @@ def test_a_manifest_needs_no_skills_and_no_settings() -> None:
         (_skill(name="../../etc"), "skills.0.name"),
         (_skill(name="__proto__"), "skills.0.name"),
         (_skill(default="yes"), "skills.0.default"),
+        (_skill(title="x" * 101), "skills.0.title: .*100"),
         (_setting(type="html"), "settings.0: .*'html'"),
         (_setting(key="A B"), "settings.0.text.key"),
         (_setting(key="__proto__"), "settings.0.text.key"),

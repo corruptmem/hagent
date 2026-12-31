@@ -321,7 +321,8 @@ part of `mise run check`.
 - **A weaker border.** A real machine is an unprivileged system container in its own
   virtual machine. Here it is an ordinary container on your computer. Do not test an
   agent with bad intent here.
-- **The image** on the page is a small file. Its files never start: the containers
+- **The image** on the page is a small file with the manifest of the real image. So the
+  page shows the skills and the settings of the agent. Its files never start: the containers
   have the real image already. So an address of another image has no effect.
 
 ## How it works
