@@ -8,7 +8,7 @@
  * ends again and again (TASK-293.19), and a restart that an update of hagent
  * needs (TASK-259). The inbox items wait, and
  * the agent posts nothing about it. So the chat, the status panel and the
- * machine screen show the cause. A public remote of a repository
+ * machine screen show the cause. Memory kills (TASK-301) show here for 24 hours. A public remote of a repository
  * (TASK-66.11) is a warning in the same place, and it stops no work.
  */
 import { useQuery } from "@tanstack/react-query";
@@ -31,6 +31,7 @@ const TITLES: Record<string, string> = {
   inbox_not_read: "The agent does not read its messages",
   inbox_behind: "Items build up in an inbox of the agent",
   inbox_limit: "hagent refused inbox items of the agent",
+  memory_kills: "The machine used all of its memory",
   model_not_callable: "The default model of the agent is blocked",
   remote_public: "A repository of the agent is public",
   restart_needed: "Restart the machine to finish the update",
@@ -54,12 +55,15 @@ const chatWorks = (p: MachineProblem) =>
   isPublic(p) ||
   p.code === "inbox_behind" ||
   p.code === "inbox_limit" ||
+  p.code === "memory_kills" ||
   p.code === "restart_needed";
 
 /** The title when the chat works, and the problems are of more than one kind. */
 const mixedTitle = (problems: MachineProblem[]) => {
   if (problems.some(isPublic)) return "The agent has warnings";
-  return problems.some((p) => p.code === "restart_needed")
+  return problems.some(
+    (p) => p.code === "restart_needed" || p.code === "memory_kills",
+  )
     ? "The agent has problems"
     : "The inboxes of the agent have problems";
 };
@@ -157,7 +161,9 @@ export function MachineProblems({ agentId }: { agentId: string }) {
                   ? "Time"
                   : p.code === "inbox_behind"
                     ? "Waiting since"
-                    : "Last try"}
+                    : p.code === "memory_kills"
+                      ? "Last time"
+                      : "Last try"}
               : {formatDate(p.since)}
             </p>
           ) : null}

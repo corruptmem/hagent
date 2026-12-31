@@ -5180,6 +5180,23 @@ button.pinned-label:hover {
   color: var(--hg-color-text-muted);
 }
 
+/* A request for a larger machine: the numbers stand below each limit. */
+.agent-card-main .agent-card-limits {
+  display: grid;
+  gap: 10px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.agent-card-limits p {
+  margin-top: 4px;
+}
+
+.agent-card-limits li input {
+  width: 8em;
+  margin-left: auto;
+}
+
 .agent-card-main .agent-card-warning {
   padding-left: var(--hg-space-3);
   border-left: 3px solid currentcolor;

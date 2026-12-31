@@ -39,6 +39,7 @@ import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/api/machineVersions";
 import { LIGHTING, MACHINE } from "./agents";
 import { automationContent, automationRequests } from "./automations";
+import { killProblem, limitRequests } from "./limits";
 import { trafficAnswer } from "./traffic";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
@@ -387,11 +388,15 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
 const automations = () =>
   new URLSearchParams(location.search).get("fault") === "automations";
 
+/** `?fault=limits`: the requests for a larger machine (TASK-301). */
+const limits = () =>
+  new URLSearchParams(location.search).get("fault") === "limits";
+
 function chat(): MachineChatPage {
-  if (automations())
+  if (automations() || limits())
     return {
       agent_id: MACHINE,
-      entries: automationRequests
+      entries: (limits() ? limitRequests : automationRequests)
         .map((r, i): MachineEntry => ({
           type: "request",
           ...r,
@@ -528,7 +533,8 @@ const OPTIONS: MachineOption[] = [
 
 /** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
  * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
- * `?fault=start`: the agent does not start (TASK-293.19). */
+ * `?fault=start`: the agent does not start (TASK-293.19).
+ * `?fault=limits`: the kernel stopped programs (TASK-301). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
   if (fault === "named-inboxes")
@@ -576,6 +582,8 @@ function problems(): MachineProblems {
       waiting: 2,
       last_read: ago(4 * MINUTE),
     };
+  if (fault === "limits")
+    return { problems: [killProblem], waiting: 0, last_read: ago(20_000) };
   if (fault !== "inbox")
     return { problems: [], waiting: 1, last_read: ago(20_000) };
   const since = ago(26 * MINUTE);
@@ -1206,9 +1214,11 @@ export function machineAnswer(
     case "chat":
       return chat();
     case "requests":
-      if (automations())
+      if (automations() || limits())
         return {
-          requests: automationRequests.filter((r) => r.state === "open"),
+          requests: (limits() ? limitRequests : automationRequests).filter(
+            (r) => r.state === "open",
+          ),
         };
       return {
         requests: approved.state === "open" ? [approved, REQUEST] : [REQUEST],

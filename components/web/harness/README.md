@@ -72,6 +72,9 @@ Add `?fault=offline` for a page that lost the app (TASK-267.3).
 
 Add `?empty=1` to the address for an empty agents list (TASK-231.2).
 
+Add `?fault=limits` for the requests for a larger machine and for the memory kills
+(TASK-301).
+
 Add `?fault=automations` for the requests about automations of HA
 (TASK-290): the rights, a change, a change that waits for HA, and a change with no question.
 

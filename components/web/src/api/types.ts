@@ -332,6 +332,7 @@ export interface MachineLimits {
   memory_mib?: number | null;
   cpus?: number | null;
   disk_gib?: number | null;
+  processes?: number | null;
 }
 
 /** A skill that a definition loads. version null: the current version. */

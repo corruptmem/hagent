@@ -17,6 +17,8 @@
  *
  * TASK-290: a request can also ask for rights on the automations of HA, or for
  * the write of one automation (`AutomationChange.tsx`).
+ *
+ * TASK-301: a request can ask for a larger machine (`LimitsRequest.tsx`).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
@@ -53,6 +55,7 @@ import { HOST_TIMES, type HostTime } from "./hostTime";
 import { Actor } from "./PersonName";
 import { SettledButton } from "./SettledButton";
 import { useKept } from "./kept";
+import { DecidedLimits, OpenLimits } from "./LimitsRequest";
 
 type Choice = "control" | "read" | "grant" | "none";
 
@@ -387,7 +390,9 @@ export function RequestCard({
           open ? null : (
             <AutomationDetails agentId={agentId} request={request} />
           )
-        ) : open ? null : (
+        ) : open ? null : request.kind === "limits" ? (
+          <DecidedLimits request={request} />
+        ) : (
           <DecidedParts request={request} />
         )}
       </div>
@@ -395,6 +400,8 @@ export function RequestCard({
       {open ? (
         request.kind === "automation_change" ? (
           <OpenChange agentId={agentId} request={request} />
+        ) : request.kind === "limits" ? (
+          <OpenLimits agentId={agentId} request={request} />
         ) : (
           <OpenRequest agentId={agentId} request={request} />
         )

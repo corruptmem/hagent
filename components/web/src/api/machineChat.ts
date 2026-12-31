@@ -356,8 +356,29 @@ export interface AutomationAccess {
  * the rights on the automations. */
 export type RequestAccess = HaAccess | string[] | boolean | AutomationAccess;
 
+/** A limit of a machine that a request can raise (TASK-301). */
+export type LimitField = "memory_mib" | "disk_gib" | "cpus" | "processes";
+
+/** The new limits of a request, as totals. */
+export type LimitsAccess = Partial<Record<LimitField, number>>;
+
+/** One limit on the card. The numbers come from the host. `null`: not known. */
+export interface LimitRow {
+  field: LimitField;
+  now: number | null;
+  wanted: number;
+  used: number | null;
+  peak: number | null;
+  /** The most that the machine settings permit. */
+  setting: number;
+  host_total: number | null;
+  host_free: number | null;
+  /** The limits of all machines together after the approval. */
+  all_limits: number | null;
+}
+
 interface RequestOf<
-  Access extends RequestAccess | null,
+  Access extends RequestAccess | LimitsAccess | null,
   Grant extends RequestGrant,
 > {
   id: string;
@@ -388,6 +409,8 @@ interface RequestOf<
     not_granted: Access | null;
     /** The end of the hosts, when the operator gave one (TASK-293.16). */
     ends_at?: string;
+    /** The changes of approved limits, as text (TASK-301). */
+    changes?: string[];
   } | null;
   /** The undos of the decisions on the request, oldest first (TASK-210.42). */
   undos: RequestUndo[];
@@ -472,9 +495,26 @@ export interface AutomationChangeRequest extends RequestOf<null, never> {
   change: AutomationChange;
 }
 
-/** A harness request: the agent asks for a permission, or to write an
- * automation. */
-export type HarnessRequest = AccessRequest | AutomationChangeRequest;
+/** A request for a larger machine (TASK-301). */
+export interface LimitsRequest extends RequestOf<LimitsAccess, RequestGrant> {
+  kind: "limits";
+  limits: LimitsAccess;
+  /** Only for an open request. `null`: the app cannot read the machine now. */
+  machine?: {
+    limits: LimitRow[];
+    /** The memory kills since the start of the machine. */
+    memory_kills: number | null;
+    memory_kills_day: number;
+    last_kill_at: string | null;
+  } | null;
+  /** The approved limits that the machine does not have yet. */
+  not_applied?: LimitField[];
+}
+
+/** A harness request: the agent asks for a permission, for a larger machine, or to
+ * write an automation. */
+export type HarnessRequest =
+  AccessRequest | AutomationChangeRequest | LimitsRequest;
 
 /** What the operator sees of a new or changed automation. */
 export interface AutomationContent {
@@ -520,7 +560,7 @@ export type MachineRequestEntry = HarnessRequest &
 
 export interface RequestApproval {
   note?: string;
-  subset?: RequestAccess;
+  subset?: RequestAccess | LimitsAccess;
   /** The version of the grant that the operator saw. */
   base_version: number;
   /** The time that the hosts of an `egress` request stay open (TASK-293.16).
@@ -701,7 +741,11 @@ export const machineChatApi = {
       )
     ).requests,
   /** The grant of an approval now. It saves nothing. */
-  previewGrant: (agentId: string, requestId: string, subset: RequestAccess) =>
+  previewGrant: (
+    agentId: string,
+    requestId: string,
+    subset: RequestAccess | LimitsAccess,
+  ) =>
     request<GrantPreview>(
       "POST",
       `${base(agentId)}/machine/requests/${encodeURIComponent(requestId)}/approve`,
