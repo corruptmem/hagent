@@ -169,6 +169,10 @@ END
 
 # A request for rights on the automations of Home Assistant. See "Automations".
 /hagent/bin/hagent-cli request create-automations --reason 'To make the night light less bright' --view --propose
+
+# A request for a larger machine. Give the new total, not the difference.
+# See "The limits of your machine".
+/hagent/bin/hagent-cli request create-limits --reason 'The import needs 1.5 GiB at its peak' --memory 2048
 ```
 
 - These commands do not wait. End the turn after a question or a request.
@@ -177,8 +181,8 @@ END
   `conflict` means that the allowlist has each host already. It does not say that
   the host answers.
 - An older app does not know `request create-egress`, `request create-radio`,
-  `request create-notes` and `request create-automations`. Then ask the operator in
-  the chat.
+  `request create-notes`, `request create-automations` and `request create-limits`.
+  Then ask the operator in the chat.
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
@@ -457,6 +461,42 @@ An automation is a rule of Home Assistant: triggers, conditions and actions.
   repeat it in a room or to another agent.
 - An automation can call you (`hagent.invoke`). Do not make a loop: an automation
   that starts you must not start because of your own work.
+
+## The limits of your machine
+
+Your machine has limits for memory, disk, CPU and processes. `hagent-cli self
+get-limits` shows each limit, the use now, the peak and the most that a request can
+get. Use these numbers. Tools such as `nproc` can show those of the host.
+
+hagent tells you about the limits with a `wake` item:
+
+- `memory_kills`: the machine had no memory left, and the kernel stopped one or more
+  programs. The item names the services that hagent knows. It can also be your own
+  program: then the item waited until you ran again, and your last turn is not
+  complete. With `confirmed: false`, only the journal of your machine names the kill.
+- `resource_high`: the machine uses almost all of `resource`. Nothing stopped yet.
+- `limits_changed`: the operator took back an approved change.
+
+What to do:
+
+1. Find the cause: `systemd-cgtop -m -n 1 -b` and `ps aux --sort=-rss | head` for
+   memory, `du -xh / | sort -h | tail` for the disk, `ps -eLf | wc -l` for processes.
+2. Repair the cause first. Correct a leak, delete files that nobody needs, or work on
+   less data at one time. Give a service that can grow `MemoryMax=` in its unit. Then
+   the kernel stops this service and not you.
+3. See that each service that stopped runs again.
+4. When the work really needs more, ask one time with `hagent-cli request
+   create-limits`. Say in the `--reason` what needs it and how much you measured. Ask
+   for what you need and some reserve, not for the most.
+
+- A person decides. They can approve less. The answer comes as a `request_decision`.
+- `needs_setting` in the answer to the request names a limit above the machine
+  setting. A person must raise the setting first. Tell them, or ask for less.
+- After a denial, or when nobody decided in time, do not ask again at once. Work with
+  the limits that you have, and tell the operator what you cannot do.
+- A warning needs one turn. Do not start a timer or a loop that only looks at the use:
+  hagent does that.
+- With a full disk, a program can fail at each write. Free space before other work.
 
 ## Your own code
 

@@ -72,10 +72,13 @@ from agent_cli.models import (
 from agent_cli.prompts import (
     APPROVED,
     HELD,
+    LIMIT_NEWS,
     MAX_BRIEFS,
     NEW_ACCESS,
     NEW_DEFINITION,
+    NEW_LIMITS,
     NEW_SCOPE,
+    NO_LIMITS,
     NOBODY_WAITS,
     NOT_WRITTEN,
     REFUSED,
@@ -1611,6 +1614,67 @@ async def test_a_denial_and_an_expiry_are_refusals(
     model = await _do(settings, fake, lambda *_: "I cannot.", item)
     text = _prompts(model.seen[0])[-1]
     assert (REFUSED in text, HELD in text, APPROVED in text) == (1, 0, 0)
+
+
+@pytest.mark.parametrize("version", [2, None])
+async def test_approved_limits_are_new_limits_and_no_access(
+    settings: Settings, version: int | None
+) -> None:
+    """With no new version, the limits changed only in Incus. They still changed."""
+    fake = FakeChannel()
+    data = {
+        "kind": "limits",
+        "decision": "partially_approved",
+        "version": version,
+        "granted": {"memory_mib": 1536},
+        "changes": ["Memory: 1228 to 1536 MiB (1.3 times)"],
+    }
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    others = (HELD, REFUSED, NEW_ACCESS, NEW_SCOPE, NO_LIMITS)
+    assert NEW_LIMITS in text
+    assert APPROVED in text
+    assert not [t for t in others if t in text]
+
+
+@pytest.mark.parametrize("decision", ["denied", "expired"])
+async def test_no_new_limits_say_not_to_ask_again(
+    settings: Settings, decision: str
+) -> None:
+    fake = FakeChannel()
+    data = {
+        "kind": "limits",
+        "decision": decision,
+        "version": None,
+        "granted": None,
+        "note": "Use a smaller model.",
+    }
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "I use less now.", item)
+    text = _prompts(model.seen[0])[-1]
+    assert NO_LIMITS in text
+    assert "Do not ask for the same again at once" in text
+    assert text.endswith(
+        "The operator writes about this decision:\nUse a smaller model."
+        if decision == "denied"
+        # Nobody decided, so no person wrote the note.
+        else "[Use a smaller model.]"
+    )
+    assert ("operator writes" in text) == (decision == "denied")
+
+
+@pytest.mark.parametrize("event", sorted(LIMIT_NEWS))
+async def test_an_item_about_a_limit_costs_one_turn(
+    settings: Settings, event: str
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("wake", {"event": event, "data": {"resource": "memory"}})
+    model = await _do(settings, fake, lambda *_: SILENT, item)
+    assert len(model.seen) == 1
+    text = _prompts(model.seen[0])[-1]
+    assert (LIMIT_NEWS[event] in text, NOBODY_WAITS in text) == (True, True)
+    assert fake.posted() == []
 
 
 async def test_a_decision_and_a_new_definition_run_to_the_ack(
