@@ -1011,6 +1011,25 @@ The rules of this section apply, with these differences:
   a short fault (for example 500, 503 or the Anthropic 529). The errors
   of the channel itself (a refusal, the 502 of the key case, a reply that
   is not JSON) carry `x-should-retry: false`.
+- **In-flight 402 (TASK-186).** OpenRouter can refuse a request with HTTP 402
+  and the reason `in_flight_budget_exhausted`. The balance then cannot cover the
+  other requests that still run. The same request can work after they end. No
+  SDK retries a 402. So the channel sends the request again, before the machine
+  gets a byte of the answer:
+  - It waits for the `Retry-After` of the reply plus a random part of up to half
+    of it. With no `Retry-After`, it waits for a backoff from 5 s.
+  - It sends the request at most 8 times. All waits together are at most 120 s.
+    A `Retry-After` above the rest of this time ends the call at once.
+  - The budget reservation stays during the waits. The call has one record, with
+    the result of the last attempt.
+  - The waits end when the program closes its connection, when the operator
+    switches the agent off, or when the maintenance mode starts. A call that ends
+    in a wait costs nothing.
+  - After the last attempt, the machine gets the 402 with its `retry-after`. The
+    message of the error starts with the reason, so the error of a turn names it.
+  - Each retry and the end of the retries give a warning in the log.
+  - Every other HTTP 402 passes at once.
+  - The channel does not retry an error inside an open stream.
 - The meter records each call with the purpose `machine`.
 - **A call that breaks (TASK-292.2).** The connection to the provider can fail before
   the machine has a part of the answer. The machine then gets `upstream_error` (502)

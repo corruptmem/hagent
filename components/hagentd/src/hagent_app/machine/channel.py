@@ -322,6 +322,10 @@ class _Writer(ChannelWriter):
         response.headers.update(headers)
         response.headers["Hagent-Request"] = self._request[RECORD]
 
+    def closed(self) -> bool:
+        transport = self._request.transport
+        return transport is None or transport.is_closing()
+
     async def json(self, status: int, body: Any, headers: Mapping[str, str]) -> None:
         response = json_response(body, status=status)
         self._common(

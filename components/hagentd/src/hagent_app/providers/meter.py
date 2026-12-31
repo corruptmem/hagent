@@ -310,6 +310,9 @@ class MeteredCall:
     estimate: TokenUsage | None = None
     # The provider refused the request (``errors.provider_refused``).
     refused: bool = False
+    # True while the caller waits to send a refused request again. No
+    # request is at the provider then, so a cancel costs nothing.
+    idle: bool = False
     # The upstream provider that served an OpenRouter call, as OpenRouter
     # names it (``chat.upstream_of``, TASK-198), or None.
     upstream: str | None = None
@@ -873,8 +876,8 @@ class Meter:
         except BaseException as err:
             error = redact(f"{type(err).__name__}: {err}", self._keys)
             request_id = provider_request_id(err)
-            call.refused = provider_refused(err)
-            if call.usage is None and billed_unknown(err):
+            call.refused = call.idle or provider_refused(err)
+            if call.usage is None and not call.idle and billed_unknown(err):
                 # The provider can have read the request (TASK-175).
                 call.usage_unknown()
             if self.on_payment_required is not None and payment_required(err):
