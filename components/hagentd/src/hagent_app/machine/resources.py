@@ -415,6 +415,16 @@ class _Found:
 type Journal = Callable[[str], Awaitable[Collection[bytes] | None]]
 
 
+async def _or_none[T](read: Awaitable[T | None], agent_id: str) -> T | None:
+    """The answer of one machine, or ``None``. A fault of one machine must not stop
+    the look at the others."""
+    try:
+        return await read
+    except Exception as err:
+        _LOG.warning("cannot read the use of the machine of %s: %r", agent_id, err)
+        return None
+
+
 class Resources:
     """The use of the machines. ``StateRecords`` calls ``read`` before it writes,
     ``write`` in its transaction and ``written`` after it.
@@ -493,7 +503,7 @@ class Resources:
         if values is None or (started is not None and started >= iso(now - OOM_AGE)):
             self._samples.pop(agent_id, None)
             return
-        disk = await self._disk(agent_id)
+        disk = await _or_none(self._disk(agent_id), agent_id)
         cpus = None
         if values.cpu_seconds is not None:
             run, at, before = self._cpu.get(agent_id, (None, now, 0.0))
@@ -535,7 +545,7 @@ class Resources:
             until, check = datetime.fromisoformat(row.check_to), True
         else:
             return
-        lines = await self._journal(agent_id)
+        lines = await _or_none(self._journal(agent_id), agent_id)
         if lines is not None:
             names = frozenset(services_of(lines, since, until))
             self._found[agent_id] = _Found(names, check)

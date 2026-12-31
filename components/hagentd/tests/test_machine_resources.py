@@ -296,6 +296,25 @@ async def test_a_machine_with_no_answer_still_gets_the_message(world: World) -> 
     assert (message["data"]["kills"], message["data"]["services"]) == (1, [])
 
 
+async def test_a_fault_of_one_machine_stops_no_look(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One look reads all machines. Without the disk and the journal of one, the
+    kills of each machine still count and give their message."""
+
+    async def fails(_agent: str) -> None:
+        raise KeyError("security.idmap.base")
+
+    monkeypatch.setattr(world.resources, "_disk", fails)
+    monkeypatch.setattr(world.resources, "_journal", fails)
+    await world.look(kills=1, used=500)
+    (message,) = await world.messages()
+    assert (message["data"]["kills"], message["data"]["services"]) == (1, [])
+    sample = world.resources.sample(world.host.agent_id)
+    assert sample is not None
+    assert (sample.use.memory, sample.use.disk) == (500 * MIB, None)
+
+
 async def test_the_journal_runs_only_for_a_message(world: World) -> None:
     """A read runs a program of the machine, so a loop of kills must not start one
     at each look."""
