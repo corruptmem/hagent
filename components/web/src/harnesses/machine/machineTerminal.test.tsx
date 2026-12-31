@@ -1,5 +1,5 @@
 /** The terminal panel of a machine agent (TASK-258). */
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal } from "../../test/fakeXterm";
@@ -158,6 +158,21 @@ describe("the terminal panel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Control C" }));
     await userEvent.click(screen.getByRole("button", { name: "Up" }));
     expect(s.sent.map(decode)).toEqual(["\x03", "\x1b[A"]);
+  });
+
+  it("scrolls the lines with a swipe", () => {
+    render(<TerminalPanel agentId="a1" />);
+    const box = document.querySelector(".machine-terminal-screen");
+    if (!box) throw new Error("no screen");
+    // 24 rows of 10 px.
+    Object.defineProperty(box, "clientHeight", { value: 240 });
+    const finger = (clientY: number) => ({ touches: [{ clientY }] });
+    fireEvent.touchStart(box, finger(100));
+    // The browser must not make a fling of it.
+    expect(fireEvent.touchMove(box, finger(135))).toBe(false);
+    fireEvent.touchMove(box, finger(140));
+    fireEvent.touchMove(box, finger(100));
+    expect(terminal().scrolled).toEqual([-3, -1, 4]);
   });
 
   it("gives a text for an unknown error", () => {
