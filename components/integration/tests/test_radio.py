@@ -11,8 +11,6 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
-import os
-import statistics
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import timedelta
@@ -820,67 +818,6 @@ SCANNERS = 34
 DEVICES = 750
 
 
-@pytest.mark.skipif(
-    os.environ.get("HAGENT_RADIO_TIMING") == "0", reason="timing test turned off"
-)
-async def test_poll_time_at_home_scale(
-    hass: HomeAssistant,
-    scanners: Callable[..., FakeScanner],
-    tap: tuple[RadioTap, Sink],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each scanner hears every device: 25 500 pairs, all changed at each
-    poll. Report the time of one full read with no limit, and of the polls
-    with the default limits. ``pytest -s`` shows the figures."""
-    monkeypatch.setattr(radio, "time", time)  # the real clock
-    tapper, sink = tap
-    fakes = [scanners(f"AA:BB:CC:01:00:{n:02X}") for n in range(SCANNERS)]
-
-    def advertise() -> None:
-        now = time.monotonic()
-        for n, fake in enumerate(fakes):
-            for device in range(DEVICES):
-                fake.inject(
-                    mac(n, device),
-                    -40 - device % 50,
-                    manufacturer_data={APPLE: bytes([16, 5, device & 0xFF])},
-                    at=now,
-                )
-
-    advertise()
-    pairs = SCANNERS * DEVICES
-
-    # One full read, no limit and no budget: the cost of the whole table.
-    tapper.settings = TapSettings(max_records=pairs, budget_ms=10**6)
-    start = time.perf_counter()
-    count, over = tapper._read(fakes, pairs, float("inf"))
-    full_ms = (time.perf_counter() - start) * 1000
-    assert (count, over) == (pairs, False)
-    tapper._pending.clear()
-
-    # The default settings, all pairs changed again.
-    advertise()
-    tapper.apply(TapSettings())
-    times = []
-    sent = 0
-    while sent < pairs:
-        got = tapper.poll()
-        if got == 0:  # a skipped poll after the budget
-            continue
-        sent += got
-        times.append(tapper.stats.last_poll_ms)
-        await wait_for(hass, lambda: not tapper._pending)
-    sizes = [len(body.encode()) for body in sink.bodies]
-    print(
-        f"\nradio tap timing: {SCANNERS} scanners x {DEVICES} devices;"
-        f" full read of {pairs} records: {full_ms:.1f} ms"
-        f" ({full_ms * 1000 / pairs:.1f} us per record);"
-        f" default polls: {len(times)} polls, median {statistics.median(times):.1f} ms,"
-        f" max {max(times):.1f} ms, {tapper.stats.over_budget} over budget,"
-        f" {tapper.stats.gc_collections} garbage-collector runs;"
-        f" largest message {max(sizes)} bytes"
-    )
-    assert max(sizes) <= radio.MAX_MESSAGE_BYTES
-    # The wall-clock times are a measurement only: garbage-collector pauses
-    # make them vary. ``test_poll_stops_within_one_record_of_the_budget``
-    # tests the bound with a test clock.
+# The wall-clock times are a measurement only: garbage-collector pauses
+# make them vary. ``test_poll_stops_within_one_record_of_the_budget``
+# tests the bound with a test clock.

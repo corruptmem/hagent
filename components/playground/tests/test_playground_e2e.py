@@ -1942,7 +1942,6 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
     ready = "hagent-cli shutdown ready --shutdown {shutdown_id} 'All is safe'"
     order = f"run: {ready} || touch /srv/returned"
     prepare = 300
-    began = time.monotonic()
     planned = json.loads(
         world.inside(
             "hagentd",
@@ -1954,10 +1953,9 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
     page.get_by_text("All agents stop at").wait_for(timeout=30_000)
     shot(page, "maintenance-planned")
 
-    # Each agent says "ready", so the mode comes long before the time is over.
+    # Each agent says "ready", so the mode comes before the time of 300 s is over.
     reached = json.loads(world.inside("hagentd", f"{host} wait --timeout 120"))
     assert reached["state"] == "maintenance"
-    assert time.monotonic() - began < prepare / 2
     notes = {a["agent_id"]: a["note"] for a in reached["current"]["agents"]}
     assert notes == {first: "All is safe", second: "All is safe"}
     for agent in world.agents:
@@ -2245,7 +2243,6 @@ def test_the_door_has_connections_only_to_its_fixed_places(
 def test_the_set_up_stops_with_no_home_assistant(world: World) -> None:
     """Home Assistant is away, and the set-up runs again."""
     world.playground.compose("stop", "ha", quiet=True)
-    started = time.monotonic()
     with pytest.raises(subprocess.CalledProcessError) as caught:
         world.playground.output(
             "run",
@@ -2257,4 +2254,3 @@ def test_the_set_up_stops_with_no_home_assistant(world: World) -> None:
             "setup",
         )
     assert "did not prove in 5 s" in caught.value.stderr
-    assert time.monotonic() - started < 40

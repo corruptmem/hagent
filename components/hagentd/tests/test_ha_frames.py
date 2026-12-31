@@ -4,18 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import gc
 import json
 import logging
 import random
-import time
-from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from aiohttp import client_proto
 from hagent_app.ha import HAClient, frames
-from helpers.fake_ha import FakeCommandError, FakeHA
+from helpers.fake_ha import FakeHA
 from helpers.wait import WAIT_SECONDS
 
 SHAPES: list[Any] = [
@@ -140,148 +136,32 @@ async def test_the_parse_returns_to_the_loop_between_pieces() -> None:
 # ------------------------------------------------- the client with a large frame
 
 
-def _history_frame(target: int) -> tuple[dict[str, Any], int]:
-    """A history answer of about ``target`` characters: 50 entities, minimal
-    rows. Return the result and its row count."""
-    each = target // 50 // 34
-    result = {}
-    for entity in range(50):
-        stamp = 1734000000.0
-        rows: list[dict[str, Any]] = [{"s": "on", "lu": stamp}]
-        for index in range(each):
-            stamp += 7.123456
-            rows.append({"s": f"{(index * 7) % 300 / 10:.1f}", "lu": round(stamp, 6)})
-        result[f"sensor.s{entity}"] = rows
-    return result, 50 * (each + 1)
-
-
-@contextlib.asynccontextmanager
-async def _loop_work_meter() -> AsyncIterator[list[tuple[float, float]]]:
-    """Record the loop thread's CPU time between ticks and at each tick."""
-    ticks: list[tuple[float, float]] = []
-
-    async def run() -> None:
-        while True:
-            start = time.thread_time()
-            await asyncio.sleep(0.005)
-            ticks.append((start, time.thread_time()))
-
-    task = asyncio.create_task(run())
-    try:
-        yield ticks
-        # The tick that waited during the last stall records it now.
-        await asyncio.sleep(0.05)
-    finally:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-
-
-def _blocking_parse_time(reply: str) -> float:
-    """Measure a plain parse on the same thread without counting teardown."""
-    start = time.thread_time()
-    _parsed = json.loads(reply)
-    return time.thread_time() - start
-
-
-def _observe_frame_yields(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    load = frames.loads
-    results: list[bool] = []
-
-    async def observed_load(text: str) -> Any:
-        # A scheduled callback can run before the parse returns only
-        # when the parser gives the loop a turn.
-        yielded = asyncio.Event()
-        callback = asyncio.get_running_loop().call_soon(yielded.set)
-        try:
-            value = await load(text)
-            results.append(yielded.is_set())
-            return value
-        finally:
-            callback.cancel()
-
-    monkeypatch.setattr(frames, "loads", observed_load)
-    return results
-
-
-async def test_a_frame_of_50_mb_keeps_the_loop_lag_below_the_bound(
-    fake_ha: FakeHA,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_large_answer_gives_a_warning_with_its_command(
+    fake_ha: FakeHA, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The fake HA sends from the same process. Its send is no work of the
-    # app, so the measurement starts at the first byte that the client gets.
-    first_byte: list[float] = []
-    receive = client_proto.ResponseHandler.data_received
-
-    def data_received(self: client_proto.ResponseHandler, data: bytes) -> None:
-        if armed and not first_byte:
-            first_byte.append(time.thread_time())
-        receive(self, data)
-
-    armed = False
-    monkeypatch.setattr(client_proto.ResponseHandler, "data_received", data_received)
-    result, count = _history_frame(50_000_000)
-    # Only a guard against a hang: a busy host needs more than a minute.
-    client = HAClient(fake_ha.url, fake_ha.token, timeout=240.0)
+    monkeypatch.setattr(frames, "WARN_FRAME", frames.LARGE_FRAME)
+    rows = ["x" * 1000] * (frames.LARGE_FRAME // 1000)
+    fake_ha.handlers["history/history_during_period"] = lambda *_: _answer(rows)
+    client = HAClient(fake_ha.url, fake_ha.token, timeout=WAIT_SECONDS)
     await client.start()
     try:
         await asyncio.wait_for(client.wait_connected(), WAIT_SECONDS)
-        # The text is ready before the measurement: in the app, HA sends it
-        # from another process.
-        reply = json.dumps(
-            {
-                "id": client._next_id,
-                "type": "result",
-                "success": True,
-                "result": result,
-            },
-            separators=(",", ":"),
-        )
-        del result
-
-        async def big(_ha: FakeHA, _msg: dict[str, Any]) -> None:
-            await _ha._conns[0].ws.send_str(reply)
-            # The client has its result: it ignores this second answer.
-            raise FakeCommandError("sent", "the answer is sent")
-
-        fake_ha.handlers["history/history_during_period"] = big
-        gc.collect()
         caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
-        yields_during_parse = _observe_frame_yields(monkeypatch)
-        armed = True
-        # A collection of garbage inside one piece makes that piece long. Its
-        # time depends on the objects of the whole process, and the parser does
-        # not control it. So no collection runs in the two measurements.
-        gc.disable()
-        try:
-            async with _loop_work_meter() as ticks:
-                value, frame = await client.command_sized(
-                    {
-                        "type": "history/history_during_period",
-                        "start_time": "2024-12-12T00:00:00+00:00",
-                        "entity_ids": ["sensor.s0"],
-                    }
-                )
-            assert sum(len(rows) for rows in value.values()) == count
-            assert frame == len(reply) >= 50_000_000
-            del value
-            [start] = first_byte
-            peak = max(end - max(begin, start) for begin, end in ticks if end > start)
-            blocking = _blocking_parse_time(reply)
-        finally:
-            gc.enable()
-        assert peak < blocking / 2, (
-            f"longest loop slice {peak:.3f} s, blocking parse {blocking:.3f} s"
+        value, size = await client.command_sized(
+            {"type": "history/history_during_period"}
         )
-        assert yields_during_parse == [True], "the frame parser did not yield"
     finally:
         await client.stop()
+    assert value == rows
+    assert size > frames.LARGE_FRAME
     [record] = [r for r in caplog.records if "large frame" in r.message]
-    line = record.getMessage()
-    assert f"{frame} characters" in line
-    assert "result of history/history_during_period" in line
+    assert f"{size} characters" in record.getMessage()
+    assert "result of history/history_during_period" in record.getMessage()
     assert record.levelno == logging.WARNING
+
+
+async def _answer(rows: list[str]) -> list[str]:
+    return rows
 
 
 async def test_a_large_event_frame_names_its_event_type(

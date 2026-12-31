@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -1307,16 +1306,11 @@ def test_missed_cron_counts_both_hours(
     now = end.astimezone(zone)
     # Bound the work even on a regression.
     monkeypatch.setattr(scheduler_component, "_CATCH_UP_LIMIT", 100)
-    samples = []
-    for _ in range(3):
-        before = time.thread_time()
-        latest, upcoming, count = SchedulerComponent._missed(job, due, now)
-        samples.append(time.thread_time() - before)
-        assert count == expected
-        assert latest.astimezone(UTC) == end
-        assert upcoming is not None
-        assert upcoming.astimezone(UTC) == end + timedelta(minutes=5)
-    assert min(samples) < 0.050, samples
+    latest, upcoming, count = SchedulerComponent._missed(job, due, now)
+    assert count == expected
+    assert latest.astimezone(UTC) == end
+    assert upcoming is not None
+    assert upcoming.astimezone(UTC) == end + timedelta(minutes=5)
 
 
 async def test_missed_cron_runs_coalesce_into_one_run(

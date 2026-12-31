@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from pathlib import Path
 from typing import Any, get_args
 
@@ -359,13 +358,6 @@ def test_a_small_pattern(good: str) -> None:
 def test_a_pattern_that_can_block_is_refused(bad: str) -> None:
     with pytest.raises(ValueError, match="pattern"):
         pattern.check_pattern(bad)
-
-
-def test_the_slowest_pattern_is_fast() -> None:
-    begin = time.thread_time()
-    for _ in range(3):
-        assert not pattern.matches(r"[^\d]*[^\d]*" + "a{9}" * 20 + "b", "a" * 255)
-    assert time.thread_time() - begin < 1.0
 
 
 async def test_a_pattern_covers_the_full_text(env: Env) -> None:

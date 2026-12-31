@@ -45,7 +45,7 @@ from hagent_app.push.transport import (
 )
 from helpers.fake_ha import FakeHA
 from helpers.fake_push import FakePushService, check_token
-from helpers.wait import wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 from test_login import (
     CHANGE,
     HA_URL,
@@ -961,7 +961,7 @@ async def test_a_stop_does_not_wait_for_a_notice(
     _wire(env, Hanging("ann"), PinTargets())
     agent = await env.machine_agent()
     await env.post(agent.id, {"title": "Leak", "text": "x", "notify": "normal"})
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_SECONDS):
         await env.pins.stop()
     assert not env.pins._tasks
 

@@ -89,6 +89,14 @@ export function Programs() {
       </SettingCard>
       <Proposals />
       {data?.available ? (
+        <SettingCard title={PROGRAMS.otherCommand} help={PROGRAMS.otherHelp}>
+          <CopyText
+            text={`${window.location.origin}/llms.txt`}
+            name={PROGRAMS.guide}
+          />
+        </SettingCard>
+      ) : null}
+      {data?.available ? (
         <SettingCard title={PROGRAMS.command} help={PROGRAMS.commandHelp}>
           <CopyText
             text={`claude mcp add --transport http hagent ${window.location.origin}/mcp`}

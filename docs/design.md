@@ -407,6 +407,10 @@ a program finds and calls tools. `api.md` ("Connected programs") lists the tools
 - The filter for secrets works only in the MCP tools. `git clone` gives the exact objects
   and the full history of `main`, also a secret that a later commit removed. The consent
   page says so. A secret does not belong in a repository.
+- A program can find out by itself how to use hagent (TASK-298). `/llms.txt` and the skills
+  at `/.well-known/agent-skills/` explain the sign-in, the messages and the changes with
+  git. They are public, so they hold nothing of the installation. With the login off, they
+  do not exist. `api.md` ("Connected programs") describes them.
 - No program writes a file of an agent directly. It clones a repository with git and
   pushes a branch. The branch becomes a **proposal**: the agent gets a message, and it merges
   or declines the change (`design-machine.md` section 21.10).

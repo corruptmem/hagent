@@ -30,6 +30,7 @@ from hagent_app.outside.mcp import MODERN, TOOLS, McpEndpoint
 from hagent_app.outside.service import OutsideService
 from hagent_app.router.models import KEPT_SOURCES, OUTSIDE_SOURCE
 from helpers.config_files import FakeConfigFiles
+from helpers.wait import WAIT_SECONDS, polls
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
 from test_tools_no_writer import _path_to
@@ -188,7 +189,7 @@ async def test_a_change_works_in_an_open_call(out: Outside) -> None:
     )
     await asyncio.sleep(0.1)
     await out.accesses.end([program.access.id])
-    assert str(await asyncio.wait_for(waiting, 5)).startswith("access_ended")
+    assert str(await asyncio.wait_for(waiting, WAIT_SECONDS)).startswith("access_ended")
 
 
 async def test_the_list_names_only_the_agents_of_the_access(out: Outside) -> None:
@@ -412,7 +413,7 @@ async def test_the_end_of_an_access_takes_waiting_messages_back(out: Outside) ->
         )
         return [str(r[0]).split("]\n\n")[1] for r in rows]
 
-    for _ in range(100):
+    for _ in polls():
         if await left() == ["read", "from another"]:
             break
         await asyncio.sleep(0.02)
@@ -434,7 +435,7 @@ async def test_an_end_during_a_send_takes_the_message_back(out: Outside) -> None
     assert answer.startswith("access_ended")
     assert await out.env.read(agent.id) == []
     rows = await out.env.db("SELECT status FROM invocations WHERE source = 'outside'")
-    for _ in range(100):
+    for _ in polls():
         if [r[0] for r in rows] == ["cancelled"]:
             break
         await asyncio.sleep(0.02)

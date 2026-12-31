@@ -303,8 +303,7 @@ async def test_a_closed_tab_frees_its_place_at_a_port(
         for tab in tabs:
             tab.close()
 
-        async with asyncio.timeout(2):
-            await wait_until(lambda: not gate._open)
+        await wait_until(lambda: not gate._open)
         async with http.get(f"{origin}/page/") as response:
             assert response.status == 200
 

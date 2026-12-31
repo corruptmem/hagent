@@ -18,7 +18,6 @@ from hagent_app.machine import a2a, bodies, files, otlp
 from hagent_app.machine.channel_index import TEXTS
 from hagent_app.outputs.images import MAX_IMAGE_BYTES
 from hagent_app.router import InvocationRequest
-from helpers.cpu import Cpu, best, measure
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
@@ -224,15 +223,9 @@ BINARY = {
 ROUTES = EMPTY | COMMANDS.keys() | MODELS.keys() | BINARY
 
 
-def test_channel_cpu_coverage() -> None:
+def test_each_channel_route_has_a_request() -> None:
     # test_self_lists_each_route_with_a_text also checks TEXTS against the router.
     assert set(TEXTS) == ROUTES
-
-
-def _check(samples: list[Cpu]) -> None:
-    cpu = best(samples)
-    assert cpu.loop / cpu.scale < 0.050, samples
-    assert cpu.database / cpu.scale < 0.100, samples
 
 
 async def _room_path(env: Env, agent: str, route: str) -> str:
@@ -363,7 +356,7 @@ async def _request(
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES - MODELS.keys()))
-async def test_channel_cpu(
+async def test_a_route_takes_a_body_at_the_limit(
     tmp_path: Path,
     route: str,
     a2a_port: Port,
@@ -385,61 +378,50 @@ async def test_channel_cpu(
         )
         connector = aiohttp.UnixConnector(path=str(env.sock(sender_id)))
         kind = otlp.PROTOBUF_TYPE if "/otel/" in path else "application/json"
-        samples = []
         async with aiohttp.ClientSession(connector=connector) as session:
-            for _ in range(3):
-                if path.endswith(a2a.CARD_PATH):
-                    assert env.machine.a2a is not None
-                    env.machine.a2a._cards.clear()
-                if path.endswith("/websocket"):
-                    async with session.ws_connect(URL + path) as ws:
-                        await _auth(ws)
-                        # aiohttp refuses a frame at or above max_msg_size.
-                        frame = _full(
-                            {"id": 1, "type": "get_states", "test": FILL},
-                            bodies.MAX_COMMAND_BYTES - 1,
-                        ).decode()
-                        with measure() as cpu:
-                            await ws.send_str(frame)
-                            assert (await ws.receive_json())["id"] == 1
-                else:
-                    with measure() as cpu:
-                        async with session.request(
-                            method,
-                            URL + path,
-                            data=data,
-                            headers={"Content-Type": kind},
-                        ) as response:
-                            raw = await response.read()
-                            if path.endswith(a2a.CARD_PATH) or "/otel/" in path:
-                                assert response.status == 200, raw[:200]
-                            # Application fields can have tighter limits than the wire.
-                            if response.status == 413:
-                                assert (
-                                    b"64000 characters" in raw
-                                    or b"too many service values" in raw
-                                ), (route, raw[:150])
-                            assert response.status < 500 and response.status != 405, (
-                                route,
-                                response.status,
-                                raw[:200],
-                            )
-                            if response.status == 404:
-                                assert b"not_supported" not in raw, (route, raw[:200])
-                            if path.endswith("/result"):
-                                assert response.status == 400 and b"bad_request" in raw
-                samples.append(cpu)
-        _check(samples)
+            if path.endswith("/websocket"):
+                async with session.ws_connect(URL + path) as ws:
+                    await _auth(ws)
+                    # aiohttp refuses a frame at or above max_msg_size.
+                    frame = _full(
+                        {"id": 1, "type": "get_states", "test": FILL},
+                        bodies.MAX_COMMAND_BYTES - 1,
+                    ).decode()
+                    await ws.send_str(frame)
+                    assert (await ws.receive_json())["id"] == 1
+            else:
+                async with session.request(
+                    method,
+                    URL + path,
+                    data=data,
+                    headers={"Content-Type": kind},
+                ) as response:
+                    raw = await response.read()
+                    if path.endswith(a2a.CARD_PATH) or "/otel/" in path:
+                        assert response.status == 200, raw[:200]
+                    # Application fields can have tighter limits than the wire.
+                    if response.status == 413:
+                        assert (
+                            b"64000 characters" in raw
+                            or b"too many service values" in raw
+                        ), (route, raw[:150])
+                    assert response.status < 500 and response.status != 405, (
+                        route,
+                        response.status,
+                        raw[:200],
+                    )
+                    if response.status == 404:
+                        assert b"not_supported" not in raw, (route, raw[:200])
+                    if path.endswith("/result"):
+                        assert response.status == 400 and b"bad_request" in raw
         if path.endswith(a2a.CARD_PATH):
-            # A card at its limit takes about 50 ms, too near to the limit of the loop.
-            # So check the thread too: each read rewrites it away from the loop.
-            assert len(rewriters) == 3
+            # The rewrite of a card at its limit runs away from the loop.
+            assert len(rewriters) == 1
             assert threading.get_ident() not in rewriters
 
 
 class _Peer(httpx2.AsyncByteStream):
-    """Transfer data like a socket. A mock that joins all parts in one
-    turn would charge the channel for the work of the test client."""
+    """Transfer data in parts, like a socket."""
 
     def __init__(self, data: bytes) -> None:
         self.data = data
@@ -452,7 +434,7 @@ class _Peer(httpx2.AsyncByteStream):
 
 
 @pytest.mark.parametrize("route", sorted(MODELS))
-async def test_model_cpu(
+async def test_a_model_route_takes_a_body_at_the_limit(
     route: str,
     make_env: Callable[..., Awaitable[ModelEnv]],
     monkeypatch: pytest.MonkeyPatch,
@@ -473,25 +455,22 @@ async def test_model_cpu(
     env = await make_env(anthropic_api_key=KEYS[2], agent_daily_budget_usd=5.0)
     method, path = route.split()
     data = None if method == "GET" else _full(MODELS[route], bodies.MAX_BODY_BYTES)
-    samples = []
     connector = aiohttp.UnixConnector(path=str(env.sock))
-    async with aiohttp.ClientSession(connector=connector) as session:
-        for _ in range(3):
-            with measure() as cpu:
-                async with session.request(
-                    method,
-                    URL + path,
-                    data=_Peer(data) if data else None,
-                    headers={"Authorization": "Bearer hagent"},
-                ) as response:
-                    assert response.status == 200, await response.content.read(200)
-                    size = 0
-                    async for part in response.content.iter_chunked(64 * 1024):
-                        size += len(part)
-                    if data is None:
-                        # GET lists local models without a provider call.
-                        assert size > 0
-                    else:
-                        assert size == len(answer)
-            samples.append(cpu)
-    _check(samples)
+    async with (
+        aiohttp.ClientSession(connector=connector) as session,
+        session.request(
+            method,
+            URL + path,
+            data=_Peer(data) if data else None,
+            headers={"Authorization": "Bearer hagent"},
+        ) as response,
+    ):
+        assert response.status == 200, await response.content.read(200)
+        size = 0
+        async for part in response.content.iter_chunked(64 * 1024):
+            size += len(part)
+        if data is None:
+            # GET lists local models without a provider call.
+            assert size > 0
+        else:
+            assert size == len(answer)

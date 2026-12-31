@@ -10,6 +10,7 @@ program. The parts:
 - ``git_http.py``, ``push.py``, ``proposals.py``, ``stores.py``: clone a repository
   and propose a change with git.
 - ``remote/``: the command-line program for a person or a script.
+- ``discovery/``: the texts for a program that knows only the address.
 - ``api.py``: the page "Connected programs" of the settings.
 """
 
@@ -27,6 +28,8 @@ from hagent_app.login.config import LoginOptions, login_options
 from hagent_app.outside.access import Accesses
 from hagent_app.outside.api import ProgramsApi
 from hagent_app.outside.clients import Clients
+from hagent_app.outside.discovery import OPEN_ROUTES as DISCOVERY_ROUTES
+from hagent_app.outside.discovery import Discovery
 from hagent_app.outside.git_http import OPEN_ROUTES as GIT_ROUTES
 from hagent_app.outside.git_http import GitEndpoint
 from hagent_app.outside.mcp import McpEndpoint
@@ -48,7 +51,13 @@ class OutsideComponent:
 
     name = "outside"
     # The routes that check their caller themselves.
-    open_routes: Final = (*OPEN_ROUTES, MCP_PATH, REMOTE_PATH, *GIT_ROUTES)
+    open_routes: Final = (
+        *OPEN_ROUTES,
+        *DISCOVERY_ROUTES,
+        MCP_PATH,
+        REMOTE_PATH,
+        *GIT_ROUTES,
+    )
 
     def __init__(  # noqa: PLR0913 - keyword-only parts
         self,
@@ -76,12 +85,13 @@ class OutsideComponent:
         self.proposals = Proposals(machine, changed=self._publish)
         self._mcp = McpEndpoint(self._parts, self._origin_for, __version__)
         self._git = GitEndpoint(lambda: self.accesses, self._origin_for, self.proposals)
+        self._discovery = Discovery(self._origin_for)
         self._api = ProgramsApi(
             self._live, self._agent_names, self._on, self.proposals.recent
         )
 
     def routes(self) -> list[web.RouteDef]:
-        parts = (self.oauth, self._mcp, self._git, self._api)
+        parts = (self._discovery, self.oauth, self._mcp, self._git, self._api)
         found = [route for part in parts for route in part.routes()]
         return [*found, *remote_routes(self._live)]
 

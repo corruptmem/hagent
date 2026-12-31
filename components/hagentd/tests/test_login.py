@@ -240,6 +240,11 @@ OPEN = {
     "/git/{agent}/{repository}/git-receive-pack",
     # The command-line program, a file with no secret: test_hagent_remote.py.
     "/hagent-remote",
+    # Public texts for a program that knows only the address (TASK-298):
+    # test_outside_discovery.py.
+    "/llms.txt",
+    "/.well-known/agent-skills/index.json",
+    "/.well-known/agent-skills/{name}/SKILL.md",
 }
 
 

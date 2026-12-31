@@ -64,6 +64,8 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 _BASE = "/api/diagnostics"
 DEFAULT_TOP = 20
+# The wait of a storage request. It is longer than ``storage.SCAN_SECONDS``.
+ANSWER_SECONDS = 1.95
 # ``stall_seconds`` is the old form of the stall threshold (before
 # TASK-231.1). The app stores it as the setting ``stall_threshold_ms``.
 _PATCH_KEYS = frozenset({"stall_seconds", "tracemalloc", "tracemalloc_frames"})
@@ -287,7 +289,7 @@ class DiagnosticsComponent:
         try:
             # Let SQLite interrupt the scan and return partial results. Bound
             # the HTTP wait separately in case a file read stalls.
-            async with asyncio.timeout(1.95):
+            async with asyncio.timeout(ANSWER_SECONDS):
                 return json_response(await asyncio.shield(self._scan))
         except (TimeoutError, sqlite3.Error) as exc:
             _LOG.warning("cannot measure storage: %s", exc)

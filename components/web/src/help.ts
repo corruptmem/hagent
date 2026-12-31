@@ -518,6 +518,10 @@ export const PROGRAMS = {
   loginCommand: "Login command",
   commandHelp:
     "Run the two commands on the computer of the program. The second one opens this site, and you pick the agents and permissions here. Another MCP program takes only the address at the end of the first command.",
+  otherCommand: "Connect another coding agent",
+  otherHelp:
+    "Give this address to a coding agent. The page tells it how to sign in, send messages and propose changes. It is public and holds nothing about your agents.",
+  guide: "Address of the guide for programs",
   newToken: "New token",
   tokenHelp:
     "A token is a secret for a program that runs with no person, for example a nightly job.",

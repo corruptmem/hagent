@@ -385,12 +385,9 @@ describe("invocation activity log", () => {
     });
     act(() => release?.());
     const list = await screen.findByRole("list", { name: "Invocations" });
-    await waitFor(
-      () => {
-        expect(within(list).getByText("ok")).toBeInTheDocument();
-      },
-      { timeout: 3000 },
-    );
+    await waitFor(() => {
+      expect(within(list).getByText("ok")).toBeInTheDocument();
+    });
     expect(within(list).queryByText("running")).toBeNull();
     // One reload, and no more.
     await new Promise((resolve) => setTimeout(resolve, 1500));

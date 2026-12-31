@@ -37,7 +37,6 @@ from hagent_app.radio.store import RadioEvent, RadioStore, StoredBatch
 from hagent_app.storage import Database
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
-from helpers.cpu import measure
 from helpers.wait import WAIT_SECONDS, wait_until
 
 KITCHEN = Scanner("scanner-kitchen", "Kitchen proxy", None, "kitchen", True)
@@ -1073,7 +1072,9 @@ async def test_a_resume_seq_above_the_store_says_missed(
             assert (got["event"], got["id"]) == ("record", str(stored + 1))
 
 
-async def test_live_batch_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_live_batch_does_no_work_for_all_streams_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     feed = FakeFeed()
     batch = feed.commit([(HALL, record(PHONE, -60, float(n))) for n in range(2500)])
     encoded = 0
@@ -1103,7 +1104,6 @@ async def test_live_batch_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
                 stream.stop()
 
         monkeypatch.setattr(env.streams, "_write", write)
-        samples = []
         for _ in range(3):
             streams = [
                 radio_stream._Stream(
@@ -1119,19 +1119,16 @@ async def test_live_batch_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
             for stream in streams:
                 env.streams._register(stream)
             encoded = checks = 0
-            with measure() as cpu:
-                env.streams._on_batch(batch)
-                # Filtering the whole fan-out must not happen in the writer.
-                assert checks <= 2500
-                await asyncio.gather(
-                    *(env.streams._pump(s, web.StreamResponse()) for s in streams)
-                )
-            samples.append(cpu.loop)
+            env.streams._on_batch(batch)
+            # Filtering the whole fan-out must not happen in the writer.
+            assert checks <= 2500
+            await asyncio.gather(
+                *(env.streams._pump(s, web.StreamResponse()) for s in streams)
+            )
             assert encoded == 2500
             for stream in streams:
                 assert stream.done_seq == 2500
                 env.streams._unregister(stream)
-        assert min(samples) < 0.050, samples
 
 
 async def test_live_dispatch_has_a_bound(

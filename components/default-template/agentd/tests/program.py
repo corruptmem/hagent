@@ -6,8 +6,10 @@ is a text for the inbox ``jobs``, or empty."""
 
 from __future__ import annotations
 
+import shlex
 import sys
 import warnings
+from pathlib import Path
 
 from fake_channel import FakeChannel
 from pydantic_ai import ModelHTTPError
@@ -29,9 +31,14 @@ def _fail(*_: object) -> Reply:
 
 
 def _work(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+    """The command runs until the test makes the file ``go``."""
     found = _returned(messages)
     if found is None:
-        command = "sleep 8; echo NOTIFY_SOCKET is ${NOTIFY_SOCKET-empty}"
+        here = shlex.quote(str(Path.cwd()))
+        command = (
+            f"touch {here}/runs; until [ -e {here}/go ]; do sleep 0.05; done;"
+            " echo NOTIFY_SOCKET is ${NOTIFY_SOCKET-empty}"
+        )
         return {"shell": {"command": command}}
     return next(x for x in found.splitlines() if x.startswith("NOTIFY"))
 
