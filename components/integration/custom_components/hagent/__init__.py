@@ -5,9 +5,10 @@ link to the hagent app (``link.py``), shows one device per agent, and
 forwards invocations: the ``hagent.invoke`` action, the AI Task entities,
 the Assist conversation entities and the managed inputs of agents. See
 ``docs/link.md`` and design sections 6, 9.2, 9.3 and 15. The radio tap
-(``radio.py``, TASK-254.1) is the one stated exception to the thin
-integration: on request from the app, it reads the advert table of each
-Bluetooth scanner.
+(``radio.py``, TASK-254.1) and the config files (``config_files.py``, TASK-300)
+are the stated exceptions to the thin integration. On request from the app, the
+first reads the advert table of each Bluetooth scanner. The second reads and
+writes the config files of HA, only with its option on.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
+from .config_link import shared_files
 from .const import (
     ATTR_DATA,
     ATTR_INBOX,
@@ -38,11 +40,13 @@ from .const import (
     ATTR_TIMEOUT,
     ATTR_WAIT,
     COMMAND_TIMEOUT,
+    CONF_CONFIG_FILES,
     CONF_RADIO_TAP,
     CONF_SECRET,
     DEFAULT_TIMEOUT,
     DOMAIN,
     INBOX_REVISION,
+    ISSUE_CONFIG_FILES,
     MAX_RESULT_KEY,
     MAX_TIMEOUT,
     RADIO_RECORDS,
@@ -118,6 +122,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=INVOKE_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    # Before any link: end a write of config files that a stop of HA cut.
+    files = shared_files(hass)
+    await files.recover()
+    if files.cut:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE_CONFIG_FILES,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_CONFIG_FILES,
+            translation_placeholders={"files": ", ".join(files.cut)},
+        )
     return True
 
 
@@ -141,13 +159,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HagentConfigEntry) -> bo
         return await client.call_encoded(RADIO_RECORDS, body, COMMAND_TIMEOUT)
 
     runtime.radio = RadioTap(hass, send_radio)
+    runtime.config_files.allowed = bool(entry.options.get(CONF_CONFIG_FILES, False))
     runtime.radio.allowed = bool(entry.options.get(CONF_RADIO_TAP, True))
     entry.async_on_unload(runtime.radio.stop)
     used = entry.data
 
     async def updated(hass: HomeAssistant, entry: HagentConfigEntry) -> None:
-        """Load the entry again for a new address or a new secret. The option of
-        the radio tap needs no reload."""
+        """Load the entry again for a new address or a new secret. The options
+        need no reload."""
+        runtime.config_files.allowed = bool(entry.options.get(CONF_CONFIG_FILES, False))
         if entry.data != used:
             hass.config_entries.async_schedule_reload(entry.entry_id)
         elif runtime.radio is not None:

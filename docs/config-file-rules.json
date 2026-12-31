@@ -1,0 +1,480 @@
+{
+ "about": "The rules for the config files of HA (TASK-300). The tests of the app and of the integration read this file. 'read' and 'write' give the error code, or null for a permitted path.",
+ "paths": [
+  {
+   "path": "configuration.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "scripts.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "scenes.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "packages/heating.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "packages/a/b/c.yml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "custom_templates/tools.jinja",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "blueprints/automation/me/night.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "themes/dark.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "ui-lovelace.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "packages/www/x.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "packages/\u00e9t\u00e9.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "my file.yaml",
+   "read": null,
+   "write": null
+  },
+  {
+   "path": "automations.yaml",
+   "read": null,
+   "write": "closed_path"
+  },
+  {
+   "path": "secrets.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "SECRETS.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "Secrets.YAML",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "secret.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "packages/secrets.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "packages/secrets.yml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "secrets_old.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "secrets/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": ".storage/auth.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": ".storage/core.config_entries",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": ".cloud/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": ".git/config.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": ".hidden.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "packages/.x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "custom_components/hacs/services.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "Custom_Components/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "backups/a.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "backup/a.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "www/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "media/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "tts/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "deps/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "node_modules/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "esphome/node.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "zigbee2mqtt/configuration.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "appdaemon/apps.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "pyscript/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "python_scripts/x.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "home-assistant_v2.db",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "home-assistant.log",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "packages/x.py",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "packages/x.sh",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "notes.txt",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "configuration",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "packages/x.json",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "\uff53ecrets.yaml",
+   "read": "closed_path",
+   "write": "closed_path"
+  },
+  {
+   "path": "",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "/config/configuration.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "/etc/passwd",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "../secrets.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "packages/../secrets.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "packages/../../etc/x.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "./configuration.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "packages//x.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "packages/",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "..",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "packages\\x.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "a\u0000.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "a\n.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "a\u202e.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "a/b/c/d/e/f/g/h/i/j/k.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  },
+  {
+   "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.yaml",
+   "read": "bad_path",
+   "write": "bad_path"
+  }
+ ],
+ "contents": [
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include packages/x.yaml\n",
+   "code": null,
+   "targets": [
+    "packages/x.yaml"
+   ]
+  },
+  {
+   "path": "packages/a.yaml",
+   "old": null,
+   "new": "a: !include ../scripts.yaml\nb: !include_dir_named parts\n",
+   "code": null,
+   "targets": [
+    "packages/parts",
+    "scripts.yaml"
+   ]
+  },
+  {
+   "path": "packages/a.yaml",
+   "old": null,
+   "new": "a: !secret pw\n",
+   "code": null,
+   "targets": []
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include /etc/passwd\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include ~/x.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include ../x.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include secrets.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include packages/../.storage/auth\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include_dir_merge_named .storage\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include_dir_list custom_components\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include_dir_list .\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !include home-assistant.log\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "%TAG !x! !incl\n---\na: !x!ude secrets.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !<!include> secrets.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: !env_var SUPERVISOR_TOKEN\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": "a: !include /srv/x.yaml\nb: !env_var HOME\n",
+   "new": "b: !env_var HOME\na: !include /srv/x.yaml\nc: 1\n",
+   "code": null,
+   "targets": []
+  },
+  {
+   "path": "configuration.yaml",
+   "old": "a: [\n",
+   "new": "a: !include secrets.yaml\n",
+   "code": "closed_include"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: [\n",
+   "code": "invalid"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: \u0000\n",
+   "code": "invalid"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: &a [*a]\n",
+   "code": "invalid"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+   "code": "invalid"
+  },
+  {
+   "path": "configuration.yaml",
+   "old": null,
+   "new": "a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: [*e,*e,*e,*e,*e,*e,*e,*e,*e,*e]\n",
+   "code": "invalid"
+  },
+  {
+   "path": "custom_templates/a.jinja",
+   "old": null,
+   "new": "{% macro a() %}!include secrets.yaml{% endmacro %}\n",
+   "code": null,
+   "targets": []
+  }
+ ]
+}

@@ -123,11 +123,18 @@ RESULT_KEY_REVISION: Final = 26
 MAX_RESULT_KEY: Final = 200
 # The revision of this integration: the upgrade request of the link names it, so
 # that the app sends only what this integration can handle.
-PROTOCOL_REVISION: Final = 26
+PROTOCOL_REVISION: Final = 27
 REVISION_HEADER: Final = "X-Hagent-Integration-Revision"
 # The option of the config entry that allows the radio tap. True (the
 # default) lets the app start it. False keeps it off, also when the app asks.
 CONF_RADIO_TAP: Final = "radio_tap"
+# The option that lets the app read and change the config files (TASK-300). False
+# (the default) refuses each call before it touches a file.
+CONF_CONFIG_FILES: Final = "config_files"
+CONFIG_FILES: Final = "config_files"
+CONFIG_FILES_RESULT: Final = "config_files_result"
+# The repair issue of a change that a stop of HA cut, and that did not end.
+ISSUE_CONFIG_FILES: Final = "config_files_cut"
 # The model text of a managed device that sets none.
 DEVICE_MODEL: Final = "Agent device"
 # The translation keys and the issue ID prefixes of the repair issues of a

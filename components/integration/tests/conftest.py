@@ -73,7 +73,10 @@ COMMAND_FIELDS = {
     "output_image": {"type", "id", "agent_id", "key", "sha256"},
 }
 # The messages of the integration that get no response.
-ONE_WAY_FIELDS = {"output_event_result": {"type", "id", "ok", "error"}}
+ONE_WAY_FIELDS = {
+    "output_event_result": {"type", "id", "ok", "error"},
+    "config_files_result": {"type", "id", "ok", "data", "error"},
+}
 
 
 def messages() -> dict[str, Any]:
