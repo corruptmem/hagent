@@ -1282,7 +1282,7 @@ REST:
 |---|---|---|
 | `GET /ha/api/` | `{"message": "API running."}` | none |
 | `GET /ha/api/config` | The HA config object, with a reduced field set (below). | none |
-| `GET /ha/api/states` | The states of the entities in the read scope. | filter |
+| `GET /ha/api/states` | The states of the entities in the read scope. `last_reported` moves on a report of the same value only with the setting `true_last_reported` (`docs/api.md`, "HA state times"). | filter |
 | `GET /ha/api/states/<entity_id>` | One state. | read scope, else `not_found` |
 | `GET /ha/api/services` | The services that the agent may call, with the `response` field of each. | filter |
 | `POST /ha/api/services/<domain>/<service>[?return_response]` | The HA response. | the full service check of design section 8 |

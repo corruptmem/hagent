@@ -10,6 +10,9 @@ export interface IntegrationState {
   connections: number;
   /** What the integration says about the config files of HA (TASK-300). */
   config_files: "on" | "off" | "unknown" | "no_link" | "old_integration";
+  /** Which report times the agents get (TASK-303). `on`: the true ones. Each
+   * other value says why not. */
+  last_reported: "on" | "off" | "refresh_off" | "no_link" | "old_integration";
 }
 
 export const integrationKey = ["integration"] as const;

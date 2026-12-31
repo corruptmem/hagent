@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import type { ScopedSettings } from "../../../api/types";
 import {
   integrationApi,
   integrationKey,
@@ -9,13 +10,14 @@ import { ErrorMessage } from "../../../components/ErrorMessage";
 import { ShownOnce } from "../../../components/ShownOnce";
 import { Dialog, Loading, StatusChip } from "../../../components/ui";
 import { INTEGRATION, SETTINGS_SECTIONS as SECTION } from "../../../help";
-import { SettingCard } from "../parts";
+import { PlainSwitch, SettingCard } from "../parts";
 
-/** General > System: the state of the integration in Home Assistant, and a new
- * secret for it (TASK-293.15). */
-export function Integration() {
+/** General > System: the state of the integration in Home Assistant, a new
+ * secret for it (TASK-293.15), and the true report times (TASK-303). */
+export function Integration({ data }: { data: ScopedSettings }) {
   const state = useQuery(integrationQuery());
   const [open, setOpen] = useState(false);
+  const reported = state.data?.last_reported;
   return (
     <SettingCard
       title={SECTION.integration.title}
@@ -50,6 +52,11 @@ export function Integration() {
             <p>{INTEGRATION.files[state.data.config_files]}</p>
           ) : null}
         </>
+      ) : null}
+      <PlainSwitch data={data} name="true_last_reported" />
+      {/* "off" is the state from before the save. */}
+      {data.settings.true_last_reported && reported && reported !== "off" ? (
+        <p role="status">{INTEGRATION.reported[reported]}</p>
       ) : null}
       {open ? (
         <NewSecretDialog

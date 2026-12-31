@@ -63,7 +63,7 @@ async def test_the_option_is_off_by_default(
         handle.assert_not_called()
     status = await ask(link, 5, op="status", operation="operation-1")
     assert status["data"]["state"] == "unknown"
-    assert int(fake_app.headers[REVISION_HEADER]) == 27
+    assert int(fake_app.headers[REVISION_HEADER]) == 28
     # The option works with no reload of the entry, in both directions.
     for count, on in ((6, True), (7, False)):
         allow(link, on)

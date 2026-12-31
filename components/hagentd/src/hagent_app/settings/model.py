@@ -132,6 +132,8 @@ GENERAL_SETTINGS = (
     "database_warning_mb",
     # TASK-231.1: the stall threshold of the stall watch.
     "stall_threshold_ms",
+    # TASK-303: read the true ``last_reported`` through the integration.
+    "true_last_reported",
     # TASK-223: the operator tier and note of each model.
     "model_labels",
 )
@@ -161,6 +163,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "default_image",
         # TASK-231.1: an agent must not hide the stalls that it causes.
         "stall_threshold_ms",
+        # TASK-303: the programs of all agents can depend on the times.
+        "true_last_reported",
         # TASK-223: the tier is the judgement of the operator. An agent
         # must not rate the models that it chooses from.
         "model_labels",
@@ -349,6 +353,8 @@ class GeneralPatch(_Strict):
         Annotated[int, Field(ge=MIN_STALL_THRESHOLD_MS, le=MAX_STALL_THRESHOLD_MS)]
         | None
     ) = None
+    # TASK-303: the true ``last_reported`` of the states; the default is off.
+    true_last_reported: bool | None = None
     # TASK-223: the operator tier and note of each model, by
     # ``<provider>:<model>``.
     model_labels: (

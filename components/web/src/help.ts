@@ -429,6 +429,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Report a stall after (ms)",
     help: "The app logs a stall when it does not answer for this long, with the stack of the blocked call. 500 to 60,000.",
   },
+  true_last_reported: {
+    label: "True report times",
+    help: "On: an agent sees when an entity last reported, also with the same value. Off: this time often stands still while the value stays the same, so a live sensor can look lost. Programs of your agents can depend on the times, so check them first. After you turn it off, a time does not move back.",
+  },
   "pin_notify.users": {
     label: "",
     name: "Pin notices to users",
@@ -621,6 +625,16 @@ export const INTEGRATION = {
       "The hagent integration is not connected, so no agent can use the config files.",
     old_integration:
       "The hagent integration in Home Assistant is too old for config files. Update it, then restart Home Assistant.",
+  },
+  /** Which report times the agents get (TASK-303). */
+  reported: {
+    on: "The agents get the true report times.",
+    refresh_off:
+      "The report times are as before: the app option states.report_refresh_seconds is 0.",
+    no_link:
+      "The report times are as before: the hagent integration is not connected.",
+    old_integration:
+      "The report times are as before: the hagent integration in Home Assistant is too old. Update it, then restart Home Assistant.",
   },
 } as const;
 

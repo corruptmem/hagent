@@ -289,6 +289,61 @@ export function PlainNumber({
   );
 }
 
+/** An on/off setting of the page by its name, off by default. It saves
+ * itself. It shows only when the scope has the setting. */
+export function PlainSwitch({
+  data,
+  name,
+}: {
+  data: ScopedSettings;
+  name: SettingName;
+}) {
+  const patch = usePatch();
+  const [draft, setDraft] = useState<boolean | null>(null);
+  if (!has(data, name)) return null;
+  const fallback = data.defaults[name] === true;
+  const stored = (data.settings[name] ?? null) as boolean | null;
+  const current = stored ?? fallback;
+  const send = (next: boolean) => {
+    patch.mutate(
+      { [name]: next === fallback ? null : next },
+      {
+        onSuccess: () => {
+          setDraft(null);
+        },
+      },
+    );
+  };
+  return (
+    <SelfSaving
+      path={name}
+      controlId={name}
+      defaultText={fallback ? "on" : "off"}
+      dirty={draft !== null && draft !== current}
+      modified={current !== fallback}
+      busy={patch.isPending}
+      error={patch.error}
+      onSave={() => {
+        send(draft ?? current);
+      }}
+      onRevert={() => {
+        send(fallback);
+      }}
+    >
+      <input
+        id={name}
+        type="checkbox"
+        aria-describedby={helpId(name)}
+        checked={draft ?? current}
+        disabled={patch.isPending}
+        onChange={(e) => {
+          setDraft(e.target.checked);
+        }}
+      />
+    </SelfSaving>
+  );
+}
+
 /** The settings whose value is an object of numbers. */
 type NumberObjectName = "record_retention" | "trace_limits";
 type NumberObject = Record<string, number | null>;

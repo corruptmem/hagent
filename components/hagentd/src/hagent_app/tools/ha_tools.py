@@ -171,9 +171,13 @@ class GetState(_ReadTool):
         "last_changed: the last change of the value. last_updated: the last "
         "change of the value or an attribute. last_reported: the last report, "
         "also with the same value. An old last_changed with a recent "
-        "last_reported means a live sensor with a steady value. last_reported "
-        "can be up to one refresh interval late (the states option "
-        "report_refresh_seconds, 5 minutes by default)."
+        "last_reported means a live sensor with a steady value. This works only "
+        "while the operator setting true_last_reported is on. last_reported is "
+        "then up to one refresh interval late (the states option "
+        "report_refresh_seconds, 5 minutes by default). With the setting off, a "
+        "report of the same value usually does not move last_reported: an old "
+        "time then does not prove a dead sensor. A gateway can also report the "
+        "last value of a dead device again."
     )
     args_model = GetStateArgs
 

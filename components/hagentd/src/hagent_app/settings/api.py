@@ -151,6 +151,7 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
         "stall_threshold_ms": DEFAULT_STALL_THRESHOLD_MS,
+        "true_last_reported": False,
         "model_labels": {},
     }
     harness = _harness_defaults(base)

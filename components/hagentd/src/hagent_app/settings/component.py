@@ -209,6 +209,11 @@ class SettingsComponent:
         value = _int(self.stored("stall_threshold_ms"))
         return DEFAULT_STALL_THRESHOLD_MS if value is None else value
 
+    def true_last_reported(self) -> bool:
+        """The ``true_last_reported`` setting (TASK-303). Off when it is not set
+        (also before start)."""
+        return self.stored("true_last_reported") is True
+
     def model_labels(self) -> dict[str, dict[str, str]]:
         """The ``model_labels`` setting (TASK-223): the operator tier and
         note of each model, by ``<provider>:<model>``. Empty when it is not

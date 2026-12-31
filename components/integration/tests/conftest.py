@@ -77,6 +77,7 @@ ONE_WAY_FIELDS = {
     "output_event_result": {"type", "id", "ok", "error"},
     "config_files_result": {"type", "id", "ok", "data", "error"},
     "config_files_state": {"type", "allowed", "boot"},
+    "last_reported_result": {"type", "id", "started", "rows", "done"},
 }
 
 

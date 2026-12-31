@@ -11,7 +11,7 @@ import { Integration } from "./Integration";
 export function System({ data }: { data: ScopedSettings }) {
   return (
     <>
-      <Integration />
+      <Integration data={data} />
       {has(data, "database_warning_mb") ? (
         <SettingCard
           title={SECTION.database.title}

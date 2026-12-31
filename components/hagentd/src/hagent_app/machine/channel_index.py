@@ -56,7 +56,10 @@ TEXTS: Mapping[str, str] = {
     "GET /ha/api/": "HA REST API: the API status.",
     "GET /ha/api/websocket": "HA WebSocket API, a subset.",
     "GET /ha/api/config": "HA REST API: the configuration.",
-    "GET /ha/api/states": "HA REST API: the states of your scope.",
+    "GET /ha/api/states": (
+        "HA REST API: the states of your scope. last_reported moves on a report of "
+        "the same value only while the operator setting true_last_reported is on."
+    ),
     "GET /ha/api/states/<entity_id>": "HA REST API: one state.",
     "GET /ha/api/services": "HA REST API: the services.",
     "POST /ha/api/services/<domain>/<service>": "HA REST API: call a service.",

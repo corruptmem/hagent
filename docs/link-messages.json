@@ -1,9 +1,9 @@
 {
-  "_comment": "Example messages of the integration link, protocol 1, revision 27 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
+  "_comment": "Example messages of the integration link, protocol 1, revision 28 (see docs/link.md). The app tests check that the app sends messages with these keys. The integration tests replay them from a fake app. IDs and values are placeholders.",
   "hello": {
     "type": "hello",
     "protocol": 1,
-    "revision": 27,
+    "revision": 28,
     "installation_id": "installation-1",
     "agents": [
       {
@@ -399,5 +399,17 @@
     "type": "config_files_state",
     "allowed": true,
     "boot": "boot-1"
+  },
+  "last_reported": {
+    "type": "last_reported",
+    "id": "0123456789abcdef0123456789abcdef",
+    "since": 1767254400.25
+  },
+  "last_reported_result": {
+    "type": "last_reported_result",
+    "id": "0123456789abcdef0123456789abcdef",
+    "started": 1767254700.5,
+    "rows": [["sensor.hall_temperature", 1767250800.125, 1767254695.75]],
+    "done": true
   }
 }

@@ -1393,7 +1393,7 @@ warning says that the names can be old.",
         args: &[pos("entity_id", "ENTITY_ID", To::Path, Ty::Word, "For example light.hall.")],
         errors: &["not_found", "scope_denied", "rate_limited", "ha_unavailable"],
         example: "hagent-cli ha get-state light.hall",
-        notes: "not_found also means that the entity is not in your scope.",
+        notes: "not_found also means that the entity is not in your scope. last_reported is the time of the last report. It moves on a report of the same value only while the operator setting true_last_reported is on, so without it an old time does not prove a dead sensor.",
         ..DEFAULT
     },
     Command {

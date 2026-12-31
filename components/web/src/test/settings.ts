@@ -19,6 +19,7 @@ export const GENERAL_SETTINGS = [
   "pin_notify",
   "database_warning_mb",
   "stall_threshold_ms",
+  "true_last_reported",
   "model_labels",
 ];
 

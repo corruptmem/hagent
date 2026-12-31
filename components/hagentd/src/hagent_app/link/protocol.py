@@ -1,4 +1,4 @@
-"""Messages of the integration link, version 1, revision 27. See ``docs/link.md``.
+"""Messages of the integration link, version 1, revision 28. See ``docs/link.md``.
 
 Each message is one JSON object in one WebSocket text frame. ``type`` names
 the message. A command from the integration has an integer ``id``. The app
@@ -58,9 +58,11 @@ from hagent_app.router.models import InvocationRequest, InvocationResult
 # comparison ``spend`` in the ``hello`` and the message ``spend``. TASK-293.4:
 # revision 26 adds the field ``result_key`` of the command ``invoke``. TASK-300:
 # revision 27 adds the config files of HA: the messages ``config_files``,
-# ``config_files_result`` and ``config_files_state``.
+# ``config_files_result`` and ``config_files_state``. TASK-303: revision 28 adds
+# the true ``last_reported`` of the states: the messages ``last_reported`` and
+# ``last_reported_result``.
 PROTOCOL_VERSION = 1
-PROTOCOL_REVISION = 27
+PROTOCOL_REVISION = 28
 # TASK-272: revision 21 adds more kinds of outputs and inputs. The integration
 # sends its own revision in this header of the upgrade request. No header means
 # an older integration: the app then leaves out what it cannot handle
@@ -82,6 +84,13 @@ EVENT_SECONDS = 5.0
 CONFIG_FILES = "config_files"
 CONFIG_FILES_RESULT = "config_files_result"
 CONFIG_FILES_STATE = "config_files_state"
+# TASK-303: a question of the app about the true ``last_reported`` of the states, and
+# a part of the answer. The last part has ``done``.
+LAST_REPORTED = "last_reported"
+LAST_REPORTED_RESULT = "last_reported_result"
+LAST_REPORTED_REVISION = 28
+# The longest wait for the whole answer.
+LAST_REPORTED_SECONDS = 30.0
 # The command of the integration for the bytes of an image output.
 OUTPUT_IMAGE = "output_image"
 _EVENT_ERRORS = frozenset(
@@ -171,7 +180,7 @@ def _old_agent(agent: Mapping[str, Any], revision: int) -> dict[str, Any]:
 def for_revision(message: dict[str, Any], revision: int) -> dict[str, Any]:
     """``message`` without the outputs and the inputs that an integration of
     ``revision`` cannot handle. The other entities of the agent stay."""
-    # The newest revision that added a kind: revisions 23 to 26 add none.
+    # The newest revision that added a kind: revisions 23 to 28 add none.
     if revision >= LIGHT_REVISION:
         return message
     if message.get("type") == "agent":
