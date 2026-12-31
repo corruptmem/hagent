@@ -470,7 +470,10 @@ git merge --allow-unrelated-histories -m 'Take the template' FETCH_HEAD
 ```
 
 Each file that differs is a conflict now: take the file of the release, and add the own
-change again. Then go on with step 5 of the guide. Later releases merge as usual.
+change again. git does not see here that a file moved, so the old files stay. After the
+commit of the merge, `git diff --name-only --diff-filter=A HEAD^2 HEAD` lists the files that
+the release does not have. Take your own changes from the old files of the template, and
+delete these files. Then go on with step 5 of the guide. Later releases merge as usual.
 
 ### The way back to an older agent
 
