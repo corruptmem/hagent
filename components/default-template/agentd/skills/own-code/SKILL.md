@@ -4,7 +4,8 @@ description: >-
   How to change yourself, and how to write programs that react to events. Load it before
   you change your instructions, your settings, your model, your tools or any file in
   /srv/agent. Load it also before you write a program that watches Home Assistant, waits
-  for a trigger or reads an inbox, and wakes you only when it is necessary.
+  for a trigger or reads an inbox, and wakes you only when it is necessary. A plain job at
+  a time or for a file needs only systemd-services.
 metadata:
   title: Its own code and events
   summary: >-
@@ -59,6 +60,7 @@ cd /srv/agent && git add -A && git commit -q -m 'Greet in the language of the op
 systemd-run --on-active=20 systemctl reload agentd
 ```
 
+- When the save fails, change nothing and tell the operator. Only they can decide to go on.
 - `reload` starts only your program again. Your programs in tmux go on. `restart` is
   necessary for `settings.env`, the packages and `src/agentd`. It ends everything that you
   started from the shell, also sub-agents. Your systemd services go on in both cases.

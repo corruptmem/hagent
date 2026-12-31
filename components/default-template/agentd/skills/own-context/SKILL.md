@@ -66,14 +66,22 @@ detail again with `rg` or `jq`.
 
 `$AGENTD_CONTEXT` is a JSON file with the messages. A turn for an `invocation` has none: its
 history is short. The part `12.0` is the first part of the
-message 12: `.[12].parts[0]` in jq. A tool result has its text in `content`.
+message 12: `.[12].parts[0]` in jq. The kind of a part says what you can shorten:
+
+| Kind | Do |
+|---|---|
+| `tool-return` | Replace its `content` by one sentence. These are mostly the largest parts |
+| `tool-call` | Its text is in `args`. Shorten only a long one, for example a file that you wrote |
+| `user-prompt`, `text` | Remove old ones only as whole turns (below) |
+| `instruction-…` | Keep it: your instructions and the skills that you loaded |
+| `thinking` | Leave it. Nobody can read it |
 
 ```sh
 # See the 10 largest parts
 agent-cli context --largest 10
 ```
 
-Make a draft, check it, and then copy it over the file:
+Make a draft, check it, and then copy it over the file. Take the numbers from your own list:
 
 ```sh
 # Replace two old results by one sentence each, in a draft
@@ -98,8 +106,7 @@ the numbers of the old ones stay the same.
 What must stay:
 
 - the prompt of this turn, with no change;
-- each tool call together with its result. Shorten the `content` of the result, and do not
-  remove one of the two;
+- each tool call together with its result: never remove one of the two;
 - the last words of the operator, their decisions and their rules;
 - what you still need for this task.
 

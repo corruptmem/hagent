@@ -21,6 +21,9 @@ start again. A process from the shell, also in `tmux`, ends with `agentd.service
 | a job when a file changes | a service with `Type=oneshot` and a path unit |
 | one long job now, with a limit | `systemd-run` |
 
+Do not write a program that looks at a folder or at the clock in a loop. A path unit or a
+timer does that in ten lines, uses no memory between two runs, and tells you of a failure.
+
 Put the code in `/srv/jobs/<name>/` and the units in `/etc/systemd/system/`. In a unit,
 write each path in full. `$HOME` is empty there. The addresses of hagent and of the proxy
 (`/hagent/run/env`) are set for each service, so you do not load them.

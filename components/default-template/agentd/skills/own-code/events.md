@@ -44,10 +44,10 @@ Do not wait for the tank to become empty. Make a control of your own in HA, and 
 program for it:
 
 ```sh
-# Make a number in HA and find its entity ID
+# Make a number in HA. After 2 s, the list has its `entity_id`: do not guess it
 hagent-cli input set level_test --name 'Level test' --platform number --min 0 --max 100
 hagent-cli input set-value level_test 50
-hagent-cli input list
+sleep 2; hagent-cli input list
 # Run the program for some seconds, and let the level fall
 mkdir -p /tmp/level && cd /tmp/level && (timeout 20 python3 -u /srv/jobs/level/level.py ENTITY_ID 20 30 > log.txt 2>&1 &)
 sleep 5; hagent-cli input set-value level_test 10; sleep 3; cat /tmp/level/log.txt

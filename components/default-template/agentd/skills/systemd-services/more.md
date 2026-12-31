@@ -47,8 +47,10 @@ It starts `import.service` (the same name). Enable the path unit and not the ser
 - `PathChanged=FILE` starts it when a program closes the file after a write. It does not
   tell a change that happened while the machine was off.
 - The job gets no name of a file. It must look at all files of the folder.
-- A half-written file also counts. So write it under another name in another folder on the
-  same disk, and then move it with `mv`.
+- A half-written file also counts. Your own programs write it in another folder on the same
+  disk, and then move it with `mv`. When a person or another program copies the file, let the
+  job wait one time: take only files that did not change for 5 s
+  (`find new -type f ! -newermt '-5 seconds'`), and `sleep 5` when there are others.
 - When the job leaves the file there, the path unit fails after some quick starts with
   `unit-start-limit-hit`, and then it watches no more.
 

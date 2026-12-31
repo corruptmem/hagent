@@ -123,7 +123,8 @@ also has a link `/usr/local/bin/hagent-cli`, and runs the agent as
 The machine owns its copy of the agent. `/srv/agent` is a git repository with one
 commit, which names the release. The agent can change each file, and hagent never
 changes them. So a new release changes only new machines.
-`agentd/src/agent_cli/instructions.md` tells the agent how to change its program.
+`agentd/src/agent_cli/instructions.md` has the safe steps for a change of its program, and
+the skill `own-code` explains them.
 
 ### The two programs
 
@@ -250,6 +251,14 @@ of each skill, and loads the text only when it needs it.
 - **The skills of this template** are in `agentd/skills`, and in the machine in
   `/srv/agent/skills`. The agent owns them and can change them. Only the main session
   has skills.
+  The operator can switch each one off, so the safety rules stay in `instructions.md`:
+
+  | Skill | Subject |
+  |---|---|
+  | `systemd-services` | services, timers, path units, limits, logs and tests |
+  | `own-code` | changes to its own program and settings, and programs that react to events |
+  | `shell-and-sub-agents` | files, long commands, `tmux`, sub-agents and their shared files |
+  | `own-context` | the meter, and how to make the history smaller |
 - **The skills of hagent** are in `/hagent/run/skills`. When a skill of hagent has the
   name of a skill of the template, the one of hagent applies.
 - **The settings** are variables of `agentd.service`. `settings.env` names each one.
