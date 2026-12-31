@@ -10,8 +10,8 @@ A2A is the Agent2Agent protocol, version 1.0, with the HTTP+JSON binding
 
 - **Checks.** Before anything reaches the receiver, the service runs the
   peer checks of design section 7.7 with the current cores of both agents:
-  the sender is a live top-level agent that is on, ``peers.send_to`` of the
-  sender lists the receiver, the receiver is a live top-level agent that is
+  the sender is a live agent that is on, ``peers.send_to`` of the
+  sender lists the receiver, the receiver is a live agent that is
   on, and ``peers.accept_from`` of the receiver lists the sender. A machine
   agent has no ``peer`` tool group, so that check does not apply to it. The
   channel counts no depth for a machine sender. A refused call reaches no
@@ -111,7 +111,6 @@ A2A_DOMAIN: Final = "a2a-protocol.org"
 _ERRORS: Mapping[str, tuple[int, str, str]] = {
     "peer_not_allowed": (403, "PERMISSION_DENIED", "INVALID_REQUEST"),
     "peer_not_accepted": (403, "PERMISSION_DENIED", "INVALID_REQUEST"),
-    "peer_sub_agent": (403, "PERMISSION_DENIED", "INVALID_REQUEST"),
     "peer_not_found": (404, "NOT_FOUND", "INVALID_REQUEST"),
     "peer_off": (409, "FAILED_PRECONDITION", "INVALID_REQUEST"),
     "peer_rate_limit": (429, "RESOURCE_EXHAUSTED", "INVALID_REQUEST"),
@@ -458,7 +457,7 @@ class A2a:
         if sender is None or peer_id not in sender.definition.peers.send_to:
             return None
         peer = await self._agent(peer_id)
-        if peer is None or not peer.enabled or peer.parent_agent_id is not None:
+        if peer is None or not peer.enabled:
             return None
         return {
             "agent_id": peer.id,

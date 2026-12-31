@@ -447,8 +447,6 @@ def _grant(conn: sqlite3.Connection, room_id: str, agent_id: str) -> None:
     agent = agent_store.find_agent(conn, agent_id)
     if agent is None:
         raise RoomError("agent_not_found", f"no agent has the ID {agent_id!r}")
-    if agent.parent_agent_id is not None:
-        raise RoomError("peer_sub_agent", "a sub-agent talks only to its parent")
     members = _members(conn, room_id)
     if agent_id not in members:
         _check_size(members)
@@ -475,8 +473,6 @@ def _invite(
     peer = agent_store.find_agent(conn, agent_id)
     if peer is None:
         raise RoomError("peer_not_found", f"the agent {agent_id!r} no longer exists")
-    if peer.parent_agent_id is not None:
-        raise RoomError("peer_sub_agent", f"{peer.name!r} is a sub-agent, not a peer")
     if not peer.enabled:
         raise RoomError("peer_off", f"the agent {peer.name!r} is turned off")
     for member in members.values():

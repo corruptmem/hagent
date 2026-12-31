@@ -85,7 +85,6 @@ function wakes(source: { last_at: string | null; count_24h: number }): string {
 const PEER_STATES: Record<string, string> = {
   peer_not_allowed: "Cannot send: its send list does not name this agent",
   peer_not_found: "Cannot send: the agent no longer exists",
-  peer_sub_agent: "Cannot send: it is a sub-agent",
   peer_off: "Cannot send: an agent is off",
   tool_off: "Cannot send: its peer tools are off",
 };

@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.agents.store import find_agent, find_version
+from hagent_app.agents.store import find_version
 from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import definition
@@ -151,13 +151,12 @@ def test_every_definition_loads_with_the_new_default(
     for (agent_id, version), limit in limits.items():
         found = find_version(migrated, agent_id, version)
         assert found is not None
-        assert found.definition.guardrails.max_model_calls == limit
-    agent = find_agent(migrated, A)
-    assert agent is not None
-    assert agent.definition.guardrails.max_model_calls == 100
+        # The app drops the key when it loads (TASK-255.3).
+        assert "max_model_calls" not in found.definition.to_json()
+        stored = _stored(migrated, agent_id, version)["guardrails"]
+        assert stored.get("max_model_calls") == limit
     for agent_id, limit in ((B, None), (C, 30)):
-        core = AgentDefinition.from_json(json.dumps(_builtin(migrated, agent_id)))
-        assert core.guardrails.max_model_calls == limit
+        assert _builtin(migrated, agent_id)["guardrails"]["max_model_calls"] == limit
 
 
 def test_the_migration_runs_once(migrated: sqlite3.Connection) -> None:

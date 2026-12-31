@@ -51,12 +51,6 @@ export interface MachineState {
   /** The error of this step. An older app does not send it. */
   failed_error?: string | null;
   ports: MachinePort[];
-  sub_agents: {
-    id: string;
-    name: string;
-    enabled: boolean;
-    cost_today_usd: number | null;
-  }[];
 }
 
 /** The way to send the secret of a webhook port: a header with the secret, or

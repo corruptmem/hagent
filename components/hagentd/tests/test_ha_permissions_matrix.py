@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents.bounds import bound_errors, inherit_limits
 from hagent_app.agents.definition import INDIRECT_DOMAINS, AgentDefinition
 from hagent_app.tools import scope as new
 from hagent_app.tools.registry import RegistryUnavailableError
@@ -627,70 +626,10 @@ async def test_exceptions_on_service_references(tmp_path: Path) -> None:
         assert not h.ha.commands_of("call_service")
 
 
-def test_sub_agent_keeps_parent_exceptions() -> None:
-    parent = AgentDefinition.from_json(
-        json.dumps(
-            definition(
-                tools__ha={
-                    "control": {"all": True, "except": {"labels": ["quiet"]}},
-                }
-            )
-        )
-    )
-    child = AgentDefinition.from_json(
-        json.dumps(
-            definition(
-                tools__ha={
-                    "read": {"all": True},
-                    "control": {"all": True},
-                }
-            )
-        )
-    )
-    errors = bound_errors(child, parent)
-    for key in ("read", "control"):
-        assert any(e["loc"] == ["tools", "ha", key, "except", "labels"] for e in errors)
-
-
-@pytest.mark.parametrize(
-    "independent", [{"all": True}, {"domains": ["light"]}, {"entities": ["light.hall"]}]
-)
-def test_child_keeps_independent_read(independent: dict[str, Any]) -> None:
-    ha = {
-        "read": independent,
-        "control": {"all": True, "except": {"entities": ["light.hall"]}},
-    }
-    agent = AgentDefinition.from_json(json.dumps(definition(tools__ha=ha)))
-    assert not [err for err in bound_errors(agent, agent) if "except" in err["loc"]]
-
-
-def test_optional_ha_limit_serialization_and_inheritance() -> None:
-    data = definition()
-    default = AgentDefinition.from_json(json.dumps(data))
+def test_optional_ha_limit_serialization() -> None:
+    default = AgentDefinition.from_json(json.dumps(definition()))
     assert "max_ha_changes" not in json.loads(default.to_json())["guardrails"]
-    parent = AgentDefinition.from_json(
+    none = AgentDefinition.from_json(
         json.dumps(definition(guardrails__max_ha_changes=0))
     )
-    for guardrails in ({}, {"max_ha_changes": None}):
-        child = inherit_limits({"guardrails": guardrails}, parent)
-        assert child["guardrails"]["max_ha_changes"] == 0
-    assert parent.to_data()["guardrails"]["max_ha_changes"] == 0
-
-
-def test_parent_input_gives_read_independently_of_control() -> None:
-    parent = AgentDefinition.from_json(
-        json.dumps(
-            definition(
-                inputs__entities=["light.hall"],
-                tools__ha={"control": {"all": True, "except": {"domains": ["light"]}}},
-            )
-        )
-    )
-    child = AgentDefinition.from_json(
-        json.dumps(
-            definition(
-                tools__ha={"read": {"entities": ["light.hall"]}},
-            )
-        )
-    )
-    assert not [err for err in bound_errors(child, parent) if "except" in err["loc"]]
+    assert none.to_data()["guardrails"]["max_ha_changes"] == 0

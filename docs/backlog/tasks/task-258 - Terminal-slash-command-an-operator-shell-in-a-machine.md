@@ -1,10 +1,10 @@
 ---
 id: TASK-258
 title: 'Terminal slash command: an operator shell in a machine'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-19 00:24'
-updated_date: '2026-12-19 01:06'
+updated_date: '2026-12-31 05:19'
 labels:
   - machine
   - frontend
@@ -25,7 +25,7 @@ The operator types /terminal in the chat of a machine agent. A panel opens with 
 - [x] #2 IncusClient has a typed method that opens an interactive exec with a PTY, resizes the window and kills the shell (signal 9) when the browser side closes
 - [x] #3 A management API WebSocket route opens the terminal only for a running machine, requires a matching Origin header and caps open terminals per agent
 - [x] #4 A test proves that no machine channel or agent route reaches the terminal
-- [ ] #5 A Terminal panel (xterm.js) is in the panel registry; /terminal opens it, it fits and resizes, works on a phone width and closes the socket on unmount
+- [x] #5 A Terminal panel (xterm.js) is in the panel registry; /terminal opens it, it fits and resizes, works on a phone width and closes the socket on unmount
 - [x] #6 docs/api.md and docs/design-machine.md describe the route and the new operator capability; a changes/ fragment exists
 <!-- AC:END -->
 
@@ -46,3 +46,9 @@ Branch terminal (worktree hagent-wt/terminal), commits afb89f69 and 47774830. To
 
 Review (review-258): no blocker or important finding. Fixed 3 minor findings in ea19dda5: own Origin-to-Host check, paste in 32 KiB parts, size sent on open. Merged into main (8c8c42f6). Full mise run check green: 8415 passed. Open: AC 5 phone and real browser check, and the live Incus test (HAGENT_INCUS_TEST=1, as root on the VM). Not deployed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Browser tests in the playground open the terminal, resize it, use a phone width and check that the socket closes. They found four faults, now fixed: rows below the panel, a clipped row, no scroll by swipe, and a lost tap after a swipe. Landed as 39719ee0. Not checked: the keyboard of a real phone.
+<!-- SECTION:FINAL_SUMMARY:END -->

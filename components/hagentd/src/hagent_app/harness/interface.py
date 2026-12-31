@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from hagent_app.agents import Agent
-    from hagent_app.guardrails.runtime import InvocationGuard
     from hagent_app.harness.descriptor import HarnessDescriptor
     from hagent_app.router.models import (
         FallbackReason,
@@ -49,10 +48,7 @@ class AgentChange:
 class HarnessRun(Protocol):
     """One invocation as the surface hands it to a harness.
 
-    ``agent`` is the admitted agent.
-    ``parent_guard`` is the guard of the ancestors of a sub-agent
-    (task-51.5), or ``None``.
-    """
+    ``agent`` is the admitted agent."""
 
     @property
     def invocation_id(self) -> str: ...
@@ -62,9 +58,6 @@ class HarnessRun(Protocol):
 
     @property
     def request(self) -> InvocationRequest: ...
-
-    @property
-    def parent_guard(self) -> InvocationGuard | None: ...
 
     @property
     def deadline(self) -> datetime | None:

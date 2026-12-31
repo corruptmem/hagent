@@ -6,7 +6,7 @@ import { nameText } from "../components/plainText";
 import { StatusChip } from "../components/ui";
 import { UnreadBadge } from "../components/UnreadBadge";
 import { findHarness, useHarnesses } from "../harnesses/descriptors";
-import { CHATS_TEXT, PIN_TEXT, PROGRAM_TEXT, SUB_AGENTS } from "../help";
+import { CHATS_TEXT, PIN_TEXT, PROGRAM_TEXT } from "../help";
 import { agentMode, initials } from "./agentMode";
 import { plain } from "./chat/preview";
 import { ago, when } from "./inspect/format";
@@ -106,11 +106,8 @@ export function ChatList({
                   </span>
                   <UnreadBadge count={unread} />
                 </span>
-                {state || waiting > 0 || agent.parent_agent_id ? (
+                {state || waiting > 0 ? (
                   <span className="chat-link-chips">
-                    {agent.parent_agent_id ? (
-                      <StatusChip tone="info">{SUB_AGENTS.mark}</StatusChip>
-                    ) : null}
                     {state ? <StatusChip>{state}</StatusChip> : null}
                     {waiting > 0 ? (
                       <StatusChip tone="warning">

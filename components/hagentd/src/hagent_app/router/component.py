@@ -38,8 +38,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import Agent, AgentDefinition, AgentReader
-from hagent_app.agents.bounds import ancestor_errors
-from hagent_app.agents.models import AgentNotFoundError
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.reviews import (
     REVIEW_KEY,
@@ -47,12 +45,6 @@ from hagent_app.common.reviews import (
     WAKE_UP_SOURCE,
 )
 from hagent_app.common.triggers import merge_trigger
-from hagent_app.guardrails.runtime import (
-    InvocationGuard,
-    ancestor_guards,
-    clear_context,
-    start_invocation,
-)
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.interface import (
     AgentChange,
@@ -75,7 +67,6 @@ from hagent_app.router.models import (
     AGENT_OFF,
     ASSIST_OFF,
     CANCELLED,
-    EXCEEDS_PARENT,
     FALLBACK_ERROR,
     HARNESS_UNAVAILABLE,
     INPUT_SOURCE,
@@ -84,8 +75,6 @@ from hagent_app.router.models import (
     MAX_WAITING_INPUTS,
     NO_LAST_RESULT,
     NOT_RUNNING,
-    PARENT_NOT_FOUND,
-    PARENT_OFF,
     PEER_KEY,
     PEER_SOURCE,
     QUEUE_FULL,
@@ -216,19 +205,10 @@ class _Job:
     # The task ran its first step.
     begun: bool = False
     agent: Agent | None = None
-    # The live guard of the parent invocation that waits for this sub-agent
-    # invocation (task-51.5), or None. Never a context variable: the job
-    # task must not inherit a guard from the task that submitted it.
-    parent_guard: InvocationGuard | None = None
-    # The parent of the agent of a sub-agent job, once the router read it.
-    parent_agent_id: str | None = None
     # The parts that merged into this job (task-57). Their rows stay
     # ``queued`` until this job ends: then they become ``coalesced`` (or
     # ``cancelled``), or, after a stop, they run again on the next start.
     parts: list[_Job] = field(default_factory=list)
-    # The guard of the ancestors that ``_admit`` found, for the fallback
-    # turn of a sub-agent (task-51.5).
-    parent_guard_run: InvocationGuard | None = None
     # The harness holds the invocation (``HarnessRun.release``, TASK-151),
     # for example a message in the inbox of a machine agent. It stays
     # running, but it does not hold its lane.
@@ -269,10 +249,6 @@ class _JobRun:
     @property
     def request(self) -> InvocationRequest:
         return self.job.request
-
-    @property
-    def parent_guard(self) -> InvocationGuard | None:
-        return self.job.parent_guard_run
 
     @property
     def deadline(self) -> datetime | None:
@@ -559,7 +535,6 @@ class RouterComponent:
         self,
         request: InvocationRequest,
         *,
-        parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
         waits: bool = False,
         claim: Claim | None = None,
@@ -569,10 +544,6 @@ class RouterComponent:
         ``waits``: the caller waits for the result. A stop of the app then ends the
         invocation, because nobody would get a later result. Call ``detach`` when
         the caller stops waiting and the invocation goes on.
-
-        ``parent_guard`` is the live guard of the parent invocation that
-        sends an invocation to its sub-agent (task-51.5). The model calls of
-        the sub-agent handlers then count toward it too.
 
         ``invocation_id`` is an ID that the caller stored before the call
         (TASK-268.2), so that it can find the invocation after a crash. It must
@@ -585,7 +556,6 @@ class RouterComponent:
         """
         return await self._submit(
             request,
-            parent_guard=parent_guard,
             invocation_id=invocation_id,
             waits=waits,
             claim=claim,
@@ -644,7 +614,6 @@ class RouterComponent:
         self,
         request: InvocationRequest,
         *,
-        parent_guard: InvocationGuard | None = None,
         invocation_id: str | None = None,
         waits: bool = False,
         claim: Claim | None = None,
@@ -656,7 +625,6 @@ class RouterComponent:
             invocation_id or uuid.uuid4().hex,
             request,
             asyncio.get_running_loop().create_future(),
-            parent_guard=parent_guard,
             waits=waits,
             claim=claim,
         )
@@ -708,7 +676,6 @@ class RouterComponent:
                 self._refusal(job, AGENT_NOT_FOUND, "the agent does not exist")
             )
             return handle
-        job.parent_agent_id = agent.parent_agent_id
         if (refusal := _agent_refusal(agent, request)) is not None:
             await self._refuse(job, *refusal)
             return handle
@@ -907,26 +874,6 @@ class RouterComponent:
         except Exception:
             _LOG.exception("the harness of agent %s failed on %s", agent_id, action)
 
-    # ------------------------------------------------------------ forks
-
-    def _cancel_children(self, invocation_id: str) -> None:
-        """Cancel the queued and running sub-agent invocations that an
-        invocation sent (source ``parent``). Each cancelled running job
-        cancels its own children in its task. Never raises."""
-        try:
-            for lane in list(self._lanes.values()):
-                for job in [*lane.running, *lane.waiting]:
-                    caller = job.request.caller
-                    if (
-                        job.cancel_reason is None
-                        and job.request.source == "parent"
-                        and caller.get("parent_invocation_id") == invocation_id
-                    ):
-                        self._cancel_job(lane, job, "cancelled")
-                self._pump(lane)
-        except Exception:
-            _LOG.exception("cannot cancel the sub-agent jobs of %s", invocation_id)
-
     async def get(self, invocation_id: str) -> dict[str, Any] | None:
         """One invocation record, or ``None``."""
         db = self._db()
@@ -1014,9 +961,6 @@ class RouterComponent:
         current_operator.set(
             OperatorTurn(job.request.agent_id) if job.request.operator else None
         )
-        # The task copied the context of the task that submitted the job,
-        # which can be the handler stage of a parent agent: drop its guard.
-        clear_context()
         try:
             if job.cancel_reason is not None:
                 await self._drop(job)
@@ -1024,9 +968,6 @@ class RouterComponent:
             else:
                 result = await self._execute(job)
         except asyncio.CancelledError:
-            # The sub-agent invocations that this one sent stop too, and
-            # theirs in turn (task-51.5).
-            self._cancel_children(job.id)
             harness = self._harness_of(job)
             if job.cancel_reason == "app_stopped" and (
                 harness is None
@@ -1071,51 +1012,39 @@ class RouterComponent:
         if harness is not None:
             await harness.cancelled(_JobRun(self, job))
 
-    async def _admit(
-        self, job: _Job
-    ) -> tuple[Agent | None, tuple[str, str] | None, InvocationGuard | None]:
-        """The agent of the job, or the refusal. Also the parent guard."""
+    async def _admit(self, job: _Job) -> tuple[Agent | None, tuple[str, str] | None]:
+        """The agent of the job, or the refusal."""
         agent = await self._agents().get(job.request.agent_id)
         if agent is None:
-            return None, (AGENT_NOT_FOUND, "the agent does not exist"), None
-        job.parent_agent_id = agent.parent_agent_id
+            return None, (AGENT_NOT_FOUND, "the agent does not exist")
         # The harness of the agent can refuse the invocation first
         # (TASK-208.1).
         harness_refusal = self._harness_refusal(agent, job)
         if harness_refusal is not None:
-            return agent, harness_refusal, None
+            return agent, harness_refusal
         # The agent and its definition can change while the job waits.
         refusal = _agent_refusal(agent, job.request)
         if refusal is not None:
-            return agent, refusal, None
+            return agent, refusal
         job.agent = agent
         if job.request.source == PEER_SOURCE:
             # The link can change while the message waits (task-55 review
             # L1): the receiver pays for it only if it still holds.
             refusal = await self._peer_refusal(agent, job.request)
             if refusal is not None:
-                return agent, refusal, None
-        if agent.parent_agent_id is None:
-            return agent, None, None
-        # A sub-agent (task-51.5): its core must still stay inside the
-        # current cores of its ancestors, and its calls pass their guards.
-        refusal, parent_guard = await self._sub_agent_guard(agent, job)
-        return agent, refusal, parent_guard
+                return agent, refusal
+        return agent, None
 
     async def _execute(self, job: _Job) -> InvocationResult:
-        agent, refusal, parent_guard = await self._admit(job)
+        agent, refusal = await self._admit(job)
         if agent is None or refusal is not None:
             assert refusal is not None  # noqa: S101 - set with a missing agent
             return await self._finish(self._refusal(job, *refusal))
-        # One guard for the invocation (task-51.4): the handler stage and the
-        # model tools of the fallback share its call counter.
-        start_invocation(agent.id, agent.definition, parent=parent_guard)
         # The trace shows the merged data that the head ran with.
         merged = (job.request, job.order) if job.parts else None
         await self._db().run(
             lambda c: store.mark_running(c, job.id, agent.version, merged)
         )
-        job.parent_guard_run = parent_guard
         return await self.harnesses.of(agent).run(_JobRun(self, job))
 
     async def _peer_refusal(
@@ -1123,7 +1052,7 @@ class RouterComponent:
     ) -> tuple[str, str] | None:
         """The refusal of a peer message at its start, or ``None``.
 
-        The sender must still be a live top-level agent that is on, with the
+        The sender must still be a live agent that is on, with the
         peer group, and both current cores must still allow the link.
         """
         block = request.caller.get(PEER_KEY)
@@ -1136,40 +1065,6 @@ class RouterComponent:
             return refusal
         return link_refusal(sender, receiver)
 
-    async def _sub_agent_guard(
-        self, agent: Agent, job: _Job
-    ) -> tuple[tuple[str, str] | None, InvocationGuard | None]:
-        """The refusal of a sub-agent invocation, or the guard of its parent.
-
-        The refusal codes: ``parent_not_found`` (an ancestor is deleted),
-        ``parent_off`` (an ancestor is turned off) and ``exceeds_parent``
-        (the core passes the current core of an ancestor, for example after
-        the user narrowed the parent). The parent guard is the live guard of
-        the waiting parent invocation, else check-only guards built from the
-        current cores of the ancestors.
-        """
-        try:
-            chain = await self._agents().ancestors(agent.id)
-        except AgentNotFoundError as err:
-            return (PARENT_NOT_FOUND, str(err)), None
-        if not chain:
-            return (PARENT_NOT_FOUND, "the parent of the sub-agent is deleted"), None
-        if off := next((a for a in chain if not a.enabled), None):
-            return (PARENT_OFF, f"the ancestor {off.name!r} is turned off"), None
-        errors = ancestor_errors(chain, agent.definition)
-        if errors:
-            first = errors[0]
-            path = ".".join(str(p) for p in first["loc"])
-            message = (
-                f"the core of the sub-agent passes the core of an ancestor "
-                f"({path}: {first['msg']}); the parent or the user must narrow it"
-            )
-            return (EXCEEDS_PARENT, message), None
-        live = job.parent_guard
-        if live is not None and live.agent_id == chain[0].id:
-            return None, live
-        return None, ancestor_guards([(a.id, a.definition) for a in chain])
-
     # ------------------------------------------------------------ results
 
     def _result(self, job: _Job, status: Any, **fields: Any) -> InvocationResult:
@@ -1179,7 +1074,6 @@ class RouterComponent:
             agent_id=job.request.agent_id,
             status=status,
             agent_version=None if agent is None else agent.version,
-            parent_agent_id=job.parent_agent_id,
             source=job.request.source,
             **fields,
         )

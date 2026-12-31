@@ -82,9 +82,6 @@ const STATE: MachineState = {
     port({ name: "data", mode: "api", port: 9002, peers: true }),
     port({ name: "shut", mode: "api", port: 9003, peers: false }),
   ],
-  sub_agents: [
-    { id: "b".repeat(32), name: "Reader", enabled: true, cost_today_usd: 0.5 },
-  ],
 };
 
 const RECORDS = [
@@ -292,10 +289,6 @@ describe("/status (TASK-210.25)", () => {
       "dataapiopen to agentslistens:9002",
       "shutapilistens:9003",
     ]);
-    expect(panel.getByRole("link", { name: "Reader" })).toHaveAttribute(
-      "href",
-      expect.stringContaining("b".repeat(32)),
-    );
     // The command of a process is text of the machine.
     expect(
       panel.getByText('<img src=x onerror="boom()"> ⟨U+202E⟩txt'),

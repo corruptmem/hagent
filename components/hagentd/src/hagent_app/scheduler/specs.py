@@ -436,12 +436,7 @@ def _spec_message(err: ValidationError) -> str:
 
 
 def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    """Check a managed output spec (task-64). Sub-agents have no HA
-    entities, so they have no outputs."""
-    if ctx.agent.parent_agent_id is not None:
-        raise ScopeDeniedError(
-            "sub_agent", "a sub-agent has no HA entities, so it has no outputs"
-        )
+    """Check a managed output spec (task-64)."""
     try:
         checked = parse_output(spec)
     except ValidationError as err:
@@ -450,12 +445,7 @@ def _output_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
 
 
 def _device_spec(ctx: ToolContext, env: ToolEnv, spec: Spec) -> dict[str, Any]:
-    """Check a managed device spec (TASK-137). Sub-agents have no HA
-    entities, so they have no devices."""
-    if ctx.agent.parent_agent_id is not None:
-        raise ScopeDeniedError(
-            "sub_agent", "a sub-agent has no HA entities, so it has no devices"
-        )
+    """Check a managed device spec (TASK-137)."""
     try:
         checked = DeviceSpec.model_validate(spec)
     except ValidationError as err:

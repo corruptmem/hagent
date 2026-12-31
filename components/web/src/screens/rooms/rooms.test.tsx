@@ -150,13 +150,6 @@ function app({
               id,
               name,
             })),
-            {
-              ...makeAgent(),
-              definition: undefined,
-              id: "d".repeat(32),
-              name: "Child",
-              parent_agent_id: ADA,
-            },
           ],
         },
       };
@@ -414,8 +407,6 @@ describe("the list of rooms", () => {
     );
     const dialog = screen.getByRole("dialog", { name: "New room" });
     await userEvent.type(within(dialog).getByLabelText("Name"), "Hall");
-    // A sub-agent cannot be in a room.
-    expect(within(dialog).queryByLabelText("Child")).toBeNull();
     await userEvent.click(within(dialog).getByLabelText("Ada"));
     expect(within(dialog).queryByText(ROOMS_TEXT.grantNew)).toBeNull();
     await userEvent.click(within(dialog).getByLabelText("Cid"));

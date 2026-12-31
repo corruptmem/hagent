@@ -108,10 +108,7 @@ from zoneinfo import ZoneInfo
 
 import anyio
 
-# A module import, not a name import: guardrails.runtime imports the
-# providers package, which imports this module (an import cycle).
 from hagent_app.common.traces import TraceContext, current_trace, touch
-from hagent_app.guardrails import runtime as guardrails_runtime
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import UNKNOWN_AGENT_KIND
 from hagent_app.maintenance.gate import MaintenanceError, RunGate
@@ -444,9 +441,9 @@ class Meter:
         """Today's budgets and use of one agent (TASK-162), or ``None`` for
         an unknown or deleted agent.
 
-        The budgets are those of ``budget_state``: the agent with its
-        sub-agents, and the installation. The use sums the provider calls
-        of the same agents on the same budget day, so both agree.
+        The budgets are those of ``budget_state``: the agent and the
+        installation. The use sums the provider calls of the agent on the same
+        budget day, so both agree.
         """
         # One clock read: the use, both budgets and the reset time are of
         # the same day, also at midnight.
@@ -462,7 +459,8 @@ class Meter:
                 return None
             sums = ", ".join(f"COALESCE(SUM({k}), 0)" for k in _USE_TOKENS)
             row = conn.execute(
-                f"SELECT COUNT(*), {sums} FROM provider_calls WHERE budget_day = ? AND {_SUBTREE}",  # noqa: S608, E501 - fixed clauses
+                f"SELECT COUNT(*), {sums} FROM provider_calls"  # noqa: S608 - fixed
+                " WHERE budget_day = ? AND agent_id = ?",
                 (day, agent_id),
             ).fetchone()
             keys = ("model_calls", *_USE_TOKENS)
@@ -490,7 +488,7 @@ class Meter:
         unknown or deleted agent.
 
         The days and the sources sum the same calls as ``budget_state``: the
-        agent with its sub-agents, by budget day. One read gives all of them,
+        calls of the agent, by budget day. One read gives all of them,
         so the sources always add up to the spend of today.
         """
         now = self._clock()
@@ -509,8 +507,8 @@ class Meter:
             by_day = {
                 str(r[0]): (int(r[1]), int(r[2]))
                 for r in conn.execute(
-                    "SELECT budget_day, COUNT(*), SUM(cost_pusd) FROM provider_calls"  # noqa: S608 - fixed clauses
-                    f" WHERE budget_day BETWEEN ? AND ? AND {_SUBTREE}"
+                    "SELECT budget_day, COUNT(*), SUM(cost_pusd) FROM provider_calls"
+                    " WHERE budget_day BETWEEN ? AND ? AND agent_id = ?"
                     " GROUP BY budget_day",
                     (days[0], days[-1], agent_id),
                 )
@@ -524,15 +522,6 @@ class Meter:
                     for calls, cost in (by_day.get(d, (0, 0)),)
                 ],
                 "sources": _sources(conn, agent_id, days[-1], start.isoformat()),
-                # A deleted one counts while its spend is in the numbers.
-                "sub_agents": conn.execute(
-                    "SELECT 1 FROM agents WHERE parent_agent_id = ?"  # noqa: S608 - fixed clauses
-                    " AND deleted_at IS NULL UNION ALL"
-                    " SELECT 1 FROM provider_calls WHERE budget_day BETWEEN ? AND ?"
-                    f" AND agent_id != ? AND {_SUBTREE} LIMIT 1",
-                    (agent_id, days[0], days[-1], agent_id, agent_id),
-                ).fetchone()
-                is not None,
             }
 
         return await self._db.run(run)
@@ -542,8 +531,7 @@ class Meter:
         (TASK-182), for the agent list.
 
         Each agent budget is that of ``budget_state``, as in
-        ``usage_today``: the agent with its sub-agents, and the
-        reservations of the calls that run now.
+        ``usage_today``, with the reservations of the calls that run now.
         """
         now = self._clock()
         day = now.date().isoformat()
@@ -610,8 +598,7 @@ class Meter:
     async def _budgets(self, spec: CallSpec) -> list[tuple[str, int]]:
         """The payers of a call and their budgets, the harness last."""
         operator = current_operator.get()
-        # The agent and its ancestors (task-51.5): the spend of a sub-agent
-        # counts toward the budget of each ancestor too. Then the harness of
+        # The agent, then the harness of
         # the agent (TASK-208.4). A call of no agent pays from the harness
         # that it names (TASK-231.6).
         payers: list[str] = []
@@ -623,10 +610,7 @@ class Meter:
         else:
             agent_id = spec.agent_id
             if operator is None or operator.agent_id != agent_id:
-                payers = [
-                    agent_id,
-                    *await self._db.run(lambda c: _ancestors(c, agent_id)),
-                ]
+                payers = [agent_id]
             payers.append(await self.harness_payer_of(agent_id))
         return [(p, await self._budget_of(p)) for p in payers]
 
@@ -776,10 +760,8 @@ class Meter:
 
     async def payers(self, agent_id: str) -> list[str]:
         """The budgets that the calls of ``agent_id`` pay from: the agent,
-        each ancestor (the parent first), then the harness of the agent
-        (``harness_payer``, TASK-208.4)."""
-        ancestors = await self._db.run(lambda c: _ancestors(c, agent_id))
-        return [agent_id, *ancestors, await self.harness_payer_of(agent_id)]
+        then the harness of the agent (``harness_payer``, TASK-208.4)."""
+        return [agent_id, await self.harness_payer_of(agent_id)]
 
     async def agent_budget_left(self, agent_id: str) -> Decimal:
         """What ``agent_id`` can still spend today in USD: the lowest rest of
@@ -834,10 +816,8 @@ class Meter:
         """Reserve, run the block, then record the call. See the module docstring
         and ``reserve`` (``needed_pusd``).
 
-        Inside the handler stage, the guardrails of the core check the call
-        first (``guardrails/runtime.py``). A refused call raises
-        ``GuardrailError`` before the reservation and leaves no record. So does a
-        call in the maintenance mode (``MaintenanceError``).
+        A call in the maintenance mode raises ``MaintenanceError`` before the
+        reservation and leaves no record.
         """
         # The gate counts the call until its end: the maintenance mode waits for it.
         with self.gate.enter("model"):
@@ -848,14 +828,6 @@ class Meter:
     async def _call(
         self, spec: CallSpec, estimate: TokenUsage, needed_pusd: int | None
     ) -> AsyncIterator[MeteredCall]:
-        guardrails_runtime.check_call(
-            spec.call_type,
-            spec.provider,
-            spec.model,
-            price_provider=spec.price_provider,
-            estimate=estimate,
-            prices=self.prices,
-        )
         amount, priced = self.estimate(spec, estimate)
         reservation = await self.reserve(spec, amount, priced, needed_pusd)
         if self.gate.closed:
@@ -1184,29 +1156,6 @@ def _put_hold(
         )
 
 
-def _ancestors(conn: sqlite3.Connection, agent_id: str) -> list[str]:
-    """The IDs of the ancestors of a sub-agent, the parent first (task-51.5)."""
-    found: list[str] = []
-    current: str | None = agent_id
-    while current is not None:
-        row = conn.execute(
-            "SELECT parent_agent_id FROM agents WHERE id = ?", (current,)
-        ).fetchone()
-        current = None if row is None else row[0]
-        if current is None or current in found or current == agent_id:
-            break
-        found.append(current)
-    return found
-
-
-# The agent and every sub-agent below it, also deleted ones (task-51.5).
-_SUBTREE = (
-    "agent_id IN (WITH RECURSIVE tree(id) AS (SELECT ?"
-    " UNION SELECT a.id FROM agents a JOIN tree t ON a.parent_agent_id = t.id)"
-    " SELECT id FROM tree)"
-)
-
-
 # The token columns of the use of today (TASK-162).
 _USE_TOKENS = ("input_tokens", "cache_read_tokens", "output_tokens", "reasoning_tokens")
 
@@ -1221,7 +1170,6 @@ def _sources(
     """What made the spend of ``day`` (TASK-210.23), the highest cost first:
 
     - ``model``: one row for each model that the agent itself called.
-    - ``sub_agents``: each call of a sub-agent.
     - ``embeddings``: the embeddings of the agent itself.
     - ``home_assistant``: the HA calls since ``start``, the start of the day.
       HA costs nothing, so its cost is always 0.
@@ -1236,14 +1184,14 @@ def _sources(
             "cost_usd": float(from_pusd(int(r["cost"]))),
         }
         for r in conn.execute(
-            "SELECT CASE WHEN agent_id != ? THEN 'sub_agents'"  # noqa: S608 - fixed clauses
+            "SELECT CASE"
             " WHEN call_type = 'embedding' THEN 'embeddings' ELSE 'model' END AS kind,"
-            " CASE WHEN agent_id = ? AND call_type != 'embedding'"
+            " CASE WHEN call_type != 'embedding'"
             " THEN provider || '/' || model END AS name,"
             " COUNT(*) AS calls, SUM(cost_pusd) AS cost FROM provider_calls"
-            f" WHERE budget_day = ? AND {_SUBTREE}"
+            " WHERE budget_day = ? AND agent_id = ?"
             " GROUP BY 1, 2 ORDER BY cost DESC, calls DESC, name",
-            (agent_id, agent_id, day, agent_id),
+            (day, agent_id),
         )
     ]
     ha = conn.execute(
@@ -1271,9 +1219,6 @@ def _totals(conn: sqlite3.Connection, day: str, payer: str) -> tuple[int, int]:
     """Return (spent, reserved) in pico-USD of one payer: an agent, a
     harness (all agents of its kind, TASK-208.4, and the calls of no agent
     that name the kind, TASK-231.6).
-
-    The totals of an agent include its sub-agents at every depth, because
-    their spend counts toward its budget (task-51.5).
     """
     where, args = ("budget_day = ?", [day])
     kind = harness_kind(payer)
@@ -1285,7 +1230,7 @@ def _totals(conn: sqlite3.Connection, day: str, payer: str) -> tuple[int, int]:
         )
         args.extend([UNKNOWN_AGENT_KIND, kind])
     else:
-        where += " AND " + _SUBTREE
+        where += " AND agent_id = ?"
         args.append(payer)
     spent = conn.execute(
         f"SELECT COALESCE(SUM(cost_pusd), 0) FROM provider_calls WHERE {where}",  # noqa: S608 - fixed clauses

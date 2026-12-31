@@ -72,14 +72,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Instructions",
     help: "The fallback instructions: what the agent is for and how it must work, in plain text. The agent reads this text in each agent turn. The agent cannot change it. A change starts a new history epoch and queues one review turn. A history epoch is one part of the agent history. When an epoch starts, the summary model writes a summary of the old history, and that call costs money.",
   },
-  "guardrails.max_chain_depth": {
-    label: "Maximum handlers per call",
-    help: "The most handlers that run in one invocation. A handler whose match is false does not count. When the limit is reached, the next handlers do not run and the fallback gets the invocation, with the reason. 1 to 50.",
-  },
-  "guardrails.max_model_calls": {
-    label: "Maximum handler model calls per call",
-    help: "The most model calls that the handlers make in one invocation. Empty (the default): no limit for one invocation. The daily budget and the price limits of the allowed models still limit the cost. Each retry is a call. hagent refuses each call past the limit before it reaches the provider, and the handler fails with the reason. The fallback turn does not count. 0 to 100,000.",
-  },
   "guardrails.max_ha_changes": {
     label: "Maximum HA changes per minute",
     help: "Limit HA service changes and admin changes across all calls of this agent in 60 seconds. Reads do not count. Set the limit in Outputs. Empty turns it off. Zero blocks each change. Choose a value well above normal use.",
@@ -101,10 +93,6 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
     label: "Allowed output platforms (JSON)",
     help: 'The platforms that a new managed output or input may have, as a JSON list: "sensor", "binary_sensor", "event", "image" and "device_tracker" for outputs, "button", "select", "number", "text", "switch", "date", "time", "datetime", "climate" and "light" for inputs, "fan" and "todo" for both. An empty list (the default) permits each platform. hagent refuses a new output on another platform, and refuses such an input.',
     example: '["sensor"]',
-  },
-  "guardrails.sub_agent_depth": {
-    label: "Sub-agent depth",
-    help: "How deep the agent can nest sub-agents. 0: the agent cannot create sub-agents. 0 to 3. A depth of 1 or more needs a daily budget: the spend of the sub-agents counts toward it.",
   },
   "inputs.entities": {
     label: "Input entities",
@@ -144,7 +132,7 @@ export const DEFINITION_FIELDS: Record<string, FieldText> = {
   },
   "peers.send_to": {
     label: "Peers that it may message",
-    help: "The agents that this agent may send messages to. A message arrives only when the peer also accepts messages from this agent. A sub-agent is never a peer: only its parent talks to it. Turn on the peer tool group too.",
+    help: "The agents that this agent may send messages to. A message arrives only when the peer also accepts messages from this agent. Turn on the peer tool group too.",
   },
   "peers.accept_from": {
     label: "Peers that it accepts messages from",
@@ -757,7 +745,7 @@ export const SKILL_TEXT = {
   shared: "Shared",
   readOnly: "Agents cannot change this skill.",
   agentOwned:
-    "An agent wrote this skill. The agent and its sub-agents can load it. Promote it to share it with every agent.",
+    "An agent wrote this skill. The agent can load it. Promote it to share it with every agent.",
   promote: "Promote to shared",
   promoteConfirm:
     "Move this skill to the shared library? Every agent can then load it, and no agent can change it.",
@@ -910,7 +898,7 @@ export const TERMS = {
   },
   "invocation.source": {
     name: "Source",
-    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a time trigger of the agent that delivers to the code. event: an event trigger of the agent that delivers to the code. review: a trigger that delivers to the conversation, which always goes to the fallback (before TASK-160, the minimum wake-up). Older invocations use it for every review. system: an invocation that the app makes, such as the review after a change of instructions or a manual review. A review is a convention: its caller data has review.reason, and the handlers see it first. assist: an Assist conversation. chat: the Chat tab. test: the Test tab. parent: a message of a parent agent to its sub-agent. The value wake is from an agent of a removed kind.",
+    text: "What started the invocation. invoke: an automation called hagent.invoke. ai_task and ai_task_evaluate: an HA AI Task action. schedule: a time trigger of the agent. event: an event trigger of the agent. review: a review that a trigger or the operator started. system: an invocation that the app makes. assist: an Assist conversation. chat: the Chat tab. The values test and wake are from older releases.",
   },
   "invocation.path": {
     name: "Path",
@@ -1024,20 +1012,11 @@ export const NOTES = {
   rowRate: (rate: string) => `${rate} is not a price.`,
 } as const;
 
-/** Sub-agents (task-51.5): agents that a parent agent created. */
-export const SUB_AGENTS = {
-  mark: "Sub-agent",
-  title:
-    "A parent agent created this sub-agent and controls it with its tools. The sub-agent has its own core and history, under the guardrails of its parent: its core stays inside the parent's core, its spend counts toward the parent's budget, and its model calls count toward the parent's limits. It has no HA entities.",
-  treeLabel: (name: string) => `Sub-agents of ${name}`,
-  off: "Off",
-} as const;
-
 /** The budget column of the agent list (TASK-182). */
 export const BUDGET_TEXT = {
   header: "Budget today",
   title:
-    "The spend of today against the daily budget of the agent. The spend includes the sub-agents and the calls that run now. The day is the local day of HA.",
+    "The spend of today against the daily budget of the agent. The spend includes the calls that run now. The day is the local day of HA.",
   none: "No budget",
   noData: "–",
   label: (name: string, usedUsd: string, budgetUsd: string) =>
@@ -1049,7 +1028,6 @@ export const BUDGET_TEXT = {
 
 /** The toggletips of the /budget panel of a machine agent (TASK-231.9). */
 export const MACHINE_BUDGET_TEXT = {
-  week: "The agent with its sub-agents. /report shows the agent alone.",
   daily:
     "The budget of this agent for each local day, in USD. An empty field gives the default budget of the settings.",
 } as const;
@@ -1287,7 +1265,6 @@ export const MENTION_REASONS: Readonly<Record<string, string>> = {
   agent_off: "the agent was off",
   agent_not_found: "the agent no longer exists",
   peer_not_found: "an agent no longer exists",
-  peer_sub_agent: "a sub-agent talks only to its parent",
   peer_not_allowed: "no link from the sender to this agent",
   peer_not_accepted: "this agent does not accept messages of the sender",
   tool_off: "the sender may not message agents",
@@ -1308,9 +1285,6 @@ export const MENTION_REASONS: Readonly<Record<string, string>> = {
   cancelled: "a person or the app stopped it",
   busy: "the agent was busy",
   not_running: "the app was not ready",
-  parent_off: "the parent of the agent was off",
-  parent_not_found: "the parent of the agent no longer exists",
-  exceeds_parent: "the agent may do more than its parent",
   // The app stores these two in place of the first reason.
   fallback_error: "the agent could not answer",
   no_last_result: "the agent could not answer",
@@ -1333,10 +1307,6 @@ export const AGENTS_TEXT = {
   emptyText:
     "Give an agent a brief and a scope, and it looks after that part of your home.",
   emptyAction: "Create your first agent",
-  subAgentsGo: (n: number) =>
-    n === 1
-      ? "Its sub-agent is deleted too."
-      : `Its ${n} sub-agents are deleted too.`,
   costNoData: (name: string) => `Cost today of ${name}: no data`,
   noKind: "This install can run no agent kind.",
 } as const;

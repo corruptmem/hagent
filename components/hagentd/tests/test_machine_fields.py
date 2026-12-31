@@ -517,7 +517,6 @@ async def test_the_machine_path_reads_each_shown_field(env: Env, path: str) -> N
         "tool_results.summaries",
         "instructions",
         "models.chat.reasoning_effort",
-        "guardrails.max_model_calls",
         "knowledge",
         "tools.memory",
         # No /a2a yet: the machine cannot send to a peer.

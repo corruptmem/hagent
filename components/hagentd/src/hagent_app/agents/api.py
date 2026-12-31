@@ -40,7 +40,6 @@ _STATUS = {
     "version_not_found": 404,
     "name_conflict": 409,
     "version_conflict": 409,
-    "sub_agent_limit": 409,
     "definition_invalid": 422,
 }
 
@@ -61,7 +60,6 @@ def agent_json(agent: Agent) -> dict[str, Any]:
         "created_at": agent.created_at,
         "updated_at": agent.updated_at,
         "definition": agent.definition.to_data(),
-        "parent_agent_id": agent.parent_agent_id,
     }
 
 
@@ -349,7 +347,6 @@ class AgentsApi:
         agent = await self._service().stored(request.match_info["agent_id"])
         data = asdict(agent)
         text = data.pop("text")
-        del data["parent_agent_id"]
         try:
             data["definition"] = loads_strict(text)
         except ValueError, RecursionError:

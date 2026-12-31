@@ -84,9 +84,6 @@ class Values:
     async def origin_port(self, _agent: str) -> int | None:
         return 18000
 
-    async def sub_agents(self, _agent: str) -> list[dict[str, Any]]:
-        return []
-
     async def status(self, _agent: str, live: str) -> MachineStatus:
         self.live.append(live)
         return self.found
