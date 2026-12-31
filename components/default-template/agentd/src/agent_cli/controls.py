@@ -82,10 +82,19 @@ def _hint(key: str, row: Mapping[str, Any] | None, *, first: str = "") -> str:
     another model costs differently."""
     parts = [first, key.rpartition("/")[0]]
     price = (row or {}).get("price")
-    if isinstance(price, Mapping):
+    # Some models cost more above a size of the input, and ``price`` is the highest one.
+    # Most calls have the first tier. An older app sends no tiers.
+    tiers = (row or {}).get("price_tiers")
+    tiers = tiers if isinstance(tiers, list) else []
+    normal, above = tiers[0] if tiers else price, ""
+    if len(tiers) > 1 and isinstance(tiers[1], Mapping):
+        start = tiers[1].get("min_input_tokens")
+        above = f", more above {start // 1000}k" if isinstance(start, int) else ""
+    if isinstance(price, Mapping) and isinstance(normal, Mapping):
+        price = normal
         read, write = price.get("input"), price.get("output")
         if isinstance(read, int | float) and isinstance(write, int | float):
-            parts.append(f"${read:g} in, ${write:g} out per 1M tokens")
+            parts.append(f"${read:g} in, ${write:g} out per 1M tokens{above}")
     elif row is not None and "price" in row:
         parts.append("price not known")
     if cap := (row or {}).get("effort_cap"):

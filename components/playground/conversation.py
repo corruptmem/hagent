@@ -122,7 +122,20 @@ def head_of(request: Mapping[str, Any]) -> Json:
 
 
 def settings_of(request: Mapping[str, Any]) -> Json:
-    return {k: v for k, v in request.items() if k not in HISTORY}
+    """The settings of a call. An OpenAI request keeps the first effort of the chat, so
+    that the prompt cache stays. A later one is an item of the input, and the last one
+    applies."""
+    found = {k: v for k, v in request.items() if k not in HISTORY}
+    items = request.get("input")
+    for item in reversed(items if isinstance(items, list) else []):
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "configuration_update"
+            and isinstance(new := item.get("reasoning"), dict)
+        ):
+            found["reasoning"] = {**(found.get("reasoning") or {}), **new}
+            break
+    return found
 
 
 def same_form(value: Any) -> Any:

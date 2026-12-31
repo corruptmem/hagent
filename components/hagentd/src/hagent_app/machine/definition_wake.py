@@ -45,6 +45,9 @@ _SECTION = "machine"
 # the machine: the files and ``GET /self`` give the new value, and an agent that
 # waits for a budget reads ``GET /self`` (design-machine section 11.1).
 BUDGET = "budget"
+# The choices of the operator for the template. The program of the agent looks at
+# ``template.json`` by itself, so a change of them alone wakes nobody (TASK-297).
+TEMPLATE = "machine.template"
 
 
 def _field(path: str) -> str:
@@ -128,7 +131,8 @@ def put_wake(
             return False
         changed = changed_fields(conn, agent_id, mark, version, requests=False)
         fields = sorted(changed & WAKE_FIELDS)
-        if fields:
+        put = bool(fields) and fields != [TEMPLATE]
+        if put:
             event = {"event": EVENT, "version": version, "fields": fields}
             insert_item(
                 conn, agent_id, "wake", "app", "The definition changed", event, now=now
@@ -138,4 +142,4 @@ def put_wake(
             " ON CONFLICT (agent_id) DO UPDATE SET version = excluded.version",
             (agent_id, version),
         )
-        return bool(fields)
+        return put

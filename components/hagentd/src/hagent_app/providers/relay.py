@@ -143,7 +143,7 @@ from hagent_app.providers.meter import (
     harness_kind,
 )
 from hagent_app.providers.output_limits import most_output, output_limits
-from hagent_app.providers.prices import DECISIONS, TokenUsage
+from hagent_app.providers.prices import DECISIONS, Rates, TokenUsage
 from hagent_app.providers.provider_tools import ProviderAccess, problem
 from hagent_app.providers.retry import RetryPolicy
 
@@ -275,6 +275,15 @@ IN_FLIGHT_WAIT_SECONDS = 120.0
 # The wait checks each step that the program is still there.
 _PAUSE_STEP_SECONDS = 1.0
 _sleep = asyncio.sleep
+
+
+def _price_row(rates: Rates) -> dict[str, float]:
+    return {
+        "input": float(rates.input),
+        "cache_read": float(rates.cache_read_rate),
+        "cache_write": float(rates.cache_write_rate),
+        "output": float(rates.output),
+    }
 
 
 class RelayRefusal(Exception):  # noqa: N818 - a refusal, not a fault
@@ -986,14 +995,22 @@ class ModelRelay:
             rates = self._meter.prices.highest(provider, model)
         except PriceUnknownError:
             return None
-        if rates is None:
+        return None if rates is None else _price_row(rates)
+
+    def price_tiers(self, key: str) -> list[dict[str, float]] | None:
+        """The prices of the model ``key`` by the size of the input. Each one applies to
+        all tokens of a call with at least ``min_input_tokens``. The first one is the
+        normal price. ``None`` for an unknown price."""
+        provider, _, model = key.partition("/")
+        try:
+            tiers = self._meter.prices.tiers(provider, model)
+        except PriceUnknownError:
             return None
-        return {
-            "input": float(rates.input),
-            "cache_read": float(rates.cache_read_rate),
-            "cache_write": float(rates.cache_write_rate),
-            "output": float(rates.output),
-        }
+        if tiers is None:
+            return None
+        return [
+            {"min_input_tokens": t.min_input_tokens, **_price_row(t)} for t in tiers
+        ]
 
     def context_window(self, key: str) -> int | None:
         """The most tokens that a call of the model ``key`` can have, or ``None`` when

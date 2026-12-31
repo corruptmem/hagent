@@ -10,6 +10,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 import httpx2
@@ -328,6 +329,7 @@ async def test_permissions_show_the_same_models_as_the_channel(
         "problem_code": None,
         "callable": True,
         "price": relay.price(MODEL),
+        "price_tiers": relay.price_tiers(MODEL),
         "named": True,
         "released": None,
         "retired": False,
@@ -935,6 +937,39 @@ async def test_a_row_has_the_price_of_its_model(
     prices = {row["key"]: row["price"] for row in rows}
     assert prices[MODEL] == price
     assert prices["openai/no-such-model"] is None
+
+
+async def test_a_row_has_the_tiers_of_a_price(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-297: the highest price made the meter of the agent show twice the cost. The
+    agent counts the same file (``test_spending.py`` of the default agent)."""
+    env, _, providers = calls
+    known = json.loads(
+        (Path(__file__).parent / "fixtures/tiered_price.json").read_text()
+    )
+    key = known["key"]
+    provider, _, model = key.partition("/")
+    prices = providers.meter.prices
+    prices.set_openrouter({model: known["openrouter"]}, "v")
+    relay = env.machine._model_relay()
+    assert relay is not None
+    allowed = (key, MODEL, "openai/no-such-model")
+    monkeypatch.setattr(relay, "_allowed", lambda _kind: allowed)
+    agent = await env.machine_agent()
+    listed = (await env.machine.model_facts(agent, spent=False))["allowed_models"]
+    rows = {row["key"]: row for row in listed}
+    assert rows[key]["price"] == known["price"]
+    assert rows[key]["price_tiers"] == known["price_tiers"]
+    # With one price, there is one tier.
+    assert rows[MODEL]["price_tiers"] == [
+        {"min_input_tokens": 0, **rows[MODEL]["price"]}
+    ]
+    assert rows["openai/no-such-model"]["price_tiers"] is None
+    for call in known["calls"]:
+        tokens = {name: n for name, n in call.items() if name != "usd"}
+        cost = prices.cost(provider, model, TokenUsage(**tokens)).usd
+        assert float(cost) == pytest.approx(call["usd"])
 
 
 async def test_a_row_has_the_context_window_of_its_model(

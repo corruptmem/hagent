@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -88,7 +89,8 @@ def _git(folder: Path, *args: str, data: bytes | None = None) -> bytes:
         env=env,
         input=data,
         capture_output=True,
-        timeout=60,
+        # Only a guard against a hang: a busy host needs more than a minute.
+        timeout=180,
         check=False,
     )
     if done.returncode:
@@ -1676,17 +1678,25 @@ async def test_a_reader_that_stops_gives_its_place_back(
 async def test_a_steady_slow_reader_gets_all(
     out: Git, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A proxy reads all the time at twice the smallest speed."""
-    monkeypatch.setattr(git_http, "SLOW_SECONDS", 1.0)
-    monkeypatch.setattr(git_http, "MIN_SPEED", MIB // 2)
+    """A proxy reads all the time at twice the smallest speed. It needs more
+    than ``SLOW_SECONDS`` in total, so only its speed saves it. A stall of the
+    host shorter than ``SLOW_SECONDS`` does not stop it."""
+    monkeypatch.setattr(git_http, "SLOW_SECONDS", 4.0)
+    monkeypatch.setattr(git_http, "MIN_SPEED", MIB // 4)
     agent = await out.agent()
-    await commit(out.source(agent), "large", os.urandom(12 * MIB))
+    await commit(out.source(agent), "large", os.urandom(6 * MIB))
     await out.mirror(agent)
     program = await out.program(agent)
     base = out.api.make_url("/")
 
     async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        source, sink = await asyncio.open_connection(base.host, base.port, limit=8192)
+        # A small receive buffer: the app waits for this reader, and does not
+        # put some MB in the buffers of the connection at once.
+        near = socket.socket()
+        near.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+        near.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(near, (base.host, base.port))
+        source, sink = await asyncio.open_connection(sock=near, limit=8192)
 
         async def up() -> None:
             while data := await reader.read(65_536):
@@ -1694,13 +1704,14 @@ async def test_a_steady_slow_reader_gets_all(
             sink.close()
 
         async def down() -> None:
-            start, done = time.monotonic(), 0
+            due = time.monotonic()
             while data := await source.read(8192):
                 writer.write(data)
                 await writer.drain()
-                done += len(data)
-                late = done / MIB - (time.monotonic() - start)
-                await asyncio.sleep(max(0.0, late))
+                # The pace runs from read to read, with 0.5 s to catch up at
+                # most. So the time in which git makes the pack earns no burst.
+                due = max(due, time.monotonic() - 0.5) + len(data) / (MIB // 2)
+                await asyncio.sleep(max(0.0, due - time.monotonic()))
             writer.close()
 
         await asyncio.gather(up(), down(), return_exceptions=True)

@@ -73,6 +73,17 @@ def test_a_skill_is_short_and_names_only_files_that_exist(name: str) -> None:
         assert (SKILLS / file).is_file(), file
 
 
+@pytest.mark.parametrize("name", BUILT_IN)
+def test_no_skill_names_another_one(name: str) -> None:
+    """The operator can switch the other one off. The agent then loaded it, or read its
+    files (TASK-297)."""
+    others = [other for other in BUILT_IN if other != name]
+    for file in sorted((SKILLS / name).rglob("*")):
+        if file.is_file() and file.suffix in {".md", ".py", ".sh"}:
+            text = file.read_text()
+            assert not [other for other in others if other in text], file
+
+
 def test_the_instructions_name_no_skill() -> None:
     """The operator can switch each one off. The program adds the ones that are on."""
     text = INSTRUCTIONS.read_text()
@@ -270,13 +281,39 @@ async def test_the_agent_hears_only_of_the_skills_that_are_on(
     text = await _instructions(settings, fake)
     assert f"\n- `{off}`: " not in text
     assert all(f"\n- `{name}`: " in text for name in on)
+    assert f"switched off: `{off}`. Do not load them" in " ".join(text.split())
+    assert text.count(off) == 1
 
     _choose(settings.metadata, skills=dict.fromkeys(BUILT_IN, False))
     text = await _instructions(settings, fake)
     assert "Never bind a service" in " ".join(text.split())
     assert "load_capability" not in text
-    assert "# Your skills" not in text
-    assert not [name for name in BUILT_IN if name in text]
+    assert "\n- `" not in text.partition("# Your skills")[2]
+    assert all(text.count(name) == 1 for name in BUILT_IN)
+
+
+async def test_a_refused_load_shows_as_one_in_the_steps(
+    settings: Settings, tmp_path: Path
+) -> None:
+    own = tmp_path / "own"
+    _skill(own, "one")
+    _skill(own, "two")
+    _choose(settings.metadata, skills={"two": False})
+    settings = replace(settings, skills=own)
+
+    calls = iter(["two", "one"])
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        name = next(calls, None)
+        return {"load_capability": {"id": name}} if name else "Done."
+
+    fake = FakeChannel()
+    await _do(settings, fake, script, fake.put("message", {"text": "Hi."}))
+    steps = [m["text"] for m in fake.posted("step")]
+    assert steps == [
+        "Did not load the skill two",
+        "Read the skill one",
+    ]
 
 
 async def test_a_skill_of_hagent_replaces_one_of_the_template(

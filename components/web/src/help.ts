@@ -796,13 +796,14 @@ export const SKILL_FINDER = {
 /** The skills and the settings of the template of a machine (TASK-297.1). */
 export const TEMPLATE_TEXT = {
   skills: "Skills of the template",
-  skillsNote: "These skills are part of the machine image.",
+  skillsNote:
+    "These skills are part of the machine image. The agent does not load a skill that is off. Its files stay in the machine, so this is no hard limit.",
   settings: "Settings of the template",
   from: (name: string) =>
-    `${name} offers these settings. A change needs no restart of the machine.`,
+    `${name} offers these settings. The agent uses a new value after its present turn. The machine does not restart.`,
   noSettings: "The machine image of this agent offers no settings.",
   default: "default",
-  agentChooses: "The template decides",
+  agentChooses: "Automatic",
   notAvailable: " (not available)",
   range: (min: number | null, max: number | null, value: number | null) => {
     const limits =

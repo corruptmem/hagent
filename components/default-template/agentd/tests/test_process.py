@@ -108,8 +108,10 @@ def test_a_conversation_in_json(home: Home) -> None:
 
 
 def test_the_program_responds_during_a_long_command(home: Home) -> None:
-    """The parent asks for a signal each second. The turn works for longer, and its
-    command cannot see the address."""
+    """The parent asks for a signal each second. The turn runs a command of 8 s, and
+    that command cannot see the address. A command that stops the signals leaves a
+    gap of its 8 s. The limit of a gap is below that and far above the 0.25 s between
+    two signals, so a slow or busy host does not reach it."""
     address = home.folder / "signals"
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as signals:
         signals.bind(str(address))
@@ -131,8 +133,8 @@ def test_the_program_responds_during_a_long_command(home: Home) -> None:
                 times.append(time.monotonic())
         out, _ = process.communicate(timeout=LIMIT)
     assert out == "NOTIFY_SOCKET is empty\n"
-    assert times[-1] - times[0] > 2
-    assert max(b - a for a, b in pairwise(times)) < 1
+    assert times[-1] - times[0] > 7
+    assert max(b - a for a, b in pairwise(times)) < 6
 
 
 def test_a_closed_terminal_ends_the_program_in_order(home: Home) -> None:

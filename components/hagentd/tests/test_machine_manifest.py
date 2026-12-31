@@ -358,20 +358,20 @@ async def test_a_server_fault_does_not_hide_a_manifest(api: Api) -> None:
 
 
 @pytest.mark.parametrize(
-    ("data", "code"),
+    ("data", "code", "text"),
     [
-        (_bytes(manifest=2), "manifest_invalid"),
-        (_setting(type="html"), "manifest_invalid"),
-        (b"x" * 70_000, "too_large"),
+        (_bytes(manifest=2), "manifest_invalid", "This image cannot be used: "),
+        (_setting(type="html"), "manifest_invalid", "The cause: settings.0"),
+        (b"x" * 70_000, "too_large", "the manifest of the image"),
     ],
 )
 async def test_a_bad_manifest_stops_the_check_and_the_create(
-    api: Api, data: bytes, code: str
+    api: Api, data: bytes, code: str, text: str
 ) -> None:
     api.files.manifests["v1.0.0"] = data
     status, found = await _shown(api)
     assert (status, found["error"]["code"]) == (422, code)
-    assert "the manifest of the image" in found["error"]["message"]
+    assert text in found["error"]["message"]
     await _refused(api, code)
     assert api.files.downloads == []
 

@@ -41,7 +41,7 @@ Do it:
 - when many calls are still to come. An edit that removes a half pays for itself after
   about ten more calls.
 
-Do not do it:
+When the operator asks for it, do it at each size. Else do not do it:
 
 - when the turn is nearly at its end or `messages` is below about 20,000 tokens;
 - in small steps: one large edit is cheaper than five small ones, and a change near the end

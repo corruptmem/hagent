@@ -71,7 +71,7 @@ Never call the shell again and again to look if something is ready. Each look is
 | a longer command | let its end wake you, and end the turn (below) |
 | a file or a state, for up to 270 s | one call: `timeout 240 sh -c 'until [ -s FILE ]; do sleep 2; done'` |
 | a program in tmux, for up to 270 s | the program ends with `tmux wait-for -S done1`, and you run `timeout 240 tmux wait-for done1` |
-| a file or a state, for longer | a unit or a service that adds an item: skills `systemd-services` and `own-code` |
+| a file or a state, for longer | a path unit, a timer or a service of systemd that adds an item (`hagent-cli inbox add`) |
 | an answer of a person | end the turn. The answer starts a new one |
 
 ```sh

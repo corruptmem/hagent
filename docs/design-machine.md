@@ -1771,8 +1771,8 @@ it has no meter.
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}, "context_window": 400000, "named": true, "released": "2025-12-11", "retired": false},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null, "context_window": null, "named": false, "released": null, "retired": false}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}, "price_tiers": [{"min_input_tokens": 0, "input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}], "context_window": 400000, "named": true, "released": "2025-12-11", "retired": false},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null, "price_tiers": null, "context_window": null, "named": false, "released": null, "retired": false}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1826,8 +1826,16 @@ it has no meter.
   `price` gives the USD for one million tokens: `input`, `cache_read`,
   `cache_write` and `output`. Some models cost more above a size of the input.
   Then `price` gives the highest price, so a small request can cost less. It is
-  null when the app knows no price. With it, a program can hold a cost limit of
-  its own. The budget of hagent uses the exact cost of each call.
+  null when the app knows no price. With it, a program can reserve the cost of a call
+  before the call.
+  `price_tiers` (TASK-297) gives the price for each size of the input. The first entry is
+  the normal price, with `min_input_tokens` 0. Each later entry starts at its
+  `min_input_tokens`. The last entry that fits the input of a call applies to all tokens
+  of the call, also to the cached ones and to the output. The list has one entry when the
+  price does not change, and it is null when `price` is null. An older app does not send
+  it. An override can have a price for each cache lifetime. Then `cache_write` is the
+  highest one. The default agent counts its costs with `price_tiers`. The budget of hagent
+  uses the exact cost of each call.
   Three facts help a program to order the models (TASK-297.5). `named` is true
   for a literal entry of the setting. `released` is the release date from the
   OpenRouter list, also for the same model of OpenAI or Anthropic. It is null when
@@ -2912,15 +2920,16 @@ The definition view and the creation screen do not show it. No route of
 the channel gives it. A change of it wakes nobody (section 11.1).
 
 **Fields that wake the agent (TASK-210.34).** A change of a field of the
-table puts a `definition_changed` wake into the inbox, with four
-exceptions: `concurrency`, `on_failure`, `machine.notify_critical` and `budget`. Only the app
+table puts a `definition_changed` wake into the inbox, with five
+exceptions: `concurrency`, `on_failure`, `machine.notify_critical`, `budget` and
+`machine.template`. Only the app
 uses the first three. No route and no file of the machine shows their values, so
-the agent can do nothing with the wake. Section 11.1 tells why the budget wakes
-nobody. The harness also reads `result.type`. Each
+the agent can do nothing with the wake. Section 11.1 tells why the budget and the
+template wake nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
 wake. A change of `machine.egress` wakes the agent: it can then use the host.
 The wake names this field as `machine.egress`. The same is true for
-`machine.provider_tools` and `machine.template`.
+`machine.provider_tools`.
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
@@ -5497,6 +5506,12 @@ address also permits a private address (section 10.2).
   (TASK-210.34). An approved or
   partially approved harness request gives a `request_decision` item in
   its place (section 5.10).
+- **Change of the template choices alone (TASK-297).** A change of `machine.template`
+  makes a version of the machine, but it puts no wake. The app writes the new
+  `template.json` at once (section 3.6). The program of the agent looks at this file by
+  itself: the default agent reads the skills at each run and the settings between two
+  turns. A wake cost a model call for each switch. When another field changed too, the
+  wake names both fields.
 - **Change of the budget alone (TASK-210.23).** It makes no version of the
   machine and puts no wake. A version protects the files of the machine from a
   change of the work, and a budget changes no work. A wake costs a model call,
