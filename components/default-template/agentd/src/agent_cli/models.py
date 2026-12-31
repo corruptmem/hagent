@@ -440,16 +440,31 @@ def _named(message: ModelMessage) -> ModelMessage:
     return replace(message, parts=parts, provider_name=name)
 
 
-def portable(history: Sequence[ModelMessage], system: str) -> list[ModelMessage]:
-    """``history`` for a model of the provider ``system``. A tool call of another
-    provider can have an ID that this one refuses, for example ``functions.shell:0``. It
-    gets a new ID, always the same one. The answers of the same provider do not
-    change, so its prompt cache stays."""
+def _vendor(name: str | None) -> str:
+    """The company in the name of a model of OpenRouter, for example ``anthropic``.
+    The rest of the name can differ between a call and its answer."""
+    return (name or "").removeprefix(OPENROUTER).partition("/")[0].lstrip("~")
+
+
+def _same_maker(message: ModelResponse, model: Model) -> bool:
+    """True when the API behind ``model`` made the tool calls of ``message``. Behind
+    OpenRouter, each vendor has its own API."""
+    return message.provider_name == model.system and (
+        model.system != "openrouter"
+        or _vendor(message.model_name) == _vendor(model.model_name)
+    )
+
+
+def portable(history: Sequence[ModelMessage], model: Model) -> list[ModelMessage]:
+    """``history`` for ``model``. A tool call of another provider, or of another vendor
+    of OpenRouter, can have an ID that this one refuses, for example
+    ``functions.shell:0``. It gets a new ID, always the same one. The own answers of
+    the vendor do not change, so its prompt cache stays."""
     found = [_named(m) for m in history]
     new = {
         ident: f"call_{hashlib.sha256(ident.encode()).hexdigest()[:32]}"
         for m in found
-        if isinstance(m, ModelResponse) and m.provider_name != system
+        if isinstance(m, ModelResponse) and not _same_maker(m, model)
         for p in m.parts
         if (ident := getattr(p, "tool_call_id", None)) and not _CALL_ID.fullmatch(ident)
     }

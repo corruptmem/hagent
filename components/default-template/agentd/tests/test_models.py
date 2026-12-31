@@ -630,7 +630,10 @@ async def test_a_capped_claude_opus_4_5_gets_an_effort_and_a_budget(
         }
 
 
-@pytest.mark.parametrize("second", [OPENAI, ANTHROPIC])
+OTHER_VENDOR = "openrouter/anthropic/claude-sonnet-5.5"
+
+
+@pytest.mark.parametrize("second", [OPENAI, ANTHROPIC, OTHER_VENDOR])
 async def test_a_tool_call_of_another_provider_gets_an_id_that_each_one_takes(
     settings: Settings, second: str
 ) -> None:
@@ -645,16 +648,21 @@ async def test_a_tool_call_of_another_provider_gets_an_id_that_each_one_takes(
         ModelResponse(
             parts=[ToolCallPart("shell", {}, odd)],
             provider_name="openrouter",
-            model_name="v/kimi",
+            model_name="deepseek/deepseek-v4-1214",
         ),
         ModelRequest(parts=[ToolReturnPart("shell", "ok", odd)]),
-        ModelResponse(parts=[TextPart("Done.")], provider_name="openrouter"),
+        ModelResponse(
+            parts=[TextPart("Done.")],
+            provider_name="openrouter",
+            model_name="deepseek/deepseek-v4-1214",
+        ),
     ]
-    assert portable(history, "openrouter") == history
     provider = Provider()
     async with _models(settings, provider) as make:
         model = make(second)
-        found = portable(history, model.system)
+        # The same vendor, also when its answer has a longer name of the model.
+        assert portable(history, make(OPENROUTER)) == history
+        found = portable(history, model)
         await Agent(model, instructions="Help.", tools=[shell]).run(
             "More", message_history=found
         )
@@ -663,7 +671,7 @@ async def test_a_tool_call_of_another_provider_gets_an_id_that_each_one_takes(
     (ident,) = set(re.findall(r"call_[0-9a-f]{32}", text))
     assert text.count(ident) == 2
     # The same ID in each turn, so the prompt cache stays.
-    assert portable(history, model.system) == found == portable(found, model.system)
+    assert portable(history, model) == found == portable(found, model)
 
 
 async def test_an_answer_of_openrouter_is_not_one_of_openai(
@@ -672,6 +680,7 @@ async def test_an_answer_of_openrouter_is_not_one_of_openai(
     provider = Provider()
     async with _models(settings, provider) as make:
         names = {key: make(key).system for key in (OPENAI, OPENROUTER, ANTHROPIC)}
+        openai = make(OPENAI)
     assert names == {
         OPENAI: "openai",
         OPENROUTER: "openrouter",
@@ -685,7 +694,7 @@ async def test_an_answer_of_openrouter_is_not_one_of_openai(
         model_name="openai/gpt-6-luna",
     )
     own = replace(old, model_name="gpt-6-luna-2026-09-22")
-    fixed, same = portable([old, own], "openai")
+    fixed, same = portable([old, own], openai)
     assert isinstance(fixed, ModelResponse)
     assert fixed.provider_name == "openrouter"
     assert [getattr(p, "provider_name", "") for p in fixed.parts] == ["openrouter"] * 2

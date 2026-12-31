@@ -143,6 +143,13 @@ HISTORY_STAYS = (
     " earlier chat did not change. Choose another one in the message box, and send the"
     " message again."
 )
+# The same, but the provider refused a later call: tools of the turn can have run.
+WORK_STAYS = (
+    "The cause can be the model or the effort that you chose for this message. The"
+    " earlier chat did not change. But I already did a part of the work for this"
+    " message, and it stays done. Look at it before you send the message again with"
+    " another choice: else the same work can happen twice."
+)
 # The prompt of a turn that the history does not have, because the process died.
 LEARNED = (
     "[The {kind} {id}. The process stopped at the end of its turn {turn}, so this"
@@ -454,7 +461,7 @@ class Turns:
                 # with much tool output drops its own prompt.
                 pin(text).content,
                 output_type=output,
-                message_history=portable(history, model.system),
+                message_history=portable(history, model),
                 model=self._metered(
                     basis, turn.record.used, key, model, meter, alone=alone
                 ),
@@ -732,7 +739,7 @@ class Turns:
         failure = _failure(err)
         refused = _content_refused(err)
         if refused and chosen(turn.item):
-            failure = f"{failure} {HISTORY_STAYS}"
+            failure = f"{failure} {HISTORY_STAYS if unused else WORK_STAYS}"
         kept, lost, ending = run.messages, run.lost, failure
         if unused:
             # No call worked: the saved history stays.

@@ -2554,9 +2554,11 @@ options from `GET /self`. The model of the agent does not declare them.
   a different model with no notice.
 - A choice for one message never costs history. When the provider refuses the history
   with the chosen model or effort, the program does not try a shorter one. The
-  saved history stays, and the answer tells the operator to choose another one. A chosen
+  saved history stays, and the answer tells the operator to choose another one. When the
+  turn already did some work, the answer says that this work stays. A chosen
   model with a small context window does not lower the limit of the compaction. A
-  tool call of another provider gets an ID that each provider takes.
+  tool call of another provider, or of another vendor of OpenRouter, gets an ID that
+  each one takes.
 - The program looks at the models at its start, after each item and each 10
   minutes. It writes only a changed declaration.
 - The program keeps each other option. When the model of the agent declares an

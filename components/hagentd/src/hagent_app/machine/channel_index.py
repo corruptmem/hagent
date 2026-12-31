@@ -211,7 +211,8 @@ TEXTS: Mapping[str, str] = {
     "GET /messages/options": "The options of the message box that you declared.",
     "PUT /messages/options": (
         "Declare options of the message box: {options}. A choice: {value,"
-        " label, hint}; the hint is optional."
+        " label, hint}; the hint is optional. Query: if_version, the version that"
+        " you read; conflict when it changed."
     ),
     "GET /radio/scanners": "The Bluetooth scanners of HA, with device and area.",
     "GET /radio/devices": (

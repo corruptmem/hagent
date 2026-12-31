@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import suppress
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,7 +31,7 @@ from agent_cli.controls import EFFORT, MODEL, Controls, chosen, declaration, pic
 from agent_cli.history import History
 from agent_cli.models import NoModelError
 from agent_cli.settings import Settings
-from agent_cli.turns import HISTORY_STAYS
+from agent_cli.turns import HISTORY_STAYS, WORK_STAYS
 
 LUNA, TERRA, OPUS = "openai/gpt-6-luna", "openai/gpt-6.1-terra", "anthropic/claude-x"
 PRICE = {"input": 0.25, "cache_read": 0.03, "cache_write": 0.25, "output": 2.0}
@@ -459,6 +460,34 @@ async def test_a_choice_that_the_provider_refuses_keeps_the_whole_history(
     model = await _do(settings, fake, script, item)
     assert "Old question 0" in str(model.seen[0])
     assert fake.posted()[-1]["text"] == "Hello."
+
+
+@pytest.mark.parametrize("choice", [{MODEL: TERRA}, {EFFORT: "minimal"}])
+async def test_a_refusal_after_some_work_says_that_the_work_stays(
+    settings: Settings, tmp_path: Path, choice: dict[str, str]
+) -> None:
+    """A new try of the whole message can do the same work twice."""
+    old = _saved(settings)
+    fake = FakeChannel()
+    fake.facts |= _facts(_row(LUNA), _row(TERRA))
+    target = tmp_path / "work"
+    calls = 0
+
+    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"shell": {"command": f"# Work\necho done >> {target}"}}
+        return ModelHTTPError(400, "m", {"error": {"message": "too long"}})
+
+    item = fake.put("message", {"text": "Hi", "options": choice})
+    await _do(settings, fake, script, item)
+    assert target.read_text() == "done\n"
+    text = fake.posted()[-1]["text"]
+    assert "too long" in text
+    assert WORK_STAYS in text
+    assert HISTORY_STAYS not in text
+    assert History(main_folder(settings)).load()[: len(old)] == old
 
 
 async def test_a_small_model_for_one_message_cuts_no_history(
