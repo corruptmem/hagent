@@ -69,6 +69,9 @@ modules of another area.
   and the UI, and the WebSocket server for the integration link.
   HA Core uses aiohttp too.
 - **pydantic** validates agent definitions. Pydantic AI depends on it too.
+- **pydantic-ai-slim**, with no provider extra, supplies the model profiles of
+  the catalogue and the HTTP error type of the relay. The skill loader and the
+  skill scanner (`pydantic-ai-harness`) need it too.
 - **sqlite3** from the standard library holds the data. One worker thread
   owns the connection. Async code calls `await db.run(fn)`, where `fn`
   receives the connection. The connection uses `autocommit=True`. Use
@@ -483,17 +486,6 @@ in each invocation task. `Meter` writes it to
 `provider_calls.invocation_id` (migration `0601`). The router sums the cost
 when the invocation ends. Tasks that the invocation starts inherit the
 value.
-
-### Chat retries
-
-`RetryingChatModels` wraps each `MeteredModel` in a `RetryingModel`. The
-model calls of a machine agent go through the channel and do not use it. The SDK clients do not retry
-(`max_retries=0`). The router retries one model request, never a whole
-turn, because a turn can change HA before a request fails. Each attempt
-goes through the meter. Retryable errors: connection errors, timeouts,
-HTTP 429 and HTTP 5xx. A spent budget, a missing key, an unknown price, a
-spent quota and a rejected request are not retryable. Streamed requests
-are not retried.
 
 ### Options
 
@@ -1047,13 +1039,12 @@ the field and ignore it. Describe a new key in the option table of
 
 ## Providers and cost
 
-The `providers` package makes all model calls. It has one interface for
-each call type:
+The `providers` package makes all model calls:
 
 | Call type | Interface | Implementation |
 |---|---|---|
-| Chat | A Pydantic AI `Model` | `ProvidersComponent.chat_model(provider, model, agent_id=...)` returns a `MeteredModel` around `OpenAIResponsesModel` or `OpenRouterModel`. |
-| Decision | `DecisionClient.decide(request, agent_id=...)` | `DecisionAdapter`. It calls `POST /v1/decisions` (OpenAI) or `POST /api/alpha/decisions` (OpenRouter) directly. |
+| Chat | The model routes of the channel | `ModelRelay` (`providers/relay.py`). It checks the request of a machine and sends it to the provider. |
+| Decision | `ProvidersComponent.decisions.decide(request, agent_id=...)` | `DecisionAdapter`. It calls `POST /v1/decisions` (OpenAI) or `POST /api/alpha/decisions` (OpenRouter) directly. |
 
 `agent_id=None` charges a call to the installation only.
 
@@ -1081,27 +1072,18 @@ Rules:
 - A call with no known price fails with `PriceUnknownError` before any
   HTTP request. Set `unknown_price_reserve_usd` to reserve a fixed amount
   instead.
-- The adapters do not retry. They raise `ProviderHTTPError` with a
-  `retryable` flag. The runtime decides on retries.
-- Chat requests stream (TASK-76). `MeteredModel` with `stream=True` sends
-  a streamed request and reads it to the end, also for a caller that wants
-  one response. The SDK client of each chat model has the read timeout
-  (`chat_read_timeout_seconds`, default 120 s, connect 10 s), so it limits
-  each gap between chunks. Pydantic AI enforces `request_timeout` around
-  the whole request (`chat_request_timeout_seconds`, default 900 s).
-  `RetryingModel` enforces it around all its attempts and their waits and
-  does not retry it. It retries a stream only before the first event.
-  Native compaction (`HagentResponsesModel.compact_messages`) uses a copy
-  of the SDK client with the request limit as read timeout, under the same
-  deadline. Decisions do not stream and keep a 60 s read
-  timeout. For the cost of a failed stream, see the docstring of
-  `providers/chat.py`.
+- A failed call raises `ProviderHTTPError`. Only the relay sends a request
+  again, and only for an in-flight 402 of OpenRouter (`providers/retry.py`).
+- A streamed chat request has the read timeout `chat_read_timeout_seconds`
+  (default 120 s) between two chunks. An unstreamed one has 900 s. Decisions
+  do not stream and have a 60 s read timeout. For the cost of a failed call, see
+  `providers/errors.py`.
 - Code reads the keys through a `KeySource`. In the app it is the
   `SettingsKeySource` of the settings area: the key from the UI, then
   `HAGENT_OPENAI_API_KEY`, `HAGENT_OPENROUTER_API_KEY` and
   `HAGENT_ANTHROPIC_API_KEY`, then the
   `providers` section of `options.json`. A key goes only into the
-  `Authorization` header (Anthropic: as the SDK sends it) of a provider
+  `Authorization` header (Anthropic: `x-api-key`) of a provider
   request. Error texts pass through
   `redact`.
 - With a `SettingsComponent`, the budgets, the price overrides and

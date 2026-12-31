@@ -3,10 +3,8 @@
 ``ProvidersComponent`` builds the price table, the meter and the adapters on
 start. Other components use it for model calls:
 
-- ``chat_model(provider, model, agent_id=..., cache_lifetime=...,
-  reasoning_effort=...)`` returns a metered Pydantic AI chat model. It
-  sends streamed requests, with the read and request timeouts of the
-  config (TASK-76). A read timeout above the request limit is cut to the
+- ``relay()`` gives the relay of the model calls of the machines
+  (``relay.py``). A read timeout above the request limit is cut to the
   limit, with a warning at start.
 - ``cache_table`` is the prompt cache lifetime table (``cache.py``).
 - ``catalogue`` is the model catalogue (``catalogue.py``), and ``routes``
@@ -24,12 +22,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx2
 from aiohttp import web
 from genai_prices import UpdatePrices
-from pydantic_ai.settings import ModelSettings
 
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.maintenance.gate import RunGate
@@ -38,15 +35,12 @@ from hagent_app.providers.allowed_models import (
     ModelUnknownError,
     model_allowed,
 )
-from hagent_app.providers.anthropic_model import output_limit
-from hagent_app.providers.cache import NO_CACHE, CacheTable, no_cache_settings
+from hagent_app.providers.cache import CacheTable
 from hagent_app.providers.catalogue import ModelCatalogue
-from hagent_app.providers.chat import MeteredModel, build_chat_model
 from hagent_app.providers.config import (
     PROVIDERS,
     ConfigKeySource,
     KeySource,
-    Provider,
     ProvidersConfig,
 )
 from hagent_app.providers.credits import (
@@ -68,12 +62,6 @@ from hagent_app.providers.meter import (
 )
 from hagent_app.providers.openrouter_prices import load_facts, load_stored
 from hagent_app.providers.prices import PricedCost, PriceTable, TokenUsage
-from hagent_app.providers.reasoning import (
-    SummaryFallbackModel,
-    SummaryRefusals,
-    effort_applies,
-    reasoning_settings,
-)
 from hagent_app.providers.refresh import FIRST_CHECK_DELAY, ModelListRefresher
 from hagent_app.providers.relay import ModelRelay
 from hagent_app.providers.spend import DEFAULT_SPEND_DIFFERENCE_USD, SpendLedger
@@ -164,9 +152,6 @@ class ProvidersComponent:
         # before start; the OpenRouter part loads at start.
         self.catalogue = ModelCatalogue()
         self.cache_table = CacheTable(catalogue=self.catalogue)
-        self._default_cache_lifetime: str | None = None
-        # The chat models that refused a reasoning summary (``reasoning.py``).
-        self.summary_refusals = SummaryRefusals()
 
     async def start(self, ctx: AppContext) -> None:
         base = ctx.config.section("providers", ProvidersConfig)
@@ -316,12 +301,11 @@ class ProvidersComponent:
             self._spend_changed()
 
     def _set_cache(self, config: ProvidersConfig) -> None:
-        """Apply the cache lifetime settings."""
+        """Apply the cache lifetime overrides."""
         try:
             self.cache_table.set_overrides(config.cache_lifetime_overrides)
         except ValueError:
             _LOG.exception("the cache lifetime overrides are not valid")
-        self._default_cache_lifetime = config.default_cache_lifetime
 
     def _set_auto_update(self, enabled: bool) -> None:
         """Start or stop the genai-prices background update."""
@@ -538,184 +522,43 @@ class ProvidersComponent:
             decisions=lambda: self.decision_models,
         )
 
-    def chat_model(
-        self,
-        provider: Provider,
-        model: str,
-        *,
-        agent_id: str | None,
-        cache_lifetime: str | None = None,
-        reasoning_effort: str | None = None,
-    ) -> MeteredModel:
-        """A metered chat model. Charge its cost to ``agent_id``.
 
-        When ``cache_lifetime`` is ``None``, the default of the options
-        applies. A lifetime that the model
-        does not support is not sent: the call then uses the provider
-        default.
-
-        ``cache_lifetime`` ``NO_CACHE`` asks for no prompt cache at all
-        (``cache.no_cache_settings``, TASK-168).
-
-        ``reasoning_effort`` is the reasoning effort of the model reference
-        (``reasoning.py``). ``None`` sends nothing. The meter records the
-        effort and whether the request carries it.
-
-        Each request asks for a reasoning summary, and falls back to a
-        lower level when the provider refuses it (``reasoning.py``,
-        ``SummaryFallbackModel``).
-        """
-        if self._config is None or self._keys is None or self._client is None:
-            raise NotStartedError(self.name)
-        self.check_allowed(provider, model, agent_id)
-        entry = self.cache_table.entry(provider, model)
-        if cache_lifetime == NO_CACHE:
-            # TASK-168: no prompt cache, so no cache write and no lifetime
-            # for the meter.
-            use = None
-            cache_settings = no_cache_settings(entry)
-        else:
-            requested = cache_lifetime or self._default_cache_lifetime
-            use = self.cache_table.resolve(provider, model, requested)
-            cache_settings = self.cache_table.settings_for(provider, model, use)
-        if cache_lifetime not in (None, NO_CACHE) and (use is None or not use.sent):
-            _LOG.debug(
-                "%s:%s does not support the cache lifetime %s; "
-                "the call uses the provider default",
-                provider,
-                model,
-                cache_lifetime,
-            )
-        settings: dict[str, Any] = {
-            **cache_settings,
-            **reasoning_settings(reasoning_effort),
-            # Pydantic AI enforces ``request_timeout`` around the whole
-            # request (TASK-76). The read timeout is on the SDK client.
-            "request_timeout": self._config.chat_request_timeout_seconds,
-            **session_settings(provider, agent_id, model),
-            **routing_settings(
-                provider, model, enabled=self._config.openrouter_anthropic_first_party
-            ),
-        }
-        # TASK-195: an Anthropic request sends ``max_tokens``, and the meter
-        # reserves the same value. Without it, Pydantic AI sends the model
-        # maximum (128,000 for Claude 5.5), far above the reservation.
-        max_output_tokens = self._config.chat_max_output_tokens
-        compaction_max_output_tokens: int | None = None
-        if provider == "anthropic":
-            max_output_tokens = output_limit(
-                model, self._config.anthropic_max_output_tokens, reasoning_effort
-            )
-            settings["max_tokens"] = max_output_tokens
-            compaction_max_output_tokens = output_limit(
-                model, self._config.compaction_max_output_tokens, reasoning_effort
-            )
-        inner = build_chat_model(
-            provider,
-            model,
-            self._keys,
-            self._config,
-            self._client,
-            settings=cast("ModelSettings", settings) if settings else None,
-            read_timeout=chat_read_timeout(self._config),
-            compaction_timeout=self._config.chat_request_timeout_seconds,
-        )
-        return MeteredModel(
-            SummaryFallbackModel(
-                inner, provider=provider, refusals=self.summary_refusals
-            ),
-            self.meter,
-            provider=provider,
-            agent_id=agent_id,
-            max_output_tokens=max_output_tokens,
-            compaction_max_output_tokens=compaction_max_output_tokens,
-            cache=use,
-            cache_form=entry.form if entry is not None else None,
-            reasoning_effort=reasoning_effort,
-            reasoning_effort_sent=reasoning_effort is not None
-            and effort_applies(inner),
-            stream=True,
-            catalogue=self.catalogue,
-        )
-
-
-def session_settings(
-    provider: Provider, agent_id: str | None, model: str
-) -> dict[str, Any]:
-    """The OpenRouter session of the calls of an agent on one model (TASK-197).
-
-    OpenRouter serves a model such as ``anthropic/claude-opus-5.5`` from
-    more than one upstream provider. Each upstream has its own prompt
-    cache, and a thinking block of one upstream account is not usable on
-    another one. **Sticky routing** sends the later requests of a
-    conversation to the upstream of its first requests. Without a session,
-    the sticky key is a hash of the first system message and the first
-    other message, and stickiness starts only after a cache hit. The
-    session ``hagent-<agent ID>-<model>`` keeps one key for all calls of
-    the agent on that model from its first successful request. The model is
-    part of the key: the docs do not say that a session is per model, and a
-    judge or a helper on another model must not pin the chat model to its
-    upstream (TASK-197 review S2). The session does not stop a fallback to
-    another upstream when the sticky one fails. Other providers get
-    nothing."""
-    if provider != "openrouter" or not agent_id:
-        return {}
-    return {"extra_body": {"session_id": f"hagent-{agent_id}-{model}"}}
+# TASK-198: the OpenRouter slug of the first-party Anthropic API.
+ANTHROPIC_SLUG = "anthropic"
 
 
 def openrouter_pins(
     provider: str, agent_id: str, model: str, config: ProvidersConfig
 ) -> dict[str, Any]:
     """The body fields of a relayed OpenRouter call (design-machine section
-    5.1): the session of ``session_settings`` and the upstream route of
-    ``routing_settings``, as the request body names them."""
+    5.1): the session and the upstream route. Other providers get nothing.
+
+    **Session** (TASK-197). OpenRouter serves a model such as
+    ``anthropic/claude-opus-5.5`` from more than one upstream provider. Each
+    upstream has its own prompt cache, and a thinking block of one upstream
+    account is not usable on another one. **Sticky routing** sends the later
+    requests of a conversation to the upstream of its first requests. Without
+    a session, the sticky key is a hash of the first system message and the
+    first other message, and stickiness starts only after a cache hit. The
+    session ``hagent-<agent ID>-<model>`` keeps one key for all calls of the
+    agent on that model from its first successful request. The model is part
+    of the key: the docs do not say that a session is per model, and a helper
+    on another model must not pin the chat model to its upstream. The session
+    does not stop a fallback to another upstream when the sticky one fails.
+
+    **Route** (TASK-198). With ``openrouter_anthropic_first_party``, each call
+    of an ``anthropic/*`` model goes to the first-party Anthropic upstream
+    only, with no fallback: a failure of that upstream fails the call. Live
+    data showed cache losses between two calls with the same session on the
+    same upstream."""
     if provider != "openrouter":
         return {}
-    pins: dict[str, Any] = dict(
-        session_settings("openrouter", agent_id, model).get("extra_body", {})
-    )
-    route = routing_settings(
-        "openrouter", model, enabled=config.openrouter_anthropic_first_party
-    ).get("openrouter_provider")
-    if route is not None:
-        pins["provider"] = route
+    pins: dict[str, Any] = {}
+    if agent_id:
+        pins["session_id"] = f"hagent-{agent_id}-{model}"
+    if config.openrouter_anthropic_first_party and model.startswith("anthropic/"):
+        pins["provider"] = {"order": [ANTHROPIC_SLUG], "allow_fallbacks": False}
     return pins
-
-
-# TASK-198: the OpenRouter slug of the first-party Anthropic API.
-ANTHROPIC_SLUG = "anthropic"
-
-
-def routing_settings(
-    provider: Provider, model: str, *, enabled: bool
-) -> dict[str, Any]:
-    """The OpenRouter upstream routing of a chat model (TASK-198).
-
-    OpenRouter serves an ``anthropic/*`` model from more than one upstream
-    provider (for example the first-party Anthropic API, Amazon Bedrock and
-    Google Vertex). Each upstream has its own prompt cache. Live data showed
-    cache losses between two calls with the same session on the same
-    upstream. With ``enabled``, each call of an ``anthropic/*`` model on
-    OpenRouter goes to the first-party Anthropic upstream only, with no
-    fallback: a failure of that upstream fails the call.
-
-    The value is the Pydantic AI setting ``openrouter_provider``, which
-    Pydantic AI sends as ``provider`` in the request body, next to the
-    ``extra_body`` of ``session_settings``. It is a setting of the model.
-    Pydantic AI merges the settings of the model, the agent and the run
-    shallowly, so an ``openrouter_provider`` of an agent or of a run
-    replaces this value whole. Other models and other providers get
-    nothing."""
-    if not enabled or provider != "openrouter" or not model.startswith("anthropic/"):
-        return {}
-    return {
-        "openrouter_provider": {"order": [ANTHROPIC_SLUG], "allow_fallbacks": False}
-    }
-
-
-def chat_read_timeout(config: ProvidersConfig) -> float:
-    """The read timeout of the chat requests, at most the request limit."""
-    return min(config.chat_read_timeout_seconds, config.chat_request_timeout_seconds)
 
 
 def _definition_budgets(ctx: AppContext) -> BudgetLookup:

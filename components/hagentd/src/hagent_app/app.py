@@ -158,17 +158,11 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         PinsComponent,
     )
     from hagent_app.providers import ProvidersComponent  # noqa: PLC0415 - import cycle
-    from hagent_app.providers.chat_factory import (  # noqa: PLC0415 - import cycle
-        provider_chat_model,
-    )
     from hagent_app.rooms.api import RoomsApi  # noqa: PLC0415 - import cycle
     from hagent_app.rooms.component import (  # noqa: PLC0415 - import cycle
         RoomsComponent,
     )
-    from hagent_app.router import (  # noqa: PLC0415 - import cycle
-        RetryingChatModels,
-        RouterComponent,
-    )
+    from hagent_app.router import RouterComponent  # noqa: PLC0415 - import cycle
     from hagent_app.scheduler import SchedulerComponent  # noqa: PLC0415 - import cycle
     from hagent_app.settings import SettingsComponent  # noqa: PLC0415 - import cycle
     from hagent_app.skills.component import (  # noqa: PLC0415 - import cycle
@@ -244,11 +238,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # Messages between peer agents (task-55): the peer tools.
     peers = PeersComponent(agents)
     tools.peers = peers.service
-    # Chat models retry a failed request with backoff (design section 18).
-    models = RetryingChatModels(
-        lambda ref, agent_id: provider_chat_model(providers, ref, agent_id)
-    )
-    router = RouterComponent(models=models)
+    router = RouterComponent()
     # The output overview reads the required outputs through the harness of
     # each agent (TASK-220).
     outputs.harnesses = router.harnesses

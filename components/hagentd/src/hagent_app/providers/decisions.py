@@ -19,7 +19,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any
 
 from hagent_app.providers.config import Provider, ProvidersConfig
 from hagent_app.providers.errors import ProviderResponseError
@@ -193,15 +193,6 @@ class DecisionResult:
     usage: TokenUsage
     reported_cost_usd: Decimal | None = None
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
-
-
-class DecisionClient(Protocol):
-    """One interface for decision calls on both providers."""
-
-    async def decide(
-        self, request: DecisionRequest, *, agent_id: str | None
-    ) -> DecisionResult:
-        """Send the request. Charge the cost to ``agent_id``."""
 
 
 # Request builders

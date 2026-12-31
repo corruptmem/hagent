@@ -21,6 +21,8 @@ from hagent_app.providers import (
     YesNoQuestion,
 )
 from hagent_app.providers.config import ConfigKeySource
+from hagent_app.providers.meter import CallSpec
+from hagent_app.providers.prices import TokenUsage
 from helpers.fake_ha import FakeHA
 from helpers.fake_providers import (
     OPENAI_KEY,
@@ -35,7 +37,6 @@ from helpers.fake_providers import (
 )
 from helpers.providers_env import ProvidersEnv
 from helpers.wait import wait_until
-from pydantic_ai import Agent
 
 StartEnv = Callable[..., Awaitable[ProvidersEnv]]
 KEYS = (OPENAI_KEY, OPENROUTER_KEY)
@@ -50,11 +51,9 @@ def _assert_no_key(text: str) -> None:
 def _routes(fake: FakeProviders) -> None:
     fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
     fake.reply(openrouter_alpha("/decisions"), Reply("decision-openrouter"))
-    fake.reply(route("openai", "/responses"), Reply("chat-openai-stream"))
-    fake.reply(route("openrouter", "/chat/completions"), Reply("chat-openrouter"))
 
 
-async def _use_every_call_type(component: ProvidersComponent) -> None:
+async def _decide_on_both_providers(component: ProvidersComponent) -> None:
     for model in (
         DecisionModel("openai", "gpt-6-luna"),
         DecisionModel("openrouter", "typesafe/jev-1.14"),
@@ -62,13 +61,6 @@ async def _use_every_call_type(component: ProvidersComponent) -> None:
         await component.decisions.decide(
             DecisionRequest(model, VALUES, QUESTIONS), agent_id="a1"
         )
-    async with Agent(
-        component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    ).run_stream("hi") as result:
-        await result.get_output()
-    await Agent(
-        component.chat_model("openrouter", "openai/gpt-4o-mini", agent_id="a1")
-    ).run("hi")
 
 
 def test_reprs_hide_keys() -> None:
@@ -97,7 +89,7 @@ async def test_keys_absent_from_debug_logs_and_records(
     caplog.set_level(logging.DEBUG)
     env = await providers_env()
     _routes(env.fake)
-    await _use_every_call_type(env.component)
+    await _decide_on_both_providers(env.component)
 
     # The keys went to the providers, and only there.
     sent = {s.headers.get("authorization") for s in env.fake.seen}
@@ -110,7 +102,7 @@ async def test_keys_absent_from_debug_logs_and_records(
 
     # The DEBUG paths of the third-party HTTP clients ran.
     loggers = {r.name.split(".")[0] for r in caplog.records}
-    assert loggers & {"openai", "httpx2", "httpx"}, loggers
+    assert "httpx2" in loggers
     _assert_no_key(caplog.text)
     _assert_no_key(json.dumps(await env.calls()))
 
@@ -133,6 +125,13 @@ async def test_error_that_echoes_the_key_is_redacted(
     [row] = await env.calls()
     assert "[redacted]" in row["error"]
     _assert_no_key(row["error"])
+    # The meter also hides a key in an error that no adapter cleaned.
+    spec = CallSpec("a1", "openai", "chat", "gpt-4o-mini", "openai")
+    with pytest.raises(RuntimeError):
+        async with env.component.meter.call(spec, TokenUsage(input_tokens=1)):
+            raise RuntimeError(OPENAI_KEY)
+    row = (await env.calls())[-1]
+    assert row["error"] == "RuntimeError: [redacted]"
 
 
 async def test_keys_never_reach_ha(fake_ha: FakeHA, tmp_path: Path) -> None:
@@ -151,7 +150,7 @@ async def test_keys_never_reach_ha(fake_ha: FakeHA, tmp_path: Path) -> None:
     try:
         await ctx.ha.wait_connected()
         await wait_until(lambda: bool(fake_ha.commands_of("get_states")))
-        await _use_every_call_type(component)
+        await _decide_on_both_providers(component)
     finally:
         await app.stop()
     assert fake_ha.commands  # HA saw the app's own traffic

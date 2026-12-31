@@ -40,7 +40,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from hagent_app.providers.families import chat_capable, twin
 
@@ -48,7 +48,6 @@ if TYPE_CHECKING:
     from hagent_app.providers.catalogue import ModelCatalogue
 
 CacheLifetime = Literal["in_memory", "5m", "30m", "1h", "12h", "24h"]
-LIFETIMES: tuple[CacheLifetime, ...] = get_args(CacheLifetime)
 
 RequestForm = Literal["openai_ttl", "openai_retention", "anthropic_cache_control"]
 
@@ -66,25 +65,6 @@ FORM_PROVIDERS: Mapping[str, frozenset[str]] = {
     "anthropic_cache_control": frozenset({"openrouter", "anthropic"}),
 }
 
-LIFETIME_LABELS: Mapping[str, str] = {
-    "in_memory": "In memory (5 to 10 minutes)",
-    "5m": "5 minutes",
-    "30m": "30 minutes",
-    "1h": "1 hour",
-    "12h": "12 hours",
-    "24h": "24 hours",
-}
-# The length of each lifetime in seconds. "in_memory" keeps an entry for 5
-# to 10 minutes; the lower bound applies.
-LIFETIME_SECONDS: Mapping[str, int] = {
-    "in_memory": 300,
-    "5m": 300,
-    "30m": 1800,
-    "1h": 3600,
-    "12h": 43200,
-    "24h": 86400,
-}
-
 
 @dataclass(frozen=True, slots=True)
 class CacheEntry:
@@ -95,8 +75,7 @@ class CacheEntry:
     that names none, or ``None`` when it is not known or when such a
     request does not cache. ``default_needs_markers`` is true when the
     provider caches with the default only if the request has cache markers
-    (Anthropic: ``cache_control`` breakpoints, for example from the
-    ``Caching`` capability of an agent turn).
+    (Anthropic: ``cache_control`` breakpoints).
     """
 
     form: RequestForm
@@ -118,8 +97,6 @@ class CacheUse:
     lifetime: str
     sent: bool
     write_multiplier: Decimal | None = None
-    # A provider default that applies only to a request with cache markers.
-    needs_markers: bool = False
 
 
 def _entry(
@@ -312,96 +289,11 @@ def entry_from_data(key: str, raw: Mapping[str, Any]) -> CacheEntry:
     return CacheEntry(form, lifetimes, default, needs_markers)
 
 
-def entry_to_data(entry: CacheEntry) -> dict[str, Any]:
-    """The JSON form of ``entry``."""
-    return {
-        "form": entry.form,
-        "lifetimes": {k: float(v) for k, v in entry.lifetimes.items()},
-        "default": entry.default,
-        "default_needs_markers": entry.default_needs_markers,
-    }
-
-
-def price_effect(lifetime: str, multiplier: Decimal) -> str:
-    """A short text of the price effect, for example "12 hours: cache
-    writes cost 2.5x input"."""
-    label = LIFETIME_LABELS.get(lifetime, lifetime)
-    if multiplier == 1:
-        return f"{label}: no cache-write charge"
-    return f"{label}: cache writes cost {multiplier.normalize():f}x input"
-
-
-# The cache lifetime value that asks for no prompt cache (TASK-168). The
-# model factories pass it as ``cache_lifetime``. It is not a lifetime of the
-# table, and a definition cannot name it.
-NO_CACHE = "none"
-
-
-def no_cache_settings(entry: CacheEntry | None) -> dict[str, Any]:
-    """The Pydantic AI model settings of a request that writes no cache.
-
-    OpenAI GPT-5.6 and later (``openai_ttl``) cache each request at an
-    implicit breakpoint, and charge each write. ``mode`` ``explicit`` with
-    no instruction breakpoint and no ``CachePoint`` caches nothing. The
-    other forms write only at markers that the request asks for, or charge
-    no write (``openai_retention``), so they need no setting.
-    """
-    if entry is not None and entry.form == "openai_ttl":
-        return {
-            "openai_prompt_cache_options": {"mode": "explicit"},
-            "openai_cache_instructions": False,
-        }
-    return {}
-
-
-def request_settings(entry: CacheEntry, lifetime: str, provider: str) -> dict[str, Any]:
-    """The Pydantic AI model settings that send ``lifetime``.
-
-    The settings are provider-specific on purpose: the unified ``cache``
-    setting moves an unsupported value to a near lifetime. On OpenAI, a
-    provider-specific setting turns off the unified ``cache`` setting of the
-    ``Caching`` capability for the request, so the settings also ask for the
-    instruction breakpoint that the capability adds. Through OpenRouter, the
-    capability adds no breakpoint for OpenAI models, and no source confirms
-    that OpenRouter takes one, so only ``prompt_cache_options`` is sent.
-    The Anthropic form uses three of the four breakpoints that Anthropic
-    allows in one request.
-    """
-    if entry.form == "openai_ttl":
-        # mode "implicit" is the OpenAI default and what the Caching
-        # capability sends: OpenAI may also place its own breakpoint.
-        settings: dict[str, Any] = {
-            "openai_prompt_cache_options": {"mode": "implicit", "ttl": lifetime}
-        }
-        if provider == "openai":
-            settings["openai_cache_instructions"] = True
-        return settings
-    if entry.form == "openai_retention":
-        return {"openai_prompt_cache_retention": lifetime}
-    # anthropic_cache_control: a breakpoint after the tools, after the
-    # instructions and on the last message, each with the lifetime. The
-    # direct provider takes the Anthropic settings of Pydantic AI, as its
-    # unified ``cache`` setting maps them: automatic caching
-    # (``anthropic_cache``, a top-level ``cache_control``) for the messages.
-    if provider == "anthropic":
-        return {
-            "anthropic_cache_tool_definitions": lifetime,
-            "anthropic_cache_instructions": lifetime,
-            "anthropic_cache": lifetime,
-        }
-    return {
-        "openrouter_cache_tool_definitions": lifetime,
-        "openrouter_cache_instructions": lifetime,
-        "openrouter_cache_messages": lifetime,
-    }
-
-
 class CacheTable:
     """The lifetime table: the family rules with the overrides on top.
 
-    ``catalogue`` (set by the providers component) gives the models that
-    ``entries`` and ``to_data`` list. A family rule applies only to a model
-    that the catalogue lists (``in_catalogue``, TASK-156 AC #2). An override
+    A family rule applies only to a model that ``catalogue`` (set by the
+    providers component) lists (``in_catalogue``, TASK-156 AC #2). An override
     applies to each model.
     """
 
@@ -419,17 +311,6 @@ class CacheTable:
         self._overrides = {
             key: entry_from_data(key, raw) for key, raw in overrides.items()
         }
-
-    def entries(self) -> dict[str, CacheEntry]:
-        """The entry of each catalogue model that a rule covers, and each
-        override, keyed by ``"<provider>:<model>"``."""
-        out: dict[str, CacheEntry] = {}
-        if self.catalogue is not None:
-            for item in self.catalogue.entries():
-                entry = rule_entry(item.provider, item.model)
-                if entry is not None:
-                    out[f"{item.provider}:{item.model}"] = entry
-        return {**out, **self._overrides}
 
     def has_override(self, provider: str, model: str) -> bool:
         """True when ``cache_lifetime_overrides`` names the model."""
@@ -465,30 +346,6 @@ class CacheTable:
                 return True
         return False
 
-    def supported(self, provider: str, model: str) -> tuple[str, ...]:
-        """The lifetimes that a request to the model can name."""
-        entry = self.entry(provider, model)
-        return () if entry is None else tuple(entry.lifetimes)
-
-    def refusal(self, provider: str, model: str, lifetime: str | None) -> str | None:
-        """Why the model does not take ``lifetime``, or ``None`` if it does."""
-        if lifetime is None:
-            return None
-        supported = self.supported(provider, model)
-        if lifetime in supported:
-            return None
-        label = LIFETIME_LABELS.get(lifetime, lifetime)
-        if not supported:
-            return (
-                f"the cache lifetime {label} is not available: "
-                f"{provider}:{model} has no cache lifetime choice"
-            )
-        names = ", ".join(LIFETIME_LABELS.get(s, s) for s in supported)
-        return (
-            f"{provider}:{model} does not support the cache lifetime {label}. "
-            f"Choose one of: {names}, or the provider default"
-        )
-
     def resolve(
         self, provider: str, model: str, requested: str | None
     ) -> CacheUse | None:
@@ -496,9 +353,7 @@ class CacheTable:
 
         A requested lifetime that the model supports is sent. Otherwise the
         call uses the provider default: the result then names the default of
-        the entry, or is ``None`` when that is not known. A default that
-        needs cache markers has ``needs_markers`` set: the chat model keeps it
-        only for a request with markers (``chat.py``).
+        the entry, or is ``None`` when that is not known.
         """
         entry = self.entry(provider, model)
         if entry is None:
@@ -506,9 +361,7 @@ class CacheTable:
         if requested is not None and requested in entry.lifetimes:
             return CacheUse(requested, True, entry.lifetimes[requested])
         if entry.default is not None:
-            return CacheUse(
-                entry.default, False, needs_markers=entry.default_needs_markers
-            )
+            return CacheUse(entry.default, False)
         return None
 
     def of_request(
@@ -531,39 +384,3 @@ class CacheTable:
             return None
         rate = entry.lifetimes.get(mark, _ANTHROPIC.lifetimes[mark])
         return CacheUse(mark, True, rate)
-
-    def settings_for(
-        self, provider: str, model: str, use: CacheUse | None
-    ) -> dict[str, Any]:
-        """The model settings of a call with ``use`` (empty when nothing is sent)."""
-        entry = self.entry(provider, model)
-        if use is None or not use.sent or entry is None:
-            return {}
-        return request_settings(entry, use.lifetime, provider)
-
-    def to_data(self) -> dict[str, Any]:
-        """The JSON form of the effective table, for the management API.
-
-        Each model lists its lifetimes in display order, with the write
-        multiplier and the price effect text.
-        """
-        models: dict[str, Any] = {}
-        for key, entry in sorted(self.entries().items()):
-            models[key] = {
-                "form": entry.form,
-                "default": entry.default,
-                "default_needs_markers": entry.default_needs_markers,
-                "lifetimes": [
-                    {
-                        "id": lifetime,
-                        "write_multiplier": float(entry.lifetimes[lifetime]),
-                        "effect": price_effect(lifetime, entry.lifetimes[lifetime]),
-                    }
-                    for lifetime in LIFETIMES
-                    if lifetime in entry.lifetimes
-                ],
-            }
-        return {
-            "lifetimes": [{"id": k, "label": LIFETIME_LABELS[k]} for k in LIFETIMES],
-            "models": models,
-        }

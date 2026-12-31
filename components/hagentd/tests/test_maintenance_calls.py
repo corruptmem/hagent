@@ -11,9 +11,10 @@ from typing import Any
 
 import aiohttp
 import pytest
+from hagent_app.providers import DecisionModel, DecisionRequest
 from hagent_app.storage import transaction
+from helpers.fake_providers import QUESTIONS, VALUES
 from helpers.providers_env import ProvidersEnv
-from pydantic_ai import Agent
 from test_machine_ha import URL, Env, _auth, _result, _service_calls
 from test_machine_ha import env as env  # noqa: PLC0414 - the fixture
 
@@ -115,8 +116,8 @@ async def test_a_cancel_in_the_reservation_holds_no_budget(
             go.wait(20)
 
     monkeypatch.setattr(transaction, "__exit__", late)
-    chat = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    run = asyncio.create_task(Agent(chat).run("Colour?"))
+    request = DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS)
+    run = asyncio.create_task(env.component.decisions.decide(request, agent_id="a1"))
     assert await asyncio.to_thread(written.wait, 20)
     gate = env.component.gate
     gate.seal()

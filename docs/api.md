@@ -5136,25 +5136,21 @@ the app does not start. A person can sign in only at such an origin.
 
 ### Provider timeout options
 
-The `providers` section of the app options has these keys for the chat
-requests (TASK-76). Each chat request is a **streamed request**: the
-provider sends the reply in chunks as it makes them.
+The `providers` section of the app options has this key for the streamed model
+calls of a machine (TASK-76). In a **streamed request**, the provider sends the
+reply in chunks as it makes them.
 
 | Key | Default | Content |
 |---|---|---|
-| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout, and the runtime retries the request. The connect timeout is 10 s. A value above the request limit is cut to that limit, and the app logs a warning at start. The streamed model calls of a machine have the same limit. |
+| `chat_read_timeout_seconds` | `120` | The longest wait for the next chunk of a chat request, in seconds. A stream with no chunk for this time fails with a timeout. The connect timeout is 10 s. A value above the request limit is cut to that limit, and the app logs a warning at start. |
 
 The **request limit** is fixed at 900 s (TASK-82.1 removed the option
-`chat_request_timeout_seconds`). It is the longest time for one chat
-request. It includes all retries and the read of the whole reply. A request
-past this limit fails with `ModelRequestTimeout` and is not retried. A
-native compaction request (`/responses/compact`) does not stream: the
-request limit is its read timeout and its deadline. It is also the read timeout of an
-unstreamed model call of a machine. An old stored value of
-the removed option still loads, so that an upgrade does not fail.
+`chat_request_timeout_seconds`). It is the read timeout of an unstreamed model
+call of a machine. An old stored value of the removed option still loads, so
+that an upgrade does not fail.
 
 A failed call with no usage costs an estimate when the provider can have
-read it: a read timeout, a cancel or the request limit, before or after
+read it: a read timeout or a cancel, before or after
 the first chunk, a transport error after the send, or an error event
 inside an open stream (TASK-169, TASK-175). The estimate is the input of
 the reservation at the uncached input rate, plus the streamed output
@@ -5572,12 +5568,9 @@ gives 404 `invocation_not_found`.
   the fee of the search engine.
 - `stream` is the stream statistics of the call (TASK-110). It is `null`
   for calls outside the chat model and for calls from before this field.
-  `{"streamed": false}` marks an unstreamed call, for example a native
-  compaction. For a streamed call, also a failed one:
-  - `events` is the count of stream events (Pydantic AI events, not SSE
-    chunks) that the call received. 0 means that the stream never gave
-    output. For a model call of a machine (purpose `machine`), the
-    channel counts the SSE events with a `data:` line (TASK-210.4).
+  `{"streamed": false}` marks an unstreamed call. For a streamed call, also a failed one:
+  - `events` is the count of the server-sent events with a `data:` line
+    (TASK-210.4). 0 means that the stream never gave output.
   - `first_event_s` and `last_event_s` are the seconds from the call start
     to the first and the last event, or `null`.
   - `silent_s` is the seconds from the last event (or from the call start)
@@ -5591,10 +5584,8 @@ gives 404 `invocation_not_found`.
     `{"input_tokens", "output_tokens"}`, the token counts that the meter
     priced. `input_tokens` is the input of the reservation.
     `output_tokens` is `estimated_output_tokens`.
-- `reasoning_effort` gives the effort that the caller requested.
-  Pydantic AI can send the nearest level that the model accepts (for
-  example `minimal` as `low`). The UI labels it "Requested effort".
-  It is `null` when the call record has no requested effort.
+- `reasoning_effort` gives the requested effort of an old call. The UI labels it
+  "Requested effort". It is `null` for each new call.
   `reasoning_effort_sent` is true when the request carried the effort.
   A model without reasoning gets no effort.
 - The `cache_write` rate is the rate for the cache lifetime of the call:

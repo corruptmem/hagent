@@ -1,5 +1,5 @@
-"""The maintenance mode blocks each model call at the meter (TASK-288): the chat
-models, the decision models and the relay of the channel, for each payer."""
+"""The maintenance mode blocks each model call at the meter (TASK-288): the
+decision models and the relay of the channel, for each payer."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from hagent_app.maintenance import MaintenanceError
 from hagent_app.providers import DecisionModel, DecisionRequest
 from helpers.fake_providers import QUESTIONS, VALUES, Reply, route
 from helpers.providers_env import ProvidersEnv
-from pydantic_ai import Agent
 from test_machine_models import ANTHROPIC_MODEL, KEYS, Env
 from test_machine_models import make_env as make_env  # noqa: PLC0414 - the fixture
 
@@ -40,9 +39,6 @@ FAMILIES = {
 async def test_no_model_call_leaves_the_app(providers_env: StartEnv) -> None:
     env = await providers_env()
     env.component.gate.close()
-    chat = env.component.chat_model("openai", "gpt-4o-mini", agent_id="a1")
-    with pytest.raises(MaintenanceError):
-        await Agent(chat).run("Colour?")
     request = DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS)
     with pytest.raises(MaintenanceError):
         await env.component.decisions.decide(request, agent_id="a1")
@@ -52,8 +48,8 @@ async def test_no_model_call_leaves_the_app(providers_env: StartEnv) -> None:
     assert await env.reservations() == 0
     # The end of the mode opens the calls again.
     env.component.gate.open()
-    env.fake.reply(route("openai", "/responses"), Reply("chat-openai"))
-    await Agent(chat).run("Colour?")
+    env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
+    await env.component.decisions.decide(request, agent_id="a1")
     assert len(env.fake.seen) == 1
 
 

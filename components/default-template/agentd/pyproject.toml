@@ -60,12 +60,13 @@ files = [
     "tests",
     "../scenes",
     "../scenes/agent/hagent-cli",
+    "../image/manifest.py",
 ]
-mypy_path = ["src", "tests", "../scenes", "../scenes/tests"]
+mypy_path = ["src", "tests", "../image", "../scenes", "../scenes/tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
-pythonpath = ["src", "tests", "../scenes", "../scenes/tests"]
+pythonpath = ["src", "tests", "../image", "../scenes", "../scenes/tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

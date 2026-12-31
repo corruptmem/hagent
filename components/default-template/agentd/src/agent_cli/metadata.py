@@ -18,7 +18,7 @@ from pydantic_ai.messages import Authority
 from pydantic_ai_harness import Skills
 
 from agent_cli.journal import log_cause
-from agent_cli.template import switched_off, titles
+from agent_cli.options import switched_off, titles
 
 log = logging.getLogger(__name__)
 
