@@ -555,7 +555,7 @@ every default value.
 | `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256) and `disk_gib` (1 to 65536); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
-| `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
+| `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). `way` is `copy` (the app copies `main` from the machine) or `origin` (the app is the git origin of the repository, TASK-299.1, design-machine section 21.11). The data does not have the key with `copy`, the default. The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
 | `machine.template` | object | `{}` | TASK-297.1. What the operator chose for the template in the machine image: `{"skills": {"<name>": true}, "settings": {"<key>": <value>}}`. At most 50 entries each. A value is true or false, a number, a text of one line (at most 1,000 characters) or null. The manifest of the image has the names, the types and the defaults. A create refuses a choice that the manifest does not take (`definition_invalid` with the type `template_choice`). A later save does not check it; the machine then does not get this choice. The data of an agent with no choice does not have the key. Only the operator changes it. Design-machine section 3.5.1 has the rules. |
 | `skills` | list of skill references | `[]` | At most 20, each name once. A **skill reference** is `{"name": "<skill name>", "version": <integer> | null, "enabled": true | false}`. A `version` of `null` loads the current version. `enabled` is optional, with the default `true`. `false` keeps the skill in the list, but the agent does not get it (TASK-210.29). The app returns `enabled` only when it is `false`. The app gives the skills to the machine (see "Skills"). A save does not check that the skill exists. |
 
@@ -2700,6 +2700,11 @@ run.
 ```json
 {"repos": [{"name": "climate-agent", "path": "/srv/climate-agent",
   "registered_at": "2026-12-13T18:00:00+00:00",
+  "way": "origin",
+  "origin": {"address": "http://127.0.0.1:3180/git/climate-agent.git",
+   "fetched_at": "2026-12-13T18:05:00+00:00", "branches": 3, "skipped": 0,
+   "no_main": false, "other_history": null, "replaced": null, "replaced_at": null,
+   "error": null, "retry_at": null, "push_error": null, "push_error_at": null},
   "mirror": {"commit": "3f1c...", "mirrored_at": "2026-12-13T18:01:00+00:00",
    "machine_commit": "3f1c...", "seen_at": "2026-12-13T18:05:00+00:00",
    "diverged": false, "error": null, "retry_at": null},
@@ -2710,6 +2715,17 @@ run.
    "checked_at": "2026-12-13T18:01:03+00:00"}}]}
 ```
 
+- `path`: `null` when the machine gave no path. Then the app cannot copy.
+- `way`: how the commits get to the app, `copy` or `origin`.
+- `origin`: `null` with the way `copy`. `address`: the remote for git in the machine.
+  `skipped`: the branches of the remote that the app does not show (`program/...`).
+  `no_main`: the remote lost its `main`. `other_history`: `main` of a remote with another
+  history; the origin waits for `origin/accept`. `replaced`: the old `main` that the
+  remote replaced. `error`: the last fetch, and `push_error`: the last push of the agent,
+  as `<code>: <text>`. The codes: `remote_unreachable`, `remote_denied`, `remote_moved`
+  (a redirect), `remote_bad`, `too_large`, `other_history`, `push_off`, `public_remote`,
+  `public_check_failed`, `no_push_secret`, `push_secret_failed`, `push_refused` (for
+  example a protected branch), `git_failed` and `timeout`.
 - `mirror.commit`: `main` of the mirror, the commit that the push sends.
   `machine_commit`: `main` in the machine at the last read (`seen_at`).
 - `mirror.diverged`: `main` in the machine is no descendant of the mirror
@@ -2738,8 +2754,33 @@ route sets or shows a remote.
 `POST api/agents/{id}/machine/repos/{name}/sync`
 
 A sync now, also before `retry_at` of the copy and of the push. A public remote is
-checked again. 202 `{"queued": true}`, or 404
+checked again. With the way `origin`, a fetch from the remote now. When the remote lost its
+`main`, the app sends the last one. 202 `{"queued": true}`, or 404
 `not_found` with no such repository.
+
+`POST api/agents/{id}/machine/repos/{name}/origin/check`
+
+Compare `main` of the app with `main` of the remote before a change to the way `origin`
+(TASK-299.1). The app fetches from the remote and moves no branch. The answer can take
+minutes.
+
+```json
+{"history": "other", "store": "3f1c...", "remote": "9ab2..."}
+```
+
+- `same`: the remote has each commit of the app.
+- `send`: the app has more commits, and sends them after the change.
+- `other`: the histories differ, or the app may not push its commits. After the change, the
+  remote replaces `main` of the app. The origin waits for `origin/accept`.
+
+404 `not_found`, or 502 with a code of `origin.error`.
+
+`POST api/agents/{id}/machine/repos/{name}/origin/accept`
+
+The operator agrees that the remote replaces `main`. The body has `url`, the address of the remote, and `commit`,
+which is `remote` of the check or `other_history`. The answer counts until `main` of the app changes. 200 `{"accepted": true}`,
+400 `bad_request`, 404 `not_found`, or 409 `conflict` when the remote is another one now.
+Then check again.
 
 ### Files of a machine
 

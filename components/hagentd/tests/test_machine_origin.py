@@ -22,19 +22,22 @@ from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app.agents import store
+from aiohttp.test_utils import TestClient, TestServer
+from hagent_app.agents import AgentReader, store
 from hagent_app.agents.definition import (
     AgentDefinition,
     MachineRepoSettings,
     RemoteSettings,
 )
 from hagent_app.backup.gate import GIT_WRITES
+from hagent_app.http.server import HttpServer
 from hagent_app.machine import origin as origin_module
 from hagent_app.machine.browse import Reader
 from hagent_app.machine.channel import ChannelServer, ChannelServices
 from hagent_app.machine.client_dir import env_text
 from hagent_app.machine.mirror import Mirror
 from hagent_app.machine.origin import MARK, REPLACED, STAGE
+from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, RepoError, key_of
 from hagent_app.maintenance.gate import RunGate
 from hagent_app.repos.push import PushOptions
@@ -861,6 +864,40 @@ async def test_another_history_waits_for_the_operator(world: World) -> None:
     view = (await world.view())["origin"]
     assert (view["other_history"], view["replaced"]) == (None, ours)
     assert await world.github() == theirs
+
+
+async def test_the_management_routes(world: World) -> None:
+    await register(world)
+    await world.one.start()
+    (await world.one.git("push", "-q", "origin", "main")).ok()
+    world.host.add()
+    theirs = await world.person("first")
+    await world.set()
+    http = HttpServer(host="127.0.0.1", port=0)
+    parts = AgentReader(world.db), world.repos
+    http.add_routes(RepoApi(lambda: parts).routes())
+    base = f"/api/agents/{world.one.agent_id}/machine/repos/{REPO}/origin"
+    async with TestClient(TestServer(http.make_app())) as client:
+        found = await client.post(f"{base}/check")
+        assert (found.status, (await found.json())["history"]) == (200, "other")
+        url = world.host.url()
+        for body, status in (
+            ({"url": url}, 400),
+            ([], 400),
+            ({"url": url, "commit": ZERO}, 409),
+            ({"url": url, "commit": theirs}, 200),
+        ):
+            assert (await client.post(f"{base}/accept", json=body)).status == status
+        await world.repos.idle()
+        assert (await world.refs())["refs/heads/main"] == theirs
+        other = base.replace(f"/{REPO}/", "/other/")
+        assert (await client.post(f"{other}/check")).status == 404
+        world.host.down = True
+        found = await client.post(f"{base}/check")
+        assert found.status == 502
+        text = await found.text()
+        assert "remote_unreachable" in text
+        assert TOKEN not in text
 
 
 async def test_an_answer_before_the_change(world: World) -> None:

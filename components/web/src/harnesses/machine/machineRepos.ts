@@ -1,19 +1,24 @@
 /**
  * The data of the /repos panel (TASK-241.7): the answer of
  * `GET api/agents/{id}/machine/repos` and the change of the definition that
- * sets the remote of one repository.
+ * sets the remote or the way of one repository.
  */
 import type {
   AgentDefinition,
   AgentRemote,
   MachineRepoSettings,
+  RepoWay,
 } from "../../api/types";
 
 /** One repository of `GET api/agents/{id}/machine/repos`. */
 export interface MachineRepo {
   name: string;
-  path: string;
+  /** null: the machine gave no folder, so the app cannot copy. */
+  path: string | null;
   registered_at: string;
+  way: RepoWay;
+  /** null: the way is "copy". */
+  origin: RepoOrigin | null;
   mirror: {
     commit: string | null;
     mirrored_at: string | null;
@@ -34,18 +39,49 @@ export interface MachineRepo {
   };
 }
 
+/** The app as the git origin of a repository (TASK-299.1). */
+export interface RepoOrigin {
+  address: string;
+  fetched_at: string | null;
+  branches: number;
+  skipped: number;
+  no_main: boolean;
+  /** main of the remote, when it has another history and waits for the operator. */
+  other_history: string | null;
+  replaced: string | null;
+  replaced_at: string | null;
+  error: string | null;
+  retry_at: string | null;
+  push_error: string | null;
+  push_error_at: string | null;
+}
+
+/** The answer of `POST …/repos/{name}/origin/check`. */
+export interface OriginCheck {
+  history: "same" | "send" | "other";
+  store: string | null;
+  remote: string | null;
+}
+
 export const machineReposKey = (agentId: string) => ["machine-repos", agentId];
 
-/** The definition with the remote of one repository set or removed. */
-export function withRemote(
+/** The definition with new settings of one repository. `remote: null` removes
+ * the remote. A field that is not in `change` stays. */
+export function withRepo(
   definition: AgentDefinition,
   name: string,
-  remote: AgentRemote | null,
+  change: MachineRepoSettings,
 ): AgentDefinition {
+  const all = definition.machine.repos ?? {};
   const repos: Record<string, MachineRepoSettings> = Object.fromEntries(
-    Object.entries(definition.machine.repos ?? {}).filter(([n]) => n !== name),
+    Object.entries(all).filter(([n]) => n !== name),
   );
-  if (remote) repos[name] = { remote: { ...remote, url: remote.url.trim() } };
+  const { remote, way } = { ...all[name], ...change };
+  const next: MachineRepoSettings = {
+    ...(remote ? { remote: { ...remote, url: remote.url.trim() } } : {}),
+    ...(way === "origin" ? { way } : {}),
+  };
+  if (Object.keys(next).length > 0) repos[name] = next;
   const machine: AgentDefinition["machine"] = { ...definition.machine, repos };
   if (Object.keys(repos).length === 0) delete machine.repos;
   return { ...definition, machine };
