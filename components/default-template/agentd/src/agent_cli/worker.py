@@ -62,6 +62,7 @@ from agent_cli.channel import (
     ChannelUnavailableError,
     Item,
 )
+from agent_cli.controls import Controls
 from agent_cli.journal import log_cause
 from agent_cli.models import BlockedError, CallState
 from agent_cli.replies import PROMPT
@@ -157,7 +158,7 @@ class Worker:
     prompts. With ``one``, ``done`` is set after the first turn. Else it is set when no
     prompt can come any more and there is no inbox."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the parts of a worker
         self,
         channel: Channel,
         turns: Turns,
@@ -165,8 +166,10 @@ class Worker:
         *,
         one: bool = False,
         status: Status | None = None,
+        controls: Controls | None = None,
     ) -> None:
         self._channel = channel
+        self._controls = controls
         self._status = status
         # The turns that run, and the state and the text after the last one.
         self._busy = 0
@@ -233,6 +236,8 @@ class Worker:
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._chat_loop(group))
+                if self._controls is not None:
+                    group.create_task(self._controls.run())
                 if self._inbox is not None:
                     group.create_task(self._renew_loop())
                     group.create_task(self._park_loop())
@@ -564,6 +569,8 @@ class Worker:
             return
         old = item.id in self._ended
         await self._handle_item(item)
+        if self._controls is not None:
+            self._controls.look()
         if self._one and not old:
             self.done.set()
 

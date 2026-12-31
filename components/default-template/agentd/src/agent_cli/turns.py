@@ -52,6 +52,7 @@ from agent_cli.channel import (
     Item,
 )
 from agent_cli.check import must_read
+from agent_cli.controls import pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
 from agent_cli.files import attach_file
 from agent_cli.history import (
@@ -71,8 +72,6 @@ from agent_cli.models import (
     call_state,
     error_text,
     has_cap,
-    model_key,
-    reasoning_effort,
     run_settings,
 )
 from agent_cli.prompts import prompt
@@ -402,9 +401,8 @@ class Turns:
         *,
         output: Any,
     ) -> tuple[Any, list[ModelMessage]]:
-        key = model_key(self._settings, basis.facts)
+        key, effort = pick(self._settings, basis.facts, turn.item)
         model = self._models(key)
-        effort = reasoning_effort(self._settings, basis.facts)
         skills, levels, note = (
             await asyncio.to_thread(metadata.skills, self._settings.metadata)
             if self._main

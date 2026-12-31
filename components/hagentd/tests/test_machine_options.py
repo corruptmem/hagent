@@ -5,7 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from hagent_app.machine.options import MAX_HINT, OptionsError, check_declaration
+from hagent_app.machine.options import (
+    MAX_CHOICES,
+    MAX_HINT,
+    MAX_VALUE,
+    Declaration,
+    OptionsError,
+    check_declaration,
+)
 
 
 def _declaration(**choice: Any) -> dict[str, Any]:
@@ -64,3 +71,33 @@ def test_a_choice_takes_no_other_field() -> None:
     with pytest.raises(OptionsError) as refused:
         check_declaration(_declaration(icon="star"))
     assert refused.value.code == "bad_request"
+
+
+def _models(count: int, value: str = "openrouter/a/b-1.5:free-") -> dict[str, Any]:
+    choices = [{"value": f"{value}{n}", "label": f"M{n}"} for n in range(count)]
+    default = choices[0]["value"]
+    option = {"key": "m", "type": "choice", "label": "Model", "default": default}
+    return {"options": [{**option, "choices": choices}]}
+
+
+def test_a_list_of_models_fits() -> None:
+    """TASK-297.5: a model key is a value."""
+    (option,) = check_declaration(_models(MAX_CHOICES))
+    assert len(option["choices"]) == MAX_CHOICES
+    for wrong in (
+        _models(MAX_CHOICES + 1),
+        _models(2, "x" * MAX_VALUE),
+        _models(2, "a b"),
+        _models(2, "<b>"),
+        _models(2, "a\n"),
+    ):
+        with pytest.raises(OptionsError):
+            check_declaration(wrong)
+
+
+def test_a_value_that_is_gone_gets_a_clear_answer() -> None:
+    declared = Declaration(check_declaration(_models(2)), 1, None)
+    with pytest.raises(OptionsError) as refused:
+        declared.values({"m": "openai/gone"})
+    assert refused.value.code == "invalid_options"
+    assert "does not offer this value of Model any more" in refused.value.message

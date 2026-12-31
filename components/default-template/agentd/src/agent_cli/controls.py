@@ -1,0 +1,244 @@
+"""The controls of the default agent in the message box: the model and the effort.
+
+hagent draws the controls that an agent declares (message options). The value of each
+control comes with each operator message, in ``data.options`` of its inbox item.
+
+- The keys ``agentd_model`` and ``agentd_effort`` are the ones of this program. It keeps
+  each other option of the declaration: the model of the agent can declare its own ones.
+  An option ``model`` or ``effort`` of the model replaces the one of this program.
+- The first choice is ``DEFAULT``: the model and the effort that the agent uses with no
+  choice. So a change of the default needs no change of the choice.
+- The other choices are the models of ``GET /self`` that the agent can call now. A spent
+  budget does not hide a model.
+- A choice is for one turn. The app still checks each model call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
+
+from agent_cli.channel import Channel, ChannelError, Item, one_line
+from agent_cli.journal import log_cause
+from agent_cli.models import (
+    BUDGET_CODE,
+    THINKING_TOKENS,
+    NoModelError,
+    model_key,
+    reasoning_effort,
+)
+from agent_cli.settings import Settings
+
+log = logging.getLogger(__name__)
+
+MODEL = "agentd_model"
+EFFORT = "agentd_effort"
+OWN = frozenset({MODEL, EFFORT})
+DEFAULT = "default"
+# The limits of the app for a declaration.
+MAX_OPTIONS = 8
+MAX_CHOICES = 64
+MAX_LABEL = 40
+MAX_HINT = 80
+VALUE = re.compile(r"[A-Za-z0-9_./:@+-]{1,128}")
+# The efforts, the lowest first.
+EFFORTS = tuple(THINKING_TOKENS)
+# The program looks for a change after each item, and after this time.
+LOOK_SECONDS = 600.0
+CHOOSE = "Choose another model in the message box, and send the message again"
+
+
+def _rows(facts: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    listed = facts.get("allowed_models")
+    rows = listed if isinstance(listed, list) else []
+    return [r for r in rows if isinstance(r, Mapping) and r.get("key")]
+
+
+def _callable(row: Mapping[str, Any]) -> bool:
+    return bool(row.get("callable")) or row.get("problem_code") == BUDGET_CODE
+
+
+def _name(key: str) -> str:
+    """The short name of a model: the provider is in the hint."""
+    return one_line(key.rsplit("/", 1)[-1] or key, MAX_LABEL)
+
+
+def _hint(key: str, row: Mapping[str, Any] | None, *, first: str = "") -> str:
+    """The provider, the price and the effort cap. The price tells the operator that
+    another model costs differently."""
+    parts = [first, key.rpartition("/")[0]]
+    price = (row or {}).get("price")
+    if isinstance(price, Mapping):
+        read, write = price.get("input"), price.get("output")
+        if isinstance(read, int | float) and isinstance(write, int | float):
+            parts.append(f"${read:g} in, ${write:g} out per 1M tokens")
+    elif row is not None and "price" in row:
+        parts.append("price not known")
+    if cap := (row or {}).get("effort_cap"):
+        parts.append(f"effort to {cap}")
+    # The last parts matter more than the full name of the provider.
+    while len(" · ".join(filter(None, parts))) > MAX_HINT and len(parts[1]) > 1:
+        parts[1] = one_line(parts[1], len(parts[1]) - 1)
+    return one_line(" · ".join(filter(None, parts)), MAX_HINT)
+
+
+def _model_option(
+    settings: Settings, facts: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    rows = _rows(facts)
+    try:
+        present, works = model_key(settings, facts), True
+    except NoModelError:
+        present, works = settings.model, False
+        if not present and rows:
+            present = str(rows[0]["key"])
+    by_key = {str(r["key"]): r for r in rows}
+    first = "Default" if works else "Default, no call works now"
+    choices = [
+        {
+            "value": DEFAULT,
+            "label": _name(present) if present else "Default",
+            "hint": _hint(present, by_key.get(present), first=first),
+        }
+    ]
+    choices += [
+        {"value": key, "label": _name(key), "hint": _hint(key, row)}
+        for key, row in by_key.items()
+        if key != present and _callable(row) and VALUE.fullmatch(key)
+    ]
+    if len(choices) == 1:
+        return None
+    return {
+        "key": MODEL,
+        "type": "choice",
+        "label": "Model",
+        "default": DEFAULT,
+        "choices": choices[:MAX_CHOICES],
+    }
+
+
+def _effort_option(
+    settings: Settings, facts: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The efforts up to the highest cap of the models. ``pick`` keeps the cap of the
+    model of the turn."""
+    caps = [r.get("effort_cap") for r in _rows(facts) if _callable(r)]
+    if not caps:
+        return None
+    most = max(EFFORTS.index(c) if c in EFFORTS else len(EFFORTS) - 1 for c in caps)
+    present = reasoning_effort(settings, facts)
+    first = {"value": DEFAULT, "label": present.capitalize() if present else "Default"}
+    first["hint"] = "Default" if present else "The model decides"
+    choices = [first]
+    choices += [{"value": e, "label": e.capitalize()} for e in EFFORTS[: most + 1]]
+    choices[1]["hint"] = "Fast, few thinking tokens"
+    if len(choices) > 2:  # noqa: PLR2004 - more than one effort
+        choices[-1]["hint"] = "Slower, more thinking tokens"
+    return {
+        "key": EFFORT,
+        "type": "choice",
+        "label": "Effort",
+        "default": DEFAULT,
+        "choices": choices,
+    }
+
+
+def declaration(
+    settings: Settings, facts: Mapping[str, Any], now: Sequence[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The options to declare. ``now`` are the ones that the app has."""
+    others = [o for o in now if o.get("key") not in OWN]
+    taken = {o.get("key") for o in others}
+
+    def own() -> Iterator[dict[str, Any] | None]:
+        if "model" not in taken:
+            yield _model_option(settings, facts)
+        if "effort" not in taken:
+            yield _effort_option(settings, facts)
+
+    room = MAX_OPTIONS - len(others)
+    return [*[o for o in own() if o is not None][:room], *others]
+
+
+def pick(
+    settings: Settings, facts: Mapping[str, Any], item: Item
+) -> tuple[str, str | None]:
+    """The model and the effort of the turn of ``item``. Raise ``NoModelError`` with a
+    clear cause when the chosen model is not callable any more."""
+    options = item.data.get("options") if item.kind == "message" else None
+    options = options if isinstance(options, Mapping) else {}
+    key = options.get(MODEL) or DEFAULT
+    effort = options.get(EFFORT) or DEFAULT
+    if key == DEFAULT:
+        key = model_key(settings, facts)
+        if effort == DEFAULT:
+            return key, reasoning_effort(settings, facts)
+        present = None
+    else:
+        key = str(key)
+        # The effort of ``chat_model`` belongs to the default model only.
+        present = settings.effort if settings.effort in EFFORTS else None
+    row = next((r for r in _rows(facts) if r["key"] == key), None)
+    if options.get(MODEL, DEFAULT) != DEFAULT:
+        if row is None:
+            msg = f"the model {key} is not allowed any more. {CHOOSE}"
+            raise NoModelError(msg)
+        if not _callable(row):
+            cause = row.get("problem") or "the app gives no cause"
+            msg = f"the model {key} is not callable now: {cause}. {CHOOSE}"
+            raise NoModelError(msg)
+    if effort != DEFAULT:
+        if effort not in EFFORTS:
+            msg = f"unknown effort: {effort}"
+            raise NoModelError(msg)
+        present = str(effort)
+    cap = (row or {}).get("effort_cap")
+    if cap in EFFORTS and (
+        present not in EFFORTS or EFFORTS.index(present) > EFFORTS.index(cap)
+    ):
+        # The app refuses a call above the cap, and one that names no effort.
+        present = str(cap)
+    return key, present
+
+
+class Controls:
+    """Keeps the declaration in the app up to date, beside the turns."""
+
+    def __init__(self, channel: Channel, settings: Settings) -> None:
+        self._channel = channel
+        self._settings = settings
+        self._look = asyncio.Event()
+
+    def look(self) -> None:
+        """An item ended: the models or the options can have changed."""
+        self._look.set()
+
+    async def run(self) -> None:
+        """Run until the task is cancelled. A failure never stops the agent: an older
+        app has smaller limits, and the message box then has no such control."""
+        while True:
+            self._look.clear()
+            try:
+                await asyncio.to_thread(self._declare)
+            except ChannelError as err:
+                log.info("no controls in the message box: %s", log_cause(err))
+            except Exception as err:  # The controls are no reason to stop the agent.
+                log.warning("cannot make the controls: %s", log_cause(err))
+            try:
+                async with asyncio.timeout(LOOK_SECONDS):
+                    await self._look.wait()
+            except TimeoutError:
+                continue
+
+    def _declare(self) -> None:
+        facts = self._channel.facts()
+        if "allowed_models" not in facts:
+            # An older app.
+            return
+        now = self._channel.options()
+        wanted = declaration(self._settings, facts, now)
+        if wanted != now:
+            self._channel.set_options(wanted)

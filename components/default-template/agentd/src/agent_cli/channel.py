@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -361,6 +361,14 @@ class Channel:
                 ):
                     return message
         return None
+
+    def options(self) -> list[dict[str, Any]]:
+        """The options of the message box that this agent declared."""
+        return list(self.call("GET", "/messages/options")["options"])
+
+    def set_options(self, options: Sequence[Mapping[str, Any]]) -> None:
+        """Replace the options of the message box."""
+        self.call("PUT", "/messages/options", {"options": list(options)})
 
     # ------------------------------------------------------------- rooms
 

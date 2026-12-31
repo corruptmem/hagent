@@ -13,11 +13,12 @@ from pydantic_ai.models import Model
 
 from agent_cli.args import STDOUT, Options
 from agent_cli.channel import Channel
+from agent_cli.controls import Controls
 from agent_cli.record import READER_SECONDS
 from agent_cli.settings import Settings
 from agent_cli.spending import set_limit
 from agent_cli.status import Status
-from agent_cli.store import InboxFiles, Session, Store, StoreError
+from agent_cli.store import DEFAULT_INBOX, InboxFiles, Session, Store, StoreError
 from agent_cli.terminal import Front, InputError, Prompt, Stop, parse_line
 from agent_cli.turns import Turns
 from agent_cli.worker import Worker
@@ -97,8 +98,9 @@ async def run(  # noqa: PLR0913 - the parts of the process
                     "ephemeral": session.ephemeral,
                 }
             )
+            own = settings_for(settings, options)
             turns = Turns(
-                settings_for(settings, options),
+                own,
                 channel,
                 models,
                 session,
@@ -112,6 +114,10 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 inbox if options.inbox else None,
                 one=options.one,
                 status=status,
+                # Only the agent of the operator has the message box.
+                controls=Controls(channel, own)
+                if options.inbox == DEFAULT_INBOX and not options.one
+                else None,
             )
             return await _serve(
                 worker, turns, options, front, lines=lines, traceparent=traceparent

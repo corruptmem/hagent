@@ -570,7 +570,7 @@ Route: `PUT /messages/options`
 
 Errors: `bad_request`, `rate_limited`.
 
-An option of the type choice has choices: [{value, label, hint}].
+An option of the type choice has 2 to 64 choices: [{value, label, hint}]. The list replaces the old one, so send also the options of message get-options that must stay.
 
 ```sh
 hagent-cli message set-options '[{"key": "plan_only", "type": "toggle", "label": "Plan only", "default": false}]'
@@ -2257,6 +2257,71 @@ Errors: `not_found`.
 
 ```sh
 hagent-cli port remove views
+```
+
+## header
+
+Your links in the header of your page in hagent.
+
+### hagent-cli header list-links
+
+The links that you put into the header of your page.
+
+Route: `GET /header/links`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+The state off means that the port of the link is gone, or that its mode is not ui any more.
+
+```sh
+hagent-cli header list-links
+```
+
+### hagent-cli header set-link
+
+Put a link into the header of your page, or change it.
+
+Route: `PUT /header/links/<key>`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | Your name for the link: 1 to 32 characters of a-z, 0-9, _ and -. |
+| `--label TEXT` | The text of the link: one line, at most 24 characters. Required. |
+| `--icon ICON` | link, book, calendar, camera, chart, home, list, map or star. The default is link. |
+| `--port NAME` | A ui port that you declared with port set. |
+| `--path PATH` | The path on the port, with no query. The default is the path of the port. |
+| `--url URL` | An https address outside hagent, in place of --port. |
+| `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `bad_request`, `rate_limited`.
+
+Give --port or --url. You can have 6 links. The operator sees the host of an outside address before it opens.
+
+```sh
+hagent-cli header set-link graph --label "Heating graph" --icon chart --port graph
+```
+
+### hagent-cli header remove-link
+
+Remove a link from the header of your page.
+
+Route: `DELETE /header/links/<key>`
+
+| Argument | Meaning |
+|---|---|
+| `KEY` | The link. |
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_found`.
+
+```sh
+hagent-cli header remove-link graph
 ```
 
 ## repo

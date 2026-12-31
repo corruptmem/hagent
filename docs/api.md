@@ -2351,6 +2351,34 @@ Returns the controls that the agent declared for the composer:
 An agent with no declaration has `{"options": [], "version": 0}`. The
 `hint` of a choice is optional: one line of plain text, 1 to 80
 characters (`docs/design-machine.md` section 5.7.7). It is machine text.
+A declaration has at most 8 options. A choice option has 2 to 64 choices.
+
+##### Header links
+
+`GET api/agents/{id}/machine/header-links`
+
+Returns the links that the agent put into the header of its page
+(`docs/design-machine.md` section 5.7.9), the oldest first, at most 6:
+
+```json
+{"links": [
+   {"key": "graph", "label": "Energy graph", "icon": "chart",
+    "port": "graph", "path": "/week", "host": null, "state": "active",
+    "url": "<the address of the port on the sandbox origin>/week"},
+   {"key": "forecast", "label": "Forecast", "icon": "link",
+    "port": null, "path": null, "host": "example.com", "state": "active",
+    "url": "https://example.com/today"}]}
+```
+
+- `label` is machine text: show it as text. `icon` is `link`, `book`, `calendar`,
+  `camera`, `chart`, `home`, `list`, `map` or `star`.
+- `state` is `off` and `url` is `null` when the agent does not declare the `ui` port
+  any more, or when the app has no address for it.
+- For an outside address, show `host` before the page opens.
+- A change sends the event `machine_chat` with the action `header`.
+
+Errors: 404 `agent_not_found` (also for an agent of another kind); 503
+`harness_unavailable`.
 
 ##### Attachments
 

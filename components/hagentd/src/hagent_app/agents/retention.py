@@ -102,6 +102,7 @@ MACHINE_TABLES = (
     "machine_chat_order",
     "machine_chat_reads",
     "machine_options",
+    "machine_header_links",
     "machine_files",
     "machine_requests",
     "machine_wake_marks",

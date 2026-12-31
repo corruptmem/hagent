@@ -165,6 +165,7 @@ async def env(
             requests=part,
             versions=part,
             ui=part,
+            header=part,
         ),
         total,
     )
@@ -212,6 +213,7 @@ HAGENT_PATHS = (
     ("POST", "/versions"),
     ("PUT", "/backup"),
     ("PUT", "/ports/web"),
+    ("PUT", "/header/links/web"),
 )
 MODEL_PATHS = tuple(("POST", path) for path in channel_module.LLM_PATHS)
 

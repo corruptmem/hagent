@@ -219,6 +219,7 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("agent", "The other agents that you may call (A2A)"),
     ("room", "The conversations with other agents and people"),
     ("port", "The ports that hagent forwards to your programs"),
+    ("header", "Your links in the header of your page in hagent"),
     ("repo", "The git repositories that hagent mirrors"),
     (
         "proposal",
@@ -991,7 +992,8 @@ final with its options, and exits with 4.",
         )],
         errors: &["bad_request", "rate_limited"],
         example: "hagent-cli message set-options '[{\"key\": \"plan_only\", \"type\": \"toggle\", \"label\": \"Plan only\", \"default\": false}]'",
-        notes: "An option of the type choice has choices: [{value, label, hint}].",
+        notes: "An option of the type choice has 2 to 64 choices: [{value, label, hint}]. The list \
+replaces the old one, so send also the options of message get-options that must stay.",
         ..DEFAULT
     },
     // -------------------------------------------------------------- pin
@@ -2208,6 +2210,47 @@ before each start of the machine. With off, you get only mentions.",
         args: &[pos("name", "NAME", To::Path, Ty::Word, "The port.")],
         errors: &["not_found"],
         example: "hagent-cli port remove views",
+        ..DEFAULT
+    },
+    // ----------------------------------------------------------- header
+    Command {
+        noun: "header",
+        verb: "list-links",
+        about: "The links that you put into the header of your page.",
+        routes: &["GET /header/links"],
+        example: "hagent-cli header list-links",
+        notes: "The state off means that the port of the link is gone, or that its mode is not ui \
+any more.",
+        show: Show::Rows("links", &["key", "label", "icon", "port", "path", "url", "state"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "header",
+        verb: "set-link",
+        about: "Put a link into the header of your page, or change it.",
+        routes: &["PUT /header/links/<key>"],
+        args: &[
+            pos("key", "KEY", To::Path, Ty::Word, "Your name for the link: 1 to 32 characters of a-z, 0-9, _ and -."),
+            arg("label", "TEXT", To::Body("label"), Ty::Word, "The text of the link: one line, at most 24 characters.").req(),
+            arg("icon", "ICON", To::Body("icon"), Ty::Word, "link, book, calendar, camera, chart, home, list, map or star. The default is link."),
+            arg("port", "NAME", To::Body("port"), Ty::Word, "A ui port that you declared with port set."),
+            arg("path", "PATH", To::Body("path"), Ty::Word, "The path on the port, with no query. The default is the path of the port."),
+            arg("url", "URL", To::Body("url"), Ty::Word, "An https address outside hagent, in place of --port."),
+        ],
+        errors: &["bad_request", "rate_limited"],
+        example: "hagent-cli header set-link graph --label \"Heating graph\" --icon chart --port graph",
+        notes: "Give --port or --url. You can have 6 links. The operator sees the host of an \
+outside address before it opens.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "header",
+        verb: "remove-link",
+        about: "Remove a link from the header of your page.",
+        routes: &["DELETE /header/links/<key>"],
+        args: &[pos("key", "KEY", To::Path, Ty::Word, "The link.")],
+        errors: &["not_found"],
+        example: "hagent-cli header remove-link graph",
         ..DEFAULT
     },
     // ------------------------------------------------------------- repo

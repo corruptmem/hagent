@@ -65,6 +65,7 @@ DOC = Path(__file__).resolve().parents[3] / "docs" / "hagent-cli.md"
 CHAT = (
     *("self", "inbox", "room", "message", "pin", "file", "request", "model", "agent"),
     *("person", "port", "repo", "version", "backup", "api", "input", "shutdown"),
+    "header",
 )
 ELSEWHERE = ("proposal", "ha", "output", "radio", "automation")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
@@ -612,7 +613,12 @@ async def test_the_channel_accepts_the_form_of_the_examples(
     tmp_path: Path,
 ) -> None:
     agent = await chat_env.machine_agent()
-    done = await _run_examples(chat_env.sock(agent.id), tmp_path, *CHAT)
+    sock = chat_env.sock(agent.id)
+    # The link of an example needs its port.
+    port = ("port", "set", "graph", "--port", "8080", "--mode", "ui")
+    assert (await cli(sock, *port)).code == 0
+    done = await _run_examples(sock, tmp_path, *CHAT)
+    assert done["header list-links"].code == 0
     assert sum(d.code == 0 for d in done.values()) > 15
     hint = done["repo sync climate"].err.splitlines()[1]
     assert hint == "next: to see what exists: hagent-cli repo list"

@@ -37,6 +37,7 @@ AGENT = {
             "args",
             "channel",
             "check",
+            "controls",
             "delivery",
             "files",
             "history",

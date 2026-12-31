@@ -54,6 +54,7 @@ from hagent_app.machine.channel_index import route_list
 from hagent_app.machine.directory_routes import DirectoryRoutes
 from hagent_app.machine.ha_routes import HARoutes
 from hagent_app.machine.harness import item_result_problem
+from hagent_app.machine.header_routes import HeaderRoutes
 from hagent_app.machine.input_routes import InputRoutes
 from hagent_app.machine.message_routes import MessageRoutes
 from hagent_app.machine.messages import parse_traceparent
@@ -91,6 +92,7 @@ if TYPE_CHECKING:
     from hagent_app.machine.directory import Directory
     from hagent_app.machine.files import Files
     from hagent_app.machine.ha_api import HAGateway
+    from hagent_app.machine.header import HeaderLinks
     from hagent_app.machine.inbox import Inbox
     from hagent_app.machine.messages import Messages
     from hagent_app.machine.options import Options
@@ -232,6 +234,8 @@ class ChannelServices:
     scope: Scope | None = None
     # The ports (TASK-210.5).
     ui: MachineUi | None = None
+    # The links in the header of the agent page (TASK-297.5).
+    header: HeaderLinks | None = None
     # The OpenTelemetry traces (TASK-210.18).
     traces: Traces | None = None
     # The messages, the pins and the inbox (TASK-210.16).
@@ -493,6 +497,10 @@ class ChannelServer:
             ).add(app)
         if services.ui is not None:
             UiRoutes(services.ui, channel_error, lambda r: r.app[AGENT]).add(app)
+        if services.header is not None:
+            HeaderRoutes(services.header, channel_error, lambda r: r.app[AGENT]).add(
+                app
+            )
         if services.traces is not None:
             TraceRoutes(services.traces, lambda r: r.app[AGENT], Bodies(share)).add(app)
         if services.messages is not None and services.inbox is not None:

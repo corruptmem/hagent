@@ -142,6 +142,12 @@ TEXTS: Mapping[str, str] = {
         " true permits calls of linked agents."
     ),
     "DELETE /ports/<name>": "Remove a declared port.",
+    "GET /header/links": "The links that you put into the header of your page.",
+    "PUT /header/links/<key>": (
+        "Set a link in the header of your page: {label, icon, port, path} for a ui"
+        " port of yours, or {label, icon, url} for an https address. At most 6."
+    ),
+    "DELETE /header/links/<key>": "Remove a link from the header of your page.",
     "GET /agents": "The agents that you may call (peers.send_to).",
     "GET /agents/<id>": "One agent that you may call.",
     "GET /a2a/<agent>/<tail>": (

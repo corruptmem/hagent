@@ -78,6 +78,7 @@ from hagent_app.machine.files import Files, Limits
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
+from hagent_app.machine.header import HeaderLinks
 from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.images import WORK_DIR, Image, Images
 from hagent_app.machine.inbox import (
@@ -271,6 +272,8 @@ class MachineComponent:
         self.inbox: Inbox | None = None
         self.messages: Messages | None = None
         self.options: Options | None = None
+        # The links in the header of the agent page (TASK-297.5).
+        self.header: HeaderLinks | None = None
         self.files: Files | None = None
         # The files on the disk of a machine, for the operator only: no
         # channel service holds it (TASK-210.14).
@@ -505,11 +508,13 @@ class MachineComponent:
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
+        self.header = HeaderLinks(ctx.db, self._publish)
         self.ui = MachineUi(
             ctx.db,
             machines.forward_port,
             machines.unforward_port,
             declared=self._open_origin,
+            changed=self.header.changed,
         )
         self.traces = Traces(ctx.db, self._trace_limits, self._publish)
         self.inbox = Inbox(ctx.db, self._publish)
@@ -621,6 +626,7 @@ class MachineComponent:
                 directory=directory if self._tools is not None else None,
                 scope=self._scope,
                 ui=self.ui,
+                header=self.header,
                 traces=self.traces,
                 versions=self.versions,
                 messages=self.messages,
@@ -666,6 +672,7 @@ class MachineComponent:
             self.images = self.restores = None
             self.records = self.monitor = self.logs = self.egress = None
             self.endpoints = self.ui = self.origins = self.a2a = None
+            self.header = None
             self.apis = None
             self.traces = None
             self.versions = None
@@ -1451,6 +1458,9 @@ class MachineComponent:
 
     async def open_ports(self, agent_id: str) -> list[dict[str, Any]]:
         return [] if self.ui is None else await self.ui.ports(agent_id)
+
+    async def header_links(self, agent_id: str) -> list[dict[str, Any]]:
+        return [] if self.header is None else await self.header.get(agent_id)
 
     async def hook_secrets(self, agent_id: str) -> dict[str, dict[str, str]]:
         """How a call shows the secret of each webhook port that has one."""

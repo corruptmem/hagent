@@ -9,6 +9,8 @@ TASK-210.24, TASK-210.25).
 - ``GET /api/agents/<id>/machine/egress``: the web requests (TASK-210.39).
 - ``PUT /api/agents/<id>/machine/ports/<name>/opt-in``: the operator turns a
   webhook port on or off (TASK-210.6).
+- ``GET /api/agents/<id>/machine/header-links``: the links that the agent put
+  into the header of its page (TASK-297.5).
 - ``GET /api/agents/<id>/machine/calls``: the webhook and A2A calls
   (TASK-210.6).
 
@@ -73,6 +75,7 @@ class StatusApi:
             web.get(f"{BASE}/egress", self._egress),
             web.put(f"{BASE}/ports/{{name}}/opt-in", self._opt_in),
             web.get(f"{BASE}/calls", self._calls),
+            web.get(f"{BASE}/header-links", self._header_links),
         ]
 
     async def _agent(self, request: web.Request) -> tuple[Agent, StatusParts]:
@@ -180,6 +183,20 @@ class StatusApi:
             status = {"not_found": 404, "conflict": 409}.get(err.code, 400)
             raise ApiError(status, err.code, err.message) from err
         return json_response(found, headers=HEADERS)
+
+    async def _header_links(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        links = await parts.machine.header_links(agent.id)
+        origin = await parts.machine.origin_port(agent.id)
+        for link in links:
+            if link["port"] is None:
+                continue
+            if link["state"] == "active":
+                port = {"mode": "ui", "name": link["port"], "path": link["path"]}
+                link["url"] = _url(request, origin, port)
+            if link["url"] is None:
+                link["state"] = "off"
+        return json_response({"links": links}, headers=HEADERS)
 
     async def _calls(self, request: web.Request) -> web.Response:
         agent, parts = await self._agent(request)

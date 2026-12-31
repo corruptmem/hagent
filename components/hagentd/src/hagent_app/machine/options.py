@@ -28,10 +28,13 @@ MAX_OPTIONS = 8
 MAX_LABEL = 40
 MAX_HINT = 80
 MIN_CHOICES = 2
-MAX_CHOICES = 8
+# A list of models fits (TASK-297.5).
+MAX_CHOICES = 64
 MAX_CHANGES_PER_HOUR = 60
 _KEY = re.compile(r"[a-z0-9_]{1,32}")
-_VALUE = re.compile(r"[a-z0-9_-]{1,32}")
+# A model key is a value too, for example ``openrouter/a/b-1.5:free``.
+MAX_VALUE = 128
+_VALUE = re.compile(rf"[A-Za-z0-9_./:@+-]{{1,{MAX_VALUE}}}")
 # A control character: C0, DEL and C1. A hint is one line of plain text.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -111,7 +114,10 @@ def _option(raw: Any) -> dict[str, Any]:  # noqa: PLR0912 - one check for each r
             raise _bad(msg)
         value = choice["value"]
         if not isinstance(value, str) or not _VALUE.fullmatch(value):
-            msg = f"a choice value of {key} has 1 to 32 characters [a-z0-9_-]"
+            msg = (
+                f"a choice value of {key} has 1 to {MAX_VALUE} characters"
+                " [A-Za-z0-9_./:@+-]"
+            )
             raise _bad(msg)
         item = {"value": value, "label": _label(choice["label"], "a label")}
         if "hint" in choice:
@@ -190,7 +196,10 @@ class Declaration:
             else:
                 ok = value in [c["value"] for c in option["choices"]]
             if not ok:
-                msg = f"the value of {key} is not one that the agent declared"
+                msg = (
+                    f"the agent does not offer this value of {option['label']} any"
+                    " more. Choose another one, and send the message again"
+                )
                 raise OptionsError("invalid_options", msg)
             found[key] = value
         return found
