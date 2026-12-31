@@ -93,6 +93,9 @@ from hagent_app.machine.states import Change, StateRecords, caused, start_time
 from hagent_app.maintenance.gate import RunGate
 
 _LOG = logging.getLogger(__name__)
+# The count of the memory kills in a machine, and the time to read it.
+KILLS_FILE = b"/sys/fs/cgroup/memory.events"
+KILLS_SECONDS = 3.0
 # The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
 # error did not come back; the cause is not known.
@@ -944,11 +947,39 @@ class Machines:
 
     async def stop(self, agent_id: str, *, force: bool = False) -> None:
         """Stop the machine and write its record. See ``_stop_machine``."""
+        if not force:
+            await self._settle_kills(agent_id)
         async with self._step(agent_id, "stop"):
             await self._stop_machine(agent_id, force=force)
             if self.stopped is not None:
                 self.stopped(agent_id)
             await self._look(agent_id, "stop")
+
+    async def _settle_kills(self, agent_id: str) -> None:
+        """The host counts the memory kills of this run before it ends (TASK-301):
+        the count of Incus is some seconds old, and the next start sets it to 0. The
+        machine tells only if there is a kill to wait for. A fault stops nothing."""
+        records = self.records
+        if records is None or records.watch is None:
+            return
+        try:
+            async with asyncio.timeout(KILLS_SECONDS):
+                kills = await self._kills_inside(agent_id)
+            if kills:
+                await records.settle(agent_id, kills)
+        except Exception as err:
+            _LOG.warning("cannot count the memory kills of %s: %r", agent_id, err)
+
+    async def _kills_inside(self, agent_id: str) -> int:
+        """The memory kills that the kernel shows inside the machine."""
+        paths = self.paths(agent_id)
+        if await self._stopped(paths.machine):
+            return 0
+        async with self._incus.files(paths.machine, paths) as sftp:
+            handle, _ = await sftp.open(KILLS_FILE)
+            data = await sftp.read(handle, 0, 4096)
+        found = re.search(rb"^oom_kill ([0-9]{1,9})$", data, re.MULTILINE)
+        return 0 if found is None else int(found[1])
 
     async def _stop_machine(self, agent_id: str, *, force: bool) -> None:
         """Stop the machine. A missing or stopped machine is no error.

@@ -64,7 +64,7 @@ ROOT_SETTING = re.compile(
 _ROOT_VALUE = re.compile(r"[0-9A-Za-z.,/ ]{0,64}", re.ASCII)
 # A place in the journal of a machine (TASK-210.24).
 CURSOR = re.compile(r"s=[0-9a-f]{1,32}(;[a-z]=[0-9a-f]{1,32}){1,8}", re.ASCII)
-# The only command that the app runs in a machine: the read of its journal
+# The command that the app runs in a machine: the read of its journal
 # (``journal.py``). Each argument has one form.
 _EXEC = tuple(
     re.compile(form, re.ASCII)
@@ -187,8 +187,26 @@ def paths_for(config: MachineConfig, machine: str) -> MachinePaths:
     )
 
 
+# The lines of systemd about the services that lost a process to a memory kill
+# (TASK-301). The ID is SD_MESSAGE_UNIT_OUT_OF_MEMORY of systemd. No part changes.
+OOM_COMMAND = (
+    "/usr/bin/journalctl",
+    "--no-pager",
+    "--quiet",
+    "--output=json",
+    "--output-fields=MESSAGE",
+    "--lines=200",
+    "--since=-1d",
+    "--reverse",
+    "_PID=1",
+    "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef",
+)
+
+
 def check_exec(command: Sequence[str]) -> None:
-    """Refuse each command but the read of the journal."""
+    """Refuse each command but the two reads of the journal."""
+    if tuple(command) == OOM_COMMAND:
+        return
     fixed = command[: len(_EXEC)]
     if (
         len(fixed) != len(_EXEC)

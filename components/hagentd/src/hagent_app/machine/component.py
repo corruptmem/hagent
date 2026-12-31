@@ -100,7 +100,7 @@ from hagent_app.machine.lifecycle import (
     Machines,
     running_machines,
 )
-from hagent_app.machine.limits import LimitCheck, effective
+from hagent_app.machine.limits import LimitCheck, effective, in_incus
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata, egress_facts
@@ -142,6 +142,7 @@ from hagent_app.machine.radio_stream import RadioFeed, RadioStreams
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, SecretFor
 from hagent_app.machine.requests import Requests
+from hagent_app.machine.resources import GIB, MIB, Resource, Resources
 from hagent_app.machine.restores import RESTORE_DIR, MachineRestores
 from hagent_app.machine.shutdown_routes import ShutdownPort
 from hagent_app.machine.states import (
@@ -282,6 +283,7 @@ class MachineComponent:
         # The state records, the live values and the log of the machines
         # (TASK-210.9, TASK-210.24, TASK-210.25), for the operator only.
         self.records: StateRecords | None = None
+        self.resources: Resources | None = None
         self.monitor: MachineMonitor | None = None
         self.logs: MachineLogs | None = None
         self.terminals = TerminalApi(self._terminal_parts)
@@ -489,6 +491,14 @@ class MachineComponent:
         )
         # Each stop and restart ends the reads of the file browser first.
         machines.stopping = self.browse.stopping
+        self.resources = Resources(
+            ctx.db,
+            limits=self._limit_bytes,
+            disk=self._disk_use,
+            journal=self._memory_kills,
+            added=self._resources_told,
+            project=config.project,
+        )
         self.records = machines.records = StateRecords(
             ctx.db,
             machines.listing,
@@ -496,6 +506,7 @@ class MachineComponent:
             events=self._incus.events,
             project=config.project,
             changed=self._state_changed,
+            watch=self.resources,
         )
         self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
         self.logs = MachineLogs(
@@ -679,6 +690,7 @@ class MachineComponent:
             self._incus = self.machines = self.channel = self.browse = None
             self.images = self.restores = None
             self.records = self.monitor = self.logs = self.egress = None
+            self.resources = None
             self.endpoints = self.ui = self.origins = self.a2a = None
             self.header = None
             self.apis = None
@@ -1545,6 +1557,35 @@ class MachineComponent:
         now = datetime.now(UTC)
         busy = await self._db.run(lambda c: leased(c, agent.id, now))
         return "running" if busy else "idle"
+
+    # ------------------------------------- the use of the limits (TASK-301)
+
+    def _limit_bytes(
+        self, agent_id: str, data: Mapping[str, Any]
+    ) -> dict[Resource, float | None]:
+        """The limits of the instance ``data``, in bytes and processes."""
+        now = in_incus(data, self._machines().image_bytes(agent_id))
+        memory, disk = now["memory_mib"], now["disk_gib"]
+        return {
+            "memory": None if memory is None else memory * MIB,
+            "disk": None if disk is None else disk * GIB,
+            "processes": now["processes"],
+        }
+
+    async def _disk_use(self, agent_id: str) -> int | None:
+        """The disk use of the agent in bytes, without the image."""
+        machines = self._machines()
+        use = await machines.disk_use(agent_id)
+        return (
+            None if use is None else max(0, use.used - machines.image_bytes(agent_id))
+        )
+
+    async def _memory_kills(self, agent_id: str) -> list[bytes] | None:
+        return None if self.logs is None else await self.logs.memory_kills(agent_id)
+
+    def _resources_told(self, agent_id: str) -> None:
+        if self.inbox is not None:
+            self.inbox.added(agent_id)
 
     async def _running_machine(self, agent_id: str) -> Machine:
         """The machine of the agent if it runs, else the ``BrowseError`` with
