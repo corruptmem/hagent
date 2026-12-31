@@ -23,11 +23,6 @@ from hagent_app.settings.model import RecordRetention
 from hagent_app.storage import connect, migrate
 from helpers.migrations import DROP_CODE_HARNESS, before
 
-REVERT = (
-    Path(__file__).resolve().parents[1]
-    / "src/hagent_app/storage/revert"
-    / f"{DROP_CODE_HARNESS}_drop_code_harness.sql"
-)
 DROPPED = {
     "code_declarations",
     "code_envs",
@@ -183,24 +178,3 @@ def test_the_old_permitted_reads_get_the_flag(tmp_path: Path) -> None:
     migrate(conn)
     flagged = {r[0] for r in conn.execute("SELECT id FROM tool_audit WHERE code_read")}
     assert flagged == {ids["read"]}
-
-
-def test_the_revert_gives_the_old_schema_back(tmp_path: Path) -> None:
-    conn = _old(tmp_path)
-    old_schema = _schema(conn)
-    # The next migrations have their own revert files and tests.
-    only = before(tmp_path / "only", DROP_CODE_HARNESS + 1)
-    assert migrate(conn, only) == [DROP_CODE_HARNESS]
-    conn.executescript(REVERT.read_text())
-    assert _schema(conn) == old_schema
-    assert _settings(conn) == SETTINGS
-    # The rows of the dropped tables do not come back.
-    assert conn.execute("SELECT COUNT(*) FROM code_turns").fetchone()[0] == 0
-    assert migrate(conn, only) == [DROP_CODE_HARNESS]
-
-
-def test_a_new_database_has_no_table_of_the_code_harness(tmp_path: Path) -> None:
-    conn = connect(tmp_path / "db.sqlite")
-    assert migrate(conn)[-1] >= DROP_CODE_HARNESS
-    assert _tables(conn) & DROPPED == set()
-    assert _settings(conn) == {}

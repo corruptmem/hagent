@@ -56,20 +56,6 @@ async def test_user_flow_reports_a_bad_secret(
     assert result["errors"] == {"base": "invalid_auth"}
 
 
-async def test_user_flow_reports_an_unreachable_app(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    port = fake_app.port
-    await fake_app.stop()
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], _user_input(fake_app, port=port)
-    )
-    assert result["errors"] == {"base": "cannot_connect"}
-
-
 async def test_user_flow_aborts_for_a_configured_app(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:

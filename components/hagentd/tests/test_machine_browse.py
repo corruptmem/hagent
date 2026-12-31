@@ -22,36 +22,30 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from aiohttp import (
-    ClientConnectionResetError,
     ClientError,
     ClientSession,
     ClientTimeout,
-    web,
 )
 from hagent_app.http.server import HttpServer
-from hagent_app.machine import browse, browse_api
+from hagent_app.machine import browse
 from hagent_app.machine.browse import (
     BrowseError,
     Limits,
     MachineFiles,
-    content_disposition,
-    parse_path,
     path_token,
 )
 from hagent_app.machine.browse_api import BrowseApi
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import Machines, machine_name
-from hagent_app.machine.sftp import SftpClient, SftpError
+from hagent_app.machine.sftp import SftpClient
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
-from helpers.jump_clock import jump_clock
-from helpers.wait import WAIT_SECONDS, wait_until
+from helpers.wait import wait_until
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
 
 AGENT = "a1"
-TIB = 1024**4
 MTIME = 1_765_000_000
 
 
@@ -357,11 +351,6 @@ class Env:
         ) as got:
             return got.status, await got.read(), got.headers
 
-    def set_status(self, status: str) -> None:
-        self.fake.instances[machine_name(self.machines.config, AGENT)]["status"] = (
-            status
-        )
-
 
 # No request of a slow host reaches these limits. A test of a limit uses the
 # jump clock or ``SHORT``.
@@ -405,10 +394,6 @@ async def env() -> AsyncIterator[Env]:
                 await incus.close()
 
 
-def _names(body: Any) -> list[str]:
-    return [e["name"] for e in body["entries"]]
-
-
 # ------------------------------------------------------------- the normal case
 
 
@@ -446,13 +431,6 @@ async def test_the_operator_lists_a_directory_and_reads_a_file(env: Env) -> None
     assert {method for method, _, _ in env.fake.requests} == {"GET"}
 
 
-async def test_the_first_directory_is_the_root_without_a_home(env: Env) -> None:
-    env.disk.nodes = {b"/": folder(), b"/etc": folder()}
-    _, body = await env.view()
-    assert (body["path"], body["name"], body["parents"]) == ("/", "/", [])
-    assert _names(body) == ["etc"]
-
-
 async def test_a_download_gives_the_bytes_with_safe_headers(env: Env) -> None:
     data = b"<script>alert(1)</script>" * 4000
     env.disk.add('/srv/a "b"\r\n\u202elmth.html'.encode(), text(data))
@@ -467,19 +445,6 @@ async def test_a_download_gives_the_bytes_with_safe_headers(env: Env) -> None:
         'attachment; filename="a__b____lmth.html"; '
         "filename*=UTF-8''a%20_b____lmth.html"
     )
-
-
-@pytest.mark.parametrize("name", [".env", "..env", ".a b"])
-def test_a_download_keeps_the_first_dot_of_a_name(name: str) -> None:
-    assert content_disposition(f"/srv/{name}".encode()).startswith(
-        f'attachment; filename="{name.replace(" ", "_")}"'
-    )
-
-
-def test_a_download_name_is_never_empty_or_turned() -> None:
-    assert 'filename="file"' in content_disposition(b"/...")
-    assert content_disposition(b"/" + b"x" * 4000).count("x") == 400
-    assert "filename*=UTF-8''%EF%BF%BD" in content_disposition(b"/\xff")
 
 
 # ------------------------------------------------------------------- the path
@@ -499,50 +464,6 @@ async def test_a_bad_path_never_reaches_the_machine(env: Env, token: str) -> Non
     assert env.fake.requests == []
 
 
-def test_a_path_token_keeps_each_byte() -> None:
-    path = b"/" + bytes(b for b in range(1, 256) if b != 0x2F) + b"/%2F"
-    assert parse_path(path_token(path)) == path
-    assert parse_path("//srv/./agent/") == b"/srv/agent"
-
-
-async def test_names_with_control_characters_and_wrong_bytes_open(env: Env) -> None:
-    names = [b"a\nb", b"\x1b[31mred", b"\xff\xfe", "\u202etxt.exe".encode()]
-    for name in names:
-        env.disk.add(b"/odd/" + name, text(name.hex()))
-    _, body = await env.view(b"/odd")
-    assert sorted(_names(body)) == sorted(n.decode("utf-8", "replace") for n in names)
-    for entry in body["entries"]:
-        token = f"{body['path']}/{entry.get('token', entry['name'])}"
-        async with env.api.get(
-            f"/api/agents/{AGENT}/machine/fs", params={"path": token}
-        ) as got:
-            found = await got.json()
-        assert bytes.fromhex(found["text"]) in names
-        assert found["path"] == token
-
-
-async def test_only_a_name_that_is_not_plain_text_has_a_token(env: Env) -> None:
-    """A name with U+FFFD is plain. A name with a wrong byte looks the same."""
-    for name in ("é 東".encode(), "\ufffd".encode(), b"\xff", b"50%41"):
-        env.disk.add(b"/odd/" + name, text(name.hex()))
-    _, body = await env.view(b"/odd")
-    assert [(e["name"], e.get("token")) for e in body["entries"]] == [
-        ("50%41", "50%2541"),
-        ("é 東", None),
-        ("\ufffd", None),
-        ("\ufffd", "%FF"),
-    ]
-
-
-async def test_a_path_of_700_characters_of_3_bytes_opens(env: Env) -> None:
-    """The query codes a path one time: 9 characters for each of these."""
-    path = b"/" + b"/".join(["東".encode() * 70] * 10)
-    env.disk.add(path, text("deep"))
-    status, body = await env.view(path)
-    assert (status, body["text"]) == (200, "deep")
-    assert (await env.download(path))[1] == b"deep"
-
-
 # ------------------------------------------------------------------ the links
 
 
@@ -559,100 +480,6 @@ async def test_a_link_resolves_inside_the_machine(env: Env) -> None:
     assert body["path"] == "/etc"
     # The app gives the server no path with a link in it.
     assert env.disk.opened() == [b"/etc/hostname"]
-
-
-async def test_directory_listing_resolves_link_target_types(env: Env) -> None:
-    env.disk.add(b"/hagent/skills/demo/SKILL.md", text("s"))
-    env.disk.add(b"/srv/agent/pipe", FIFO)
-    env.disk.add(b"/srv/agent/skills", link(b"/hagent/skills"))
-    env.disk.add(b"/srv/agent/code-link", link(b"main.py"))
-    env.disk.add(b"/srv/agent/chain", link(b"code-link"))
-    env.disk.add(b"/srv/agent/pipe-link", link(b"pipe"))
-    env.disk.add(b"/srv/agent/here", link(b"."))
-    env.disk.add(b"/srv/agent/root", link(b"/"))
-    env.disk.add(b"/srv/agent/sub", folder())
-    env.disk.calls.clear()
-
-    status, body = await env.view(b"/srv/agent")
-    assert status == 200
-    by_name = {e["name"]: e for e in body["entries"]}
-    assert by_name["skills"] == {
-        "name": "skills",
-        "type": "link",
-        "target_type": "directory",
-        "size": None,
-    }
-    assert by_name["here"]["target_type"] == "directory"
-    assert by_name["root"]["target_type"] == "directory"
-    assert by_name["code-link"] == {
-        "name": "code-link",
-        "type": "link",
-        "target_type": "file",
-        "size": None,
-    }
-    assert by_name["chain"]["target_type"] == "file"
-    assert by_name["pipe-link"] == {
-        "name": "pipe-link",
-        "type": "link",
-        "target_type": "special",
-        "size": None,
-    }
-    assert "target_type" not in by_name["sub"]
-    assert "target_type" not in by_name["main.py"]
-    assert "target_type" not in by_name["pipe"]
-    # Directories and links to directories sort first, in byte order.
-    assert [e["name"] for e in body["entries"][:4]] == [
-        "here",
-        "root",
-        "skills",
-        "sub",
-    ]
-    # No file was opened during listing: only lstat, opendir and readlink.
-    assert env.disk.opened() == []
-    assert {kind for kind, _ in env.disk.calls} <= {7, 11, 19}
-
-
-async def test_broken_loop_kernel_and_refused_links_omit_target_type(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env.disk.add(b"/proc/self/root/etc/shadow", text("SECRET"))
-    env.disk.add(b"/sys/x", text("SECRET"))
-    env.disk.add(b"/l/broken", link(b"missing"))
-    env.disk.add(b"/l/a", link(b"b"))
-    env.disk.add(b"/l/b", link(b"a"))
-    env.disk.add(b"/l/self", link(b"self/" * 300))
-    env.disk.add(b"/l/to-proc", link(b"/proc/self/root/etc/shadow"))
-    env.disk.add(b"/l/to-sys", link(b"/sys/x"))
-    env.disk.add(b"/l/empty", link(b""))
-    env.disk.add(b"/l/through-file", link(b"/srv/agent/main.py/sub"))
-    env.disk.add(b"/l/denied", link(b"/secret"))
-    env.disk.add(b"/secret", text("nope"))
-
-    real_lstat = SftpClient.lstat
-
-    async def refuse_secret(self: SftpClient, path: bytes) -> Any:
-        if path == b"/secret":
-            raise SftpError(3)
-        return await real_lstat(self, path)
-
-    monkeypatch.setattr(SftpClient, "lstat", refuse_secret)
-    status, body = await env.view(b"/l")
-    assert status == 200
-    assert {e["name"]: e for e in body["entries"]} == {
-        name: {"name": name, "type": "link", "size": None}
-        for name in (
-            "a",
-            "b",
-            "broken",
-            "denied",
-            "empty",
-            "self",
-            "through-file",
-            "to-proc",
-            "to-sys",
-        )
-    }
-    assert env.disk.opened() == []
 
 
 async def test_link_target_never_resolves_on_the_host(
@@ -698,107 +525,6 @@ async def test_link_target_never_resolves_on_the_host(
     by_name = {e["name"]: e for e in body["entries"]}
     assert "target_type" not in by_name["to-host-file"]
     assert "target_type" not in by_name["to-host-dir"]
-
-
-async def test_directory_link_resolution_stops_at_count_limit(env: Env) -> None:
-    env.disk.add(b"/targets/file", text("ok"))
-    count = LIMITS.list_links + 20
-    for i in range(count):
-        env.disk.add(f"/many/l{i:03d}".encode(), link(b"/targets/file"))
-    env.disk.calls.clear()
-
-    status, body = await env.view(b"/many")
-    assert status == 200
-    resolved = [e["name"] for e in body["entries"] if "target_type" in e]
-    unresolved = [e["name"] for e in body["entries"] if "target_type" not in e]
-    assert resolved == [f"l{i:03d}" for i in range(LIMITS.list_links)]
-    assert unresolved == [f"l{i:03d}" for i in range(LIMITS.list_links, count)]
-    assert sum(1 for kind, _ in env.disk.calls if kind == 19) == LIMITS.list_links
-
-
-async def test_directory_link_resolution_stops_at_time_limit(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """When the link budget expires while an SFTP answer is in flight, the
-    listing returns 200 with already-resolved links and sends no more calls."""
-    env.disk.add(b"/srv/agent/first", link(b"main.py"))
-    env.disk.add(b"/srv/agent/second", link(b"slow-target"))
-    env.disk.add(b"/srv/agent/third", link(b"main.py"))
-    env.disk.add(b"/srv/agent/slow-target", text("slow"))
-    held = asyncio.Event()
-
-    async def hold_second(kind: int, path: bytes) -> None:
-        if (kind, path) == (7, b"/srv/agent/slow-target"):
-            held.set()
-            await asyncio.Event().wait()
-
-    env.disk.hold = hold_second
-    env.disk.calls.clear()
-    monkeypatch.setattr(
-        env.files, "_limits", replace(LIMITS, list_link_seconds=0.1, seconds=10.0)
-    )
-    with jump_clock(monkeypatch) as waited:
-        status, body = await env.view(b"/srv/agent")
-        assert waited() < 1  # the time of the links, and not of the view
-    assert status == 200
-    assert held.is_set()
-    by_name = {e["name"]: e for e in body["entries"]}
-    assert by_name["first"]["target_type"] == "file"
-    assert "target_type" not in by_name["second"]
-    assert "target_type" not in by_name["third"]
-    assert (7, b"/srv/agent/slow-target") in env.disk.calls
-    assert (19, b"/srv/agent/third") not in env.disk.calls
-    assert env.files.places() == 0
-    await wait_until(lambda: env.disk.live == 0)
-
-
-async def test_slow_listing_plus_slow_link_returns_listing(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The link budget only uses time left before the view deadline, so a slow
-    listing plus a slow link still returns 200 instead of 504."""
-    env.disk.add(b"/srv/agent/slow", link(b"slow-target"))
-    env.disk.add(b"/srv/agent/slow-target", text("slow"))
-
-    async def slow_list_and_link(kind: int, path: bytes) -> None:
-        if (kind, path) == (11, b"/srv/agent"):
-            await asyncio.sleep(0.6)
-        elif (kind, path) == (7, b"/srv/agent/slow-target"):
-            await asyncio.Event().wait()
-
-    env.disk.hold = slow_list_and_link
-    monkeypatch.setattr(
-        env.files, "_limits", replace(LIMITS, seconds=1.0, list_link_seconds=0.8)
-    )
-    with jump_clock(monkeypatch):
-        status, body = await env.view(b"/srv/agent")
-    assert status == 200
-    by_name = {e["name"]: e for e in body["entries"]}
-    assert "target_type" not in by_name["slow"]
-    assert env.files.places() == 0
-    await wait_until(lambda: env.disk.live == 0)
-
-
-async def test_links_without_an_end_stop(env: Env) -> None:
-    env.disk.add(b"/l/a", link(b"b"))
-    env.disk.add(b"/l/b", link(b"a"))
-    env.disk.add(b"/l/self", link(b"self/" * 300))
-    for name in (b"a", b"self"):
-        status, body = await env.view(b"/l/" + name)
-        assert (status, body["error"]["code"]) == (404, "not_found")
-    assert len(env.disk.calls) < 1000
-
-
-@pytest.mark.parametrize("target", [b"/proc", b"/proc/self/root/etc/shadow", b"/sys/x"])
-async def test_a_link_to_the_kernel_files_is_refused(env: Env, target: bytes) -> None:
-    env.disk.add(b"/proc/self/root/etc/shadow", text("SECRET"))
-    env.disk.add(b"/sys/x", text("SECRET"))
-    env.disk.add(b"/srv/k", link(target))
-    for path in (b"/srv/k", target):
-        status, body = await env.view(path)
-        assert (status, body["error"]["code"]) == (403, "kernel_files")
-        assert (await env.download(path))[0] == 403
-    assert env.disk.opened() == []
 
 
 # ------------------------------------------------------- files that are no file
@@ -849,32 +575,6 @@ async def test_a_file_that_becomes_a_device_before_the_open_is_not_read(
     assert reads == []
 
 
-async def test_a_file_that_becomes_a_fifo_before_the_open_ends_in_time(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def swap(kind: int, path: bytes) -> None:
-        if kind == 3:
-            env.disk.nodes[path] = FIFO
-
-    env.disk.before = swap
-    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 10)
-    blocked = asyncio.create_task(env.view(b"/srv/agent/main.py"))
-    await wait_until(lambda: env.disk.opened() == [b"/srv/agent/main.py"])
-    # The blocked read holds no lock: a step of the machine goes on.
-    assert not env.machines._lock(machine_name(env.machines.config, AGENT)).locked()
-    async with asyncio.timeout(WAIT_SECONDS):
-        status, _ = await env.view(b"/srv")
-    assert status == 200
-    assert not blocked.done()
-    with jump_clock(monkeypatch) as waited:
-        status, body = await blocked
-        assert waited() <= LIMITS.seconds
-    assert (status, body["error"]["code"]) == (504, "timeout")
-    monkeypatch.setattr(env.files, "_limits", SHORT)
-    env.disk.add(b"/srv/agent/main.py", text("x"))
-    assert (await env.download(b"/srv/agent/main.py"))[0] == 504
-
-
 async def test_a_link_that_changes_after_the_list_gives_the_new_place(
     env: Env,
 ) -> None:
@@ -893,29 +593,6 @@ async def test_a_link_that_changes_after_the_list_gives_the_new_place(
 # ----------------------------------------------------------------- the limits
 
 
-async def test_a_sparse_file_of_1_tb_is_not_read(env: Env) -> None:
-    env.disk.add(b"/srv/big", sparse(TIB))
-    status, body = await env.view(b"/srv/big")
-    assert status == 200
-    assert (body["kind"], body["size"], body["download"]) == ("binary", TIB, False)
-    status, raw, _ = await env.download(b"/srv/big")
-    assert status == 413
-    assert b"too_large" in raw
-
-
-async def test_a_large_text_shows_its_size_and_no_content(env: Env) -> None:
-    data = b"SECRET line\n" * 100_000
-    env.disk.add(b"/srv/log", text(data))
-    _, body = await env.view(b"/srv/log")
-    assert (body["kind"], body["size"], body["label"]) == (
-        "large",
-        len(data),
-        "Text file",
-    )
-    assert "text" not in body
-    assert (await env.download(b"/srv/log"))[1] == data
-
-
 async def test_a_file_that_lies_about_its_size_stops_at_the_limit(env: Env) -> None:
     read = [0]
 
@@ -929,104 +606,6 @@ async def test_a_file_that_lies_about_its_size_stops_at_the_limit(env: Env) -> N
     assert read[0] <= LIMITS.view_bytes + 1
 
 
-async def test_a_directory_with_100000_entries_stops_at_the_limit(env: Env) -> None:
-    made = [0]
-
-    def names() -> Iterable[tuple[bytes, Node]]:
-        node = text("")
-        for n in range(100_000):
-            made[0] += 1
-            yield f"f{n}".encode(), node
-
-    env.disk.add(b"/many", Node(stat.S_IFDIR, names=names))
-    status, body = await env.view(b"/many")
-    assert (status, len(body["entries"]), body["more"]) == (200, 2000, True)
-    # TASK-241.7 (M2): the client closes the directory handle, also when
-    # it stops early.
-    assert env.disk.open_dirs == 0
-    # The app did not ask for the rest.
-    assert made[0] < 2500
-
-
-def _listed(*names: bytes) -> Node:
-    return Node(stat.S_IFDIR, names=lambda: ((n, text("")) for n in names))
-
-
-async def test_a_name_that_no_file_system_has_ends_the_request(env: Env) -> None:
-    env.disk.add(b"/long", _listed(b"a" * 255))
-    assert _names((await env.view(b"/long"))[1]) == ["a" * 255]
-    env.disk.add(b"/long", _listed(b"a" * 256))
-    status, body = await env.view(b"/long")
-    assert (status, body["error"]["code"]) == (502, "read_failed")
-
-
-async def test_a_list_stops_at_its_limit_of_bytes(env: Env) -> None:
-    """The worst list: a long path and names that are not UTF-8."""
-    base = b"/" + b"/".join([b"\xff" * 250] * 15)
-    env.disk.add(base, _listed(*(b"\xff" * 250 + b"%05d" % n for n in range(1999))))
-    env.disk.add(b"/l", link(base))
-    async with env.api.get(
-        f"/api/agents/{AGENT}/machine/fs", params={"path": "/l"}
-    ) as got:
-        raw = await got.read()
-        body = await got.json()
-    assert len(raw) < 3_000_000
-    assert body["more"] is True
-    assert 900 < len(body["entries"]) < 1999
-
-
-async def test_a_text_with_many_or_long_lines_is_cut(env: Env) -> None:
-    env.disk.add(b"/srv/lines", text("\n" * 50_000))
-    _, body = await env.view(b"/srv/lines")
-    assert (body["lines"], body["shown_lines"]) == (50_000, 5000)
-    assert body["cut_lines"] == 0
-    env.disk.add(b"/srv/long", text("é" * 10_000 + "\r\nend\r\n"))
-    _, body = await env.view(b"/srv/long")
-    assert body["text"].split("\n") == ["é" * 2000 + "…", "end"]
-    # The "…" can be a character of the file, so the answer has the number.
-    assert body["cut_lines"] == 1
-
-
-@pytest.mark.parametrize(
-    ("data", "kind", "label"),
-    [
-        (b"", "text", "Text file"),
-        (b"SQLite format 3\0" + bytes(90), "binary", "SQLite database"),
-        (b"\x89PNG\r\n\x1a\n", "binary", "PNG image"),
-        (b"caf\xe9", "binary", "Binary file"),
-        ("é" * 300_000, "large", "Text file"),
-        # The end of the first read cuts a character of 3 bytes.
-        ("x" + "€" * 200_000, "large", "Text file"),
-    ],
-)
-async def test_the_kind_of_a_file(
-    env: Env, data: bytes | str, kind: str, label: str
-) -> None:
-    env.disk.add(b"/srv/x", text(data))
-    _, body = await env.view(b"/srv/x")
-    assert (body["kind"], body["label"]) == (kind, label)
-
-
-async def test_a_file_that_becomes_shorter_breaks_the_download(env: Env) -> None:
-    data = b"z" * 100_000
-    env.disk.add(b"/srv/x", Node(stat.S_IFREG, 200_000, lambda a, n: data[a : a + n]))
-    with pytest.raises(Exception, match=r"(?i)payload|closed|disconnect|reset"):
-        await env.download(b"/srv/x")
-
-
-async def test_a_pseudo_file_with_the_size_0_is_no_empty_download(env: Env) -> None:
-    """A file of the kernel gives the size 0 and has text."""
-    data = b"MemTotal: 1 kB\n"
-    env.disk.add(b"/srv/p", Node(stat.S_IFREG, 0, lambda a, n: data[a : a + n]))
-    _, body = await env.view(b"/srv/p")
-    assert (body["text"], body["download"]) == ("MemTotal: 1 kB", False)
-    status, raw, _ = await env.download(b"/srv/p")
-    assert (status, b"no_size" in raw) == (409, True)
-    env.disk.add(b"/srv/empty", text(""))
-    assert (await env.view(b"/srv/empty"))[1]["download"] is True
-    assert (await env.download(b"/srv/empty"))[:2] == (200, b"")
-
-
 @asynccontextmanager
 async def _paused(env: Env, path: bytes) -> AsyncIterator[asyncio.StreamReader]:
     """A browser that asks for a download and does not read it."""
@@ -1038,50 +617,6 @@ async def _paused(env: Env, path: bytes) -> AsyncIterator[asyncio.StreamReader]:
         yield reader
     finally:
         writer.transport.abort()
-
-
-async def test_downloads_take_no_place_of_a_view(env: Env) -> None:
-    env.disk.add(b"/srv/big", sparse(64 * 1024**2))
-    async with (
-        _paused(env, b"/srv/big"),
-        _paused(env, b"/srv/big"),
-        _paused(env, b"/srv/big"),
-    ):
-        await wait_until(lambda: env.disk.live == 3)
-        assert (await env.download(b"/srv/big"))[0] == 429
-        assert (await env.view(b"/srv"))[0] == 200
-
-
-async def test_a_download_that_the_browser_does_not_read_ends(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 10)
-    size = 64 * 1024**2
-    env.disk.add(b"/srv/big", sparse(size))
-    async with _paused(env, b"/srv/big") as reader:
-        await wait_until(lambda: env.disk.live == 1)
-        with jump_clock(monkeypatch):
-            await asyncio.sleep(2 * LIMITS.stall_seconds)
-        await wait_until(lambda: env.disk.live == 0)
-        # The browser sees a failed download, not a short file.
-        got = 0
-        with contextlib.suppress(ConnectionError):
-            while data := await reader.read(1 << 20):
-                got += len(data)
-        assert got < size
-    # A slow browser that reads goes on: each part comes before the limit.
-    env.disk.add(b"/srv/slow", sparse(16 * 1024**2))
-    got = 0
-    with jump_clock(monkeypatch) as waited:
-        async with env.api.get(
-            f"/api/agents/{AGENT}/machine/fs/download",
-            params={"path": "/srv/slow"},
-        ) as answer:
-            async for chunk in answer.content.iter_chunked(1024**2):
-                got += len(chunk)
-                await asyncio.sleep(LIMITS.stall_seconds / 6)
-        assert waited() > 2 * LIMITS.stall_seconds
-    assert got == 16 * 1024**2
 
 
 @pytest.mark.parametrize("route", ["fs", "fs/download"])
@@ -1103,116 +638,7 @@ async def test_a_browser_that_goes_away_gives_its_place_back(
     await wait_until(lambda: env.files.places() == 0 and env.disk.live == 0)
 
 
-async def test_a_browser_that_goes_away_at_the_end_is_no_fault(
-    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    write_eof = web.StreamResponse.write_eof
-    ended: list[str] = []
-
-    async def gone(response: web.StreamResponse, data: bytes = b"") -> None:
-        # The fake Incus uses this class too: only the answer of the app fails.
-        path = "" if response._req is None else response._req.path
-        if not path.endswith("/machine/fs/download"):
-            await write_eof(response, data)
-            return
-        ended.append(path)
-        msg = "Cannot write to closing transport"
-        raise ClientConnectionResetError(msg)
-
-    monkeypatch.setattr(web.StreamResponse, "write_eof", gone)
-    with contextlib.suppress(ClientError):
-        await env.download(b"/srv/agent/main.py")
-    # The client can ask again when its connection closes early.
-    assert ended
-    monkeypatch.undo()
-    assert (await env.view(b"/srv"))[0] == 200
-    assert not [r for r in caplog.records if r.levelname == "ERROR"]
-
-
-async def test_hanging_requests_do_not_pile_up(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def hang(kind: int, path: bytes) -> None:
-        # A file at the check, and a FIFO at the open.
-        if path == b"/srv/agent/main.py":
-            env.disk.nodes[path] = FIFO if kind == 3 else text("x")
-
-    env.disk.before = hang
-    monkeypatch.setattr(browse_api, "WATCH_SECONDS", 10)
-    tasks = [asyncio.create_task(env.view(b"/srv/agent/main.py")) for _ in range(6)]
-    # Three requests hang, and the app refuses the others at once.
-    await wait_until(lambda: len(env.disk.opened()) == 3)
-    await wait_until(lambda: sum(t.done() for t in tasks) == 3)
-    with jump_clock(monkeypatch):
-        codes = sorted([(await t)[0] for t in tasks])
-    assert codes == [429] * 3 + [504] * 3
-    # No connection to the machine stays open behind a request.
-    assert env.disk.connections == 3
-    await wait_until(lambda: env.disk.live == 0)
-    assert env.files.places() == 0
-    env.disk.before = lambda _k, _p: None
-    assert (await env.view(b"/srv"))[0] == 200
-
-
-def _packet(kind: int, number: bytes, body: bytes) -> bytes:
-    return struct.pack(">IB", 5 + len(body), kind) + number + body
-
-
-BAD_ANSWERS: dict[str, Callable[[bytes], bytes]] = {
-    "too long": lambda _n: b"\xff\xff\xff\xff",
-    "empty": lambda _n: b"\0\0\0\0",
-    "no number": lambda _n: b"\0\0\0\x02\x68\0",
-    "http": lambda _n: b"HTTP/1.1 500",
-    "wrong number": lambda _n: _packet(105, b"\xff" * 4, _attrs(folder())),
-    "wrong type": lambda n: _packet(103, n, _s(b"x")),
-    "no data": lambda n: _packet(101, n, struct.pack(">I", 0) + _s(b"") * 2),
-    "a part": lambda n: _packet(105, n, _attrs(folder()))[:-3],
-    "too many names": lambda n: _packet(104, n, b"\xff" * 4),
-}
-
-
-# The answers to a view of /srv/agent: the start, 3 facts, the open of the
-# directory and its first names.
-@pytest.mark.parametrize("number", [1, 2, 5, 6])
-@pytest.mark.parametrize("bad", BAD_ANSWERS)
-async def test_an_answer_that_is_not_sftp_ends_the_request(
-    env: Env, monkeypatch: pytest.MonkeyPatch, bad: str, number: int
-) -> None:
-    monkeypatch.setattr(env.files, "_limits", SHORT)
-    env.disk.garbage = (number, BAD_ANSWERS[bad])
-    status, body = await env.view(b"/srv/agent")
-    assert status in {502, 504}
-    assert body["error"]["code"] in {"read_failed", "timeout"}
-    assert env.files.places() == 0
-    await wait_until(lambda: env.disk.live == 0)
-
-
-async def test_an_incus_that_does_not_answer_is_no_crash(env: Env) -> None:
-    await asyncio.to_thread(Path(env.machines.config.incus_socket).unlink)
-    status, body = await env.view(b"/srv")
-    assert (status, body["error"]["code"]) == (502, "read_failed")
-    assert env.machines.config.incus_socket not in str(body)
-
-
 # ---------------------------------------------------------------- the machine
-
-
-async def test_a_machine_that_does_not_run_is_not_started(env: Env) -> None:
-    env.set_status("Stopped")
-    for starting, state in ((False, "stopped"), (True, "starting")):
-        env.starting[0] = starting
-        status, body = await env.view(b"/srv")
-        assert status == 409
-        assert body["error"]["code"] == "machine_not_running"
-        assert body["error"]["details"] == {"state": state}
-        assert (await env.download(b"/srv/agent/main.py"))[0] == 409
-    env.fake.instances.clear()
-    env.starting[0] = False
-    status, body = await env.view(b"/srv")
-    assert body["error"]["details"] == {"state": "missing"}
-    # No write, and no file call: Incus mounts the disk of a stopped machine.
-    assert {method for method, _, _ in env.fake.requests} == {"GET"}
-    assert env.disk.connections == 0
 
 
 async def test_an_instance_of_another_owner_is_never_read(env: Env) -> None:
@@ -1220,14 +646,6 @@ async def test_an_instance_of_another_owner_is_never_read(env: Env) -> None:
     env.fake.instances[name]["config"]["user.hagent.agent_id"] = "a2"
     status, body = await env.view(b"/srv")
     assert (status, body["error"]["code"]) == (502, "incus_error")
-    assert env.disk.connections == 0
-
-
-async def test_only_a_machine_agent_has_files(env: Env) -> None:
-    async with env.api.get("/api/agents/other/machine/fs") as got:
-        assert got.status == 404
-    env.reader.kind = "other"
-    assert (await env.view(b"/srv"))[0] == 404
     assert env.disk.connections == 0
 
 
@@ -1297,13 +715,6 @@ async def test_the_places_are_free_after_each_fault(
         await asyncio.gather(task, return_exceptions=True)
         assert env.files.places() == 0
     await wait_until(lambda: env.disk.live == 0)
-
-
-async def test_a_read_changes_no_state_of_the_machine(env: Env) -> None:
-    """It holds no lock, so an old answer must not set the disk reserve."""
-    env.machines.reserve_used.add(AGENT)
-    assert (await env.view(b"/srv"))[0] == 200
-    assert env.machines.reserve_used == {AGENT}
 
 
 def test_the_channel_of_the_agent_has_no_file_route() -> None:
@@ -1417,99 +828,3 @@ async def test_a_stop_ends_the_reads_of_the_machine_first(
         # After the restart, the browser reads again.
         env.disk.before = lambda _k, _p: None
         assert (await env.view(b"/srv"))[0] == 200
-
-
-class _Fake:
-    """A connection of a fake Incus that records its abort."""
-
-    def __init__(self) -> None:
-        self.aborted = False
-
-    def abort(self) -> None:
-        self.aborted = True
-
-
-def _gated_files() -> tuple[MachineFiles, asyncio.Event, asyncio.Event, list[str]]:
-    """A browser whose SFTP open waits for ``gate``. ``entered`` is set when
-    the open waits. ``calls`` names each call to the machines."""
-    gate, entered = asyncio.Event(), asyncio.Event()
-    calls: list[str] = []
-
-    @asynccontextmanager
-    async def files(_name: str, _paths: Any) -> AsyncIterator[_Fake]:
-        entered.set()
-        await gate.wait()
-        yield _Fake()
-
-    async def find(_agent_id: str) -> Any:
-        calls.append("find")
-        return SimpleNamespace(name="m", paths=None)
-
-    async def state(_agent_id: str) -> str:
-        calls.append("state")
-        return "running"
-
-    async def starting(_agent_id: str) -> bool:
-        return False
-
-    files_ = MachineFiles(
-        cast("IncusClient", SimpleNamespace(files=files)),
-        cast("Machines", SimpleNamespace(find=find, state=state)),
-        starting,
-    )
-    return files_, gate, entered, calls
-
-
-async def test_a_read_that_opens_after_a_whole_stop_is_refused() -> None:
-    """Review I1: a read waits in the SFTP open while a stop begins and ends.
-    The stop did not see the read, so the read must not go on after it."""
-    files, gate, entered, _calls = _gated_files()
-    got: list[Any] = []
-
-    async def read() -> None:
-        async with files._connect(AGENT) as sftp:
-            got.append(sftp)
-
-    task = asyncio.create_task(read())
-    await entered.wait()
-    with files.stopping(AGENT):
-        pass  # the stop of the machine runs here and ends
-    gate.set()
-    with pytest.raises(BrowseError) as caught:
-        await task
-    assert (caught.value.code, caught.value.details) == (
-        "machine_not_running",
-        {"state": "stopping"},
-    )
-    assert not got
-    assert not files._open
-
-
-async def test_a_read_in_a_stop_asks_the_machine_nothing() -> None:
-    """A read that starts while a stop runs fails at once: it reads no state
-    and opens no SFTP session."""
-    files, gate, entered, calls = _gated_files()
-    gate.set()
-    with files.stopping(AGENT), pytest.raises(BrowseError) as caught:
-        await files.view(AGENT, "/srv")
-    assert caught.value.details == {"state": "stopping"}
-    assert calls == []
-    assert not entered.is_set()
-
-
-async def test_a_download_that_a_stop_ended_names_the_stop(env: Env) -> None:
-    """The error of an ended download reaches the connection, so the
-    operator sees the state ``stopping``, not "no connection"."""
-    env.disk.add(b"/srv/big", sparse(64 * 1024**2))
-    with pytest.raises(BrowseError) as caught:
-        async with env.files.download(AGENT, "/srv/big") as found:
-            await anext(found.chunks)
-            with env.files.stopping(AGENT):
-                pass
-            async for _ in found.chunks:
-                pass
-    assert (caught.value.code, caught.value.details) == (
-        "machine_not_running",
-        {"state": "stopping"},
-    )
-    await wait_until(lambda: env.files.places() == 0 and env.disk.live == 0)

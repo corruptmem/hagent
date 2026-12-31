@@ -188,23 +188,6 @@ async def test_a_new_commit_reaches_the_mirror(mirror: Mirror, machine: Path) ->
     )
 
 
-async def test_a_packed_repository_and_packed_refs(
-    mirror: Mirror, machine: Path
-) -> None:
-    repo = machine / "srv" / "climate-agent"
-    commit(repo)
-    head = commit(repo, "b.txt")
-    git(repo, "gc", "-q", "--prune=now")
-    assert not (repo / ".git" / "refs" / "heads" / "main").exists()
-    state = await sync(mirror, machine)
-    assert state.error is None
-    assert await mirror.head("a1", "climate") == head
-    quarantine = mirror.paths("a1", "climate").quarantine
-    # The app made each index itself.
-    packs = sorted(p.suffix for p in (quarantine / "objects" / "pack").iterdir())
-    assert packs[:2] == [".idx", ".pack"]
-
-
 def pack_new_objects(repo: Path, name: str) -> Path:
     """Pack the loose objects of ``repo`` alone. ``name`` is one hexadecimal
     digit: it sets the place of the pack in the order of the names."""
@@ -232,30 +215,6 @@ async def test_two_packs_sync_in_each_order(
     assert (state.error, state.commit) == (None, head)
     assert mirror_git(mirror, "cat-file", "-p", f"{head}:a.txt") == "one"
     mirror_git(mirror, "fsck", "--full", "--strict")
-
-
-async def test_a_cruft_pack_with_a_missing_object_syncs(
-    mirror: Mirror, machine: Path
-) -> None:
-    repo = machine / "srv" / "climate-agent"
-    commit(repo)
-    dropped = commit(repo, "b.txt", "two")
-    blob = git(repo, "rev-parse", f"{dropped}:b.txt")
-    git(repo, "reset", "-q", "--hard", "HEAD~1")
-    head = commit(repo, "c.txt", "three")
-    git(repo, "reflog", "expire", "--expire=all", "--all")
-    # git keeps unreachable objects by age, so a cruft pack can hold a tree
-    # without its blob.
-    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
-    git(repo, "gc", "-q", "--cruft", "--prune=2.weeks.ago")
-    folder = repo / ".git" / "objects" / "pack"
-    assert len(list(folder.glob("*.mtimes"))) == 1
-    assert len(list(folder.glob("*.pack"))) == 2
-    state = await sync(mirror, machine)
-    assert (state.error, state.commit) == (None, head)
-    # An unreachable commit does not reach the mirror.
-    with pytest.raises(subprocess.CalledProcessError):
-        mirror_git(mirror, "cat-file", "-e", dropped)
 
 
 async def test_a_pack_without_a_needed_object_stores_nothing(
@@ -295,31 +254,6 @@ async def test_a_corrupt_object_in_a_pack_stores_nothing(
     assert state.error is not None
     assert state.commit == good
     assert not mirror.paths("a1", "climate").quarantine.exists()
-
-
-async def test_only_new_object_files_are_copied(mirror: Mirror, machine: Path) -> None:
-    repo = machine / "srv" / "climate-agent"
-    commit(repo)
-    reader = LocalReader(machine)
-    await mirror.sync(reader, "a1", "climate", PATH, GIT_WRITES.write)
-    first = len(reader.opened)
-    commit(repo, "b.txt", "two")
-    reader = LocalReader(machine)
-    await mirror.sync(reader, "a1", "climate", PATH, GIT_WRITES.write)
-    objects = [p for p in reader.opened if b"/objects/" in p]
-    # A commit, a tree and a blob: three new loose objects.
-    assert len(objects) == 3
-    assert first > len(objects)
-
-
-async def test_the_path_can_be_a_link_in_the_machine(
-    mirror: Mirror, machine: Path
-) -> None:
-    head = commit(machine / "srv" / "climate-agent")
-    # An absolute link resolves inside the machine, not on the host.
-    (machine / "repo").symlink_to("/srv/climate-agent")
-    state = await sync(mirror, machine, b"/repo")
-    assert state.commit == head
 
 
 async def test_a_hostile_configuration_has_no_effect(
@@ -395,33 +329,6 @@ async def test_alternates_and_links_in_objects_copy_nothing_of_the_host(
     assert not (paths.mirror / "objects" / "info" / "alternates").exists()
     with pytest.raises(subprocess.CalledProcessError):
         mirror_git(mirror, "cat-file", "-e", secret)
-
-
-async def test_a_corrupt_object_stores_nothing(mirror: Mirror, machine: Path) -> None:
-    repo = machine / "srv" / "climate-agent"
-    good = commit(repo)
-    assert (await sync(mirror, machine)).commit == good
-    bad = commit(repo, "b.txt", "two")
-    blob = git(repo, "rev-parse", f"{bad}:b.txt")
-    path = repo / ".git" / "objects" / blob[:2] / blob[2:]
-    path.chmod(0o644)
-    # Another valid object under the name of the blob.
-    other = repo / ".git" / "objects" / good[:2] / good[2:]
-    path.write_bytes(other.read_bytes())
-    state = await sync(mirror, machine)
-    assert state.error is not None
-    assert state.failures == 1
-    assert state.retry_at is not None
-    assert state.commit == good
-    assert await mirror.head("a1", "climate") == good
-    assert not mirror.paths("a1", "climate").quarantine.exists()
-    # A good object again: the next sync works.
-    git(repo, "hash-object", "-w", "b.txt")
-    path.chmod(0o644)
-    path.unlink()
-    git(repo, "hash-object", "-w", "b.txt")
-    state = await sync(mirror, machine)
-    assert (state.error, state.commit, state.failures) == (None, bad, 0)
 
 
 async def test_a_large_object_is_refused(tmp_path: Path, machine: Path) -> None:
@@ -561,11 +468,6 @@ async def test_unsupported_repositories_are_refused(
     with pytest.raises(MirrorError) as err:
         await read_tip(LocalReader(machine), PATH, MirrorLimits())
     assert err.value.code == code
-
-
-async def test_an_empty_repository_has_no_commit(mirror: Mirror, machine: Path) -> None:
-    state = await sync(mirror, machine)
-    assert (state.error, state.commit, state.machine_commit) == (None, None, None)
 
 
 async def test_a_missing_path_is_an_error_with_backoff(

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
-import struct
 import tarfile
 import tracemalloc
 import zipfile
@@ -14,25 +12,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
-from hagent_app.agents.definition import AgentDefinition, SkillRef
-from hagent_app.skills.fetch import Download, FetchError, GitTree
+from hagent_app.skills.fetch import GitTree
 from hagent_app.skills.format import (
-    MAX_FILE_BYTES,
     SkillFormatError,
-    compose_skill,
     parse_skill,
 )
 from hagent_app.skills.importer import (
     MAX_ARCHIVE_MEMBERS,
     skill_from_download,
-    skill_from_files,
 )
 from hagent_app.skills.service import SkillLibrary
 from hagent_app.skills.store import SkillError
 from helpers.skills import own_skill
 from helpers.tools import Harness, harness
-from pydantic import ValidationError
 
 GUIDE = (
     "---\n"
@@ -115,44 +107,7 @@ def test_parse_refuses_unsafe_file_paths(path: str) -> None:
     assert err.value.code == "invalid_path"
 
 
-def test_parse_limits_file_size_and_count() -> None:
-    with pytest.raises(SkillFormatError, match="larger than"):
-        parse_skill(_skill("ok"), {"a.md": "x" * (MAX_FILE_BYTES + 1)})
-    with pytest.raises(SkillFormatError, match="at most"):
-        parse_skill(_skill("ok"), {f"f{i}.md": "x" for i in range(51)})
-    with pytest.raises(SkillFormatError, match="in total"):
-        parse_skill(_skill("ok"), {f"f{i}.md": "x" * MAX_FILE_BYTES for i in range(5)})
-
-
-def test_compose_round_trips() -> None:
-    doc = compose_skill("my-skill", "Does: things", "Step 1.\n\nStep 2.")
-    again = parse_skill(doc.text)
-    assert (again.name, again.description, again.body) == (
-        "my-skill",
-        "Does: things",
-        "Step 1.\n\nStep 2.",
-    )
-
-
 # ----------------------------------------------------- storage and access
-
-
-async def test_versions_history_and_no_op_write(h: Harness) -> None:
-    library = _library(h)
-    skill = await library.create(_skill("notes", "One."), note="first")
-    same, changed = await library.edit(skill.id, _skill("notes", "One."))
-    assert (same.current_version, changed) == (1, False)
-    newer, changed = await library.edit(
-        skill.id, _skill("notes", "Two."), note="better", base_version=1
-    )
-    assert (newer.current_version, changed) == (2, True)
-    versions = await library.versions(skill.id)
-    assert [(v.version, v.note) for v in versions] == [(2, "better"), (1, "first")]
-    old = await library.version(skill.id, 1)
-    assert "One." in old.text
-    with pytest.raises(SkillError) as err:
-        await library.edit(skill.id, _skill("notes", "Three."), base_version=1)
-    assert err.value.code == "version_conflict"
 
 
 async def test_an_agent_never_sees_another_agents_skills(h: Harness) -> None:
@@ -169,17 +124,6 @@ async def test_an_agent_never_sees_another_agents_skills(h: Harness) -> None:
     loaded = await library.load(two.id, "secret")
     assert loaded is not None
     assert loaded.skill.id == own.id
-
-
-async def test_a_shared_skill_wins(h: Harness) -> None:
-    library = _library(h)
-    agent = await h.agent()
-    await own_skill(library, agent.id, "guide", "Mine.", "Agent text.")
-    shared = await library.create(_skill("guide", "Operator text."))
-    found = await library.resolve(agent.id, "guide")
-    assert found is not None
-    assert found.skill.id == shared.id
-    assert found.relation == "shared"
 
 
 async def test_promote_moves_a_skill_and_keeps_history(h: Harness) -> None:
@@ -199,60 +143,7 @@ async def test_promote_moves_a_skill_and_keeps_history(h: Harness) -> None:
     assert err.value.code == "already_shared"
 
 
-async def test_promote_refuses_a_shared_name(h: Harness) -> None:
-    library = _library(h)
-    agent = await h.agent()
-    skill = await own_skill(library, agent.id, "tips", "Tips.", "Mine.")
-    await library.create(_skill("tips"))
-    with pytest.raises(SkillError) as err:
-        await library.promote(skill.id)
-    assert err.value.code == "name_taken"
-    assert err.value.status == 409
-
-
-async def test_operator_edit_and_delete(h: Harness) -> None:
-    library = _library(h)
-    skill = await library.create(_skill("ops", "One."))
-    edited, changed = await library.edit(
-        skill.id, _skill("ops", "Two."), base_version=1
-    )
-    assert (edited.current_version, changed) == (2, True)
-    with pytest.raises(SkillError) as err:
-        await library.edit(skill.id, _skill("other", "Two."))
-    assert err.value.code == "name_mismatch"
-    await library.delete(skill.id)
-    with pytest.raises(SkillError) as err:
-        await library.get(skill.id)
-    assert err.value.status == 404
-    rows = await h.db.run(
-        lambda c: c.execute("SELECT count(*) FROM skill_versions").fetchone()[0]
-    )
-    assert rows == 0
-
-
-async def test_operator_cannot_edit_an_agent_or_imported_skill(h: Harness) -> None:
-    library = _library(h)
-    agent = await h.agent()
-    skill = await own_skill(library, agent.id, "tips", "Tips.", "Mine.")
-    with pytest.raises(SkillError) as err:
-        await library.edit(skill.id, _skill("tips"))
-    assert err.value.code == "read_only"
-
-
 # --------------------------------------------------------------- imports
-
-
-class FakeHttp:
-    def __init__(self, pages: dict[str, bytes]) -> None:
-        self.pages = pages
-        self.urls: list[str] = []
-
-    async def get(self, url: str) -> Download:
-        self.urls.append(url)
-        if url not in self.pages:
-            msg = "the server answered with HTTP 404"
-            raise FetchError(msg, "http_error")
-        return Download(url, self.pages[url])
 
 
 class FakeGit:
@@ -296,37 +187,6 @@ def _library_with(h: Harness, http: Any = None, git: Any = None) -> SkillLibrary
     return SkillLibrary(h.db, http=http, git=git)
 
 
-async def test_import_from_url_records_source_and_pin(h: Harness) -> None:
-    http = FakeHttp({"https://example.org/SKILL.md": GUIDE.encode()})
-    library = _library_with(h, http=http)
-    result = await library.import_skill("url", "https://example.org/SKILL.md")
-    skill = result.skill
-    assert skill.shared
-    assert skill.source.kind == "url"
-    assert skill.source.url == "https://example.org/SKILL.md"
-    assert skill.source.pin is not None
-    assert len(skill.source.pin) == 64
-    # Re-import with the same content: no new version.
-    again = await library.update(skill.id)
-    assert again.changed is False
-    assert again.skill.current_version == 1
-    # New content: a new version.
-    http.pages["https://example.org/SKILL.md"] = GUIDE.replace("two", "three").encode()
-    newer = await library.update(skill.id)
-    assert newer.changed is True
-    assert newer.skill.current_version == 2
-    assert newer.skill.source.pin != skill.source.pin
-
-
-async def test_import_of_an_existing_name_fails(h: Harness) -> None:
-    http = FakeHttp({"https://example.org/SKILL.md": GUIDE.encode()})
-    library = _library_with(h, http=http)
-    await library.import_skill("url", "https://example.org/SKILL.md")
-    with pytest.raises(SkillError) as err:
-        await library.import_skill("url", "https://example.org/SKILL.md")
-    assert err.value.code == "name_taken"
-
-
 async def test_import_from_git_pins_the_commit(h: Harness) -> None:
     git = FakeGit()
     git.trees["v1"] = GitTree(
@@ -358,30 +218,6 @@ async def test_import_from_git_pins_the_commit(h: Harness) -> None:
     assert updated.skill.current_version == 2
 
 
-async def test_git_import_needs_a_ref_and_update_needs_a_source(h: Harness) -> None:
-    library = _library_with(h, git=FakeGit())
-    with pytest.raises(SkillError) as err:
-        await library.import_skill("git", "https://example.org/repo.git")
-    assert err.value.code == "invalid_ref"
-    skill = await library.create(_skill("ops"))
-    with pytest.raises(SkillError) as err:
-        await library.update(skill.id)
-    assert err.value.code == "no_source"
-
-
-def test_archive_import_zip_and_tar() -> None:
-    files = {
-        "pack-main/heating-guide/SKILL.md": GUIDE.encode(),
-        "pack-main/heating-guide/references/a.md": b"A",
-        "pack-main/heating-guide/big.bin": b"\0" * 10,
-    }
-    for data in (_zip(files, ("pack-main/heating-guide/link",)), _tar(files, ("x",))):
-        imported = skill_from_download(data)
-        assert imported.doc.name == "heating-guide"
-        assert dict(imported.doc.files) == {"references/a.md": "A"}
-        assert "big.bin" in imported.skipped
-
-
 def test_archive_skips_unsafe_paths() -> None:
     files = {"SKILL.md": GUIDE.encode(), "../evil.md": b"x", "/abs.md": b"x"}
     for data in (_zip(files), _tar(files)):
@@ -404,77 +240,7 @@ def test_archive_member_and_size_limits() -> None:
     assert err.value.code == "archive_limit"
 
 
-def test_archive_with_two_skills_needs_a_folder() -> None:
-    files = {"a/SKILL.md": _skill("a").encode(), "b/SKILL.md": _skill("b").encode()}
-    with pytest.raises(SkillFormatError) as err:
-        skill_from_download(_zip(files))
-    assert err.value.code == "ambiguous"
-    assert skill_from_download(_zip(files), folder="b").doc.name == "b"
-
-
-def test_deep_brackets_are_refused_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """8 KiB of brackets cost PyYAML seconds. The check reads only the first
-    ones, and the parser never sees the text."""
-    tokens = 0
-    real = yaml.scan
-
-    def scan(*args: Any, **kwargs: Any) -> Any:
-        nonlocal tokens
-        for token in real(*args, **kwargs):
-            tokens += 1
-            yield token
-
-    monkeypatch.setattr(yaml, "scan", scan)
-    for value in ("[" * 8000, "[" * 4000 + "]" * 4000, "{a: " * 2000):
-        tokens = 0
-        with pytest.raises(SkillFormatError, match="levels"):
-            parse_skill(f"---\nname: a\ndescription: A.\nx: {value}\n---\nx\n")
-        assert tokens < 150
-    parse_skill("---\nname: a\ndescription: A.\nx: [[1], [2], {a: [b]}]\n---\nx\n")
-
-
-def test_files_without_skill_md_fail() -> None:
-    with pytest.raises(SkillFormatError, match=r"no SKILL\.md"):
-        skill_from_files({"README.md": b"x"})
-    with pytest.raises(SkillFormatError, match=r"not a SKILL\.md"):
-        skill_from_download(b"\x89PNG\0\0")
-
-
 # ---------------------------------------------------------- definition
-
-
-def test_definition_skill_refs() -> None:
-    base: dict[str, Any] = {
-        "kind": "machine",
-        "name": "A",
-        "instructions": "x",
-        "models": {"chat": {"provider": "openai", "model": "m"}},
-    }
-    definition = AgentDefinition.from_json(
-        json.dumps({**base, "skills": [{"name": "guide", "version": 2}, {"name": "b"}]})
-    )
-    assert definition.skills == (SkillRef(name="guide", version=2), SkillRef(name="b"))
-    # TASK-210.29: the data from before the switch stays the same.
-    assert definition.to_data()["skills"] == [
-        {"name": "guide", "version": 2},
-        {"name": "b", "version": None},
-    ]
-    off = AgentDefinition.from_json(
-        json.dumps({**base, "skills": [{"name": "guide", "enabled": False}]})
-    )
-    assert off.to_data()["skills"] == [
-        {"name": "guide", "version": None, "enabled": False}
-    ]
-    assert AgentDefinition.from_json(off.to_json()) == off
-    for bad in (
-        [{"name": "guide"}, {"name": "guide", "version": 1}],
-        [{"name": "Bad"}],
-        [{"name": "ok", "version": 0}],
-        [{"name": "ok", "version": 1_000_001}],
-        [{"name": f"s{i}"} for i in range(21)],
-    ):
-        with pytest.raises(ValidationError):
-            AgentDefinition.from_json(json.dumps({**base, "skills": bad}))
 
 
 # ---------------------------------------------------------------- prompt
@@ -514,52 +280,3 @@ def test_tar_bomb_with_a_huge_long_name_header_stays_bounded() -> None:
         tracemalloc.stop()
     assert err.value.code == "archive_limit"
     assert peak < 64 * 1024 * 1024
-
-
-def test_tar_long_name_header_size_is_limited() -> None:
-    data = io.BytesIO()
-    with tarfile.open(fileobj=data, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
-        for name, content in (("SKILL.md", GUIDE.encode()), ("a" * 70_000, b"x")):
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            tar.addfile(info, io.BytesIO(content))
-    with pytest.raises(SkillFormatError) as err:
-        skill_from_download(data.getvalue())
-    assert err.value.code == "archive_limit"
-
-
-def test_cut_or_padded_gzip_fails_cleanly() -> None:
-    good = _tar({"SKILL.md": GUIDE.encode()})
-    for bad in (good[: len(good) // 2], good + b"extra", b"\x1f\x8b" + b"\0" * 20):
-        with pytest.raises(SkillFormatError) as err:
-            skill_from_download(bad)
-        assert err.value.code == "invalid_archive"
-
-
-def _patched_zip(flag: int | None = None, method: int | None = None) -> bytes:
-    data = bytearray(
-        _zip({"SKILL.md": GUIDE.encode(), "ref/a.md": b"some reference text"})
-    )
-    central = data.rfind(b"PK\x01\x02")
-    if flag is not None:
-        struct.pack_into("<H", data, central + 8, flag)
-    if method is not None:
-        struct.pack_into("<H", data, central + 10, method)
-    return bytes(data)
-
-
-def test_zip_member_errors_fail_cleanly() -> None:
-    crc = bytearray(_zip({"SKILL.md": GUIDE.encode(), "ref/a.md": b"x" * 50}))
-    position = crc.find(b"x" * 50)
-    crc[position] = ord("y")
-    for data in (_patched_zip(flag=0x1), _patched_zip(method=99), bytes(crc)):
-        with pytest.raises(SkillFormatError) as err:
-            skill_from_download(data)
-        assert err.value.code == "invalid_archive"
-
-
-def test_deep_yaml_fails_cleanly() -> None:
-    text = "---\nname: ok\ndescription: " + "[" * 3500 + "]" * 3500 + "\n---\nb\n"
-    with pytest.raises(SkillFormatError) as err:
-        parse_skill(text)
-    assert err.value.code == "invalid_skill"

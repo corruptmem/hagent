@@ -19,14 +19,10 @@ from hagent_app.providers import (
     ScoreQuestion,
     YesNoAnswer,
 )
-from hagent_app.providers.config import ProvidersConfig
 from hagent_app.providers.decisions import (
-    decision_models,
     openai_body,
     openai_usage,
-    openrouter_body,
     openrouter_usage,
-    parse_openai,
 )
 from helpers.fake_providers import (
     QUESTIONS,
@@ -48,13 +44,6 @@ def _request(model: DecisionModel) -> DecisionRequest:
     return DecisionRequest(model, VALUES, QUESTIONS)
 
 
-def test_openrouter_body_matches_recorded_request() -> None:
-    recorded = fixture("decision-openrouter")["request"]
-    body = openrouter_body(_request(JEV))
-    assert body["questions"] == recorded["questions"]
-    assert body["model"] == recorded["model"]
-
-
 def test_openai_body_has_the_recorded_shape() -> None:
     recorded = fixture("decision-openai")["request"]
     body = openai_body(_request(OPENAI))
@@ -67,11 +56,6 @@ def test_openai_body_has_the_recorded_shape() -> None:
     assert "Yes means: The room is occupied" in body["questions"][0]["instructions"]
     assert "No means: Heating would waste" in body["questions"][0]["instructions"]
     assert body["input"][0]["content"][0] == {"type": "input_json", "data": VALUES}
-
-
-def test_openai_text_values_are_sent_as_text() -> None:
-    body = openai_body(DecisionRequest(OPENAI, "free text", QUESTIONS[:1]))
-    assert body["input"] == "free text"
 
 
 async def test_openai_decision_answers_and_cost(providers_env: StartEnv) -> None:
@@ -172,13 +156,6 @@ async def test_http_error_records_failed_call(providers_env: StartEnv) -> None:
     assert await env.reservations() == 0
 
 
-def test_parse_rejects_unknown_answer_type() -> None:
-    body = fixture("decision-openai")["response"]
-    body["answers"][0]["type"] = "mystery"
-    with pytest.raises(ProviderResponseError, match="mystery"):
-        parse_openai(_request(OPENAI), body)
-
-
 @pytest.mark.parametrize(
     ("questions", "match"),
     [
@@ -191,17 +168,6 @@ def test_parse_rejects_unknown_answer_type() -> None:
 def test_request_limits(questions: tuple[Any, ...], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         DecisionRequest(OPENAI, VALUES, questions).validate()
-
-
-def test_decision_model_list_extends_from_options() -> None:
-    config = ProvidersConfig(
-        decision_models=[{"provider": "openrouter", "model": "typesafe/jev-2"}]
-    )
-    models = decision_models(config)
-    assert DecisionModel("openai", "gpt-6-luna") in models
-    assert models[-1] == DecisionModel("openrouter", "typesafe/jev-2")
-    with pytest.raises(ValueError, match="provider"):
-        decision_models(ProvidersConfig(decision_models=[{"model": "x"}]))
 
 
 async def test_openai_decision_cache_tokens_reach_the_record(

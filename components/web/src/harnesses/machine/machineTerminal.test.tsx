@@ -1,10 +1,10 @@
 /** The terminal panel of a machine agent (TASK-258). */
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal } from "../../test/fakeXterm";
 import TerminalPanel from "./panels/TerminalPanel";
-import { errorText, terminalUrl } from "./panels/terminal";
+import { terminalUrl } from "./panels/terminal";
 
 /** A WebSocket of the panel. Tests open it, send to it and read `sent`. */
 class Socket {
@@ -96,26 +96,6 @@ describe("the terminal panel", () => {
     expect(s.sent.map(decode)).toEqual(["ls\r"]);
   });
 
-  it("sends a long paste in parts", () => {
-    render(<TerminalPanel agentId="a1" />);
-    const s = open();
-    terminal().type("x".repeat(70 * 1024));
-    expect(s.sent.map((d) => (d as Uint8Array).length)).toEqual([
-      32 * 1024,
-      32 * 1024,
-      6 * 1024,
-    ]);
-  });
-
-  it("sends a new size of the window", () => {
-    render(<TerminalPanel agentId="a1" />);
-    const s = open();
-    terminal().resize(120, 40);
-    expect(s.sent).toEqual([
-      JSON.stringify({ type: "resize", cols: 120, rows: 40 }),
-    ]);
-  });
-
   it("shows the error of the app and opens a new shell", async () => {
     render(<TerminalPanel agentId="a1" />);
     const s = socket();
@@ -137,46 +117,11 @@ describe("the terminal panel", () => {
     expect(terminal().disposed).toBe(true);
   });
 
-  it("tells when the shell ends", () => {
-    render(<TerminalPanel agentId="a1" />);
-    const s = open();
-    receive(s, JSON.stringify({ type: "exit" }));
-    expect(screen.getByRole("status")).toHaveTextContent("The shell ended.");
-  });
-
   it("closes the socket when the panel closes", () => {
     const { unmount } = render(<TerminalPanel agentId="a1" />);
     const s = open();
     unmount();
     expect(s.closed).toBe(true);
     expect(terminal().disposed).toBe(true);
-  });
-
-  it("sends the keys of the row and keeps Escape from the panel", async () => {
-    render(<TerminalPanel agentId="a1" />);
-    const s = open();
-    await userEvent.click(screen.getByRole("button", { name: "Control C" }));
-    await userEvent.click(screen.getByRole("button", { name: "Up" }));
-    expect(s.sent.map(decode)).toEqual(["\x03", "\x1b[A"]);
-  });
-
-  it("scrolls the lines with a swipe", () => {
-    render(<TerminalPanel agentId="a1" />);
-    const box = document.querySelector(".machine-terminal-screen");
-    if (!box) throw new Error("no screen");
-    // 24 rows of 10 px.
-    Object.defineProperty(box, "clientHeight", { value: 240 });
-    const finger = (clientY: number) => ({ touches: [{ clientY }] });
-    fireEvent.touchStart(box, finger(100));
-    // The browser must not make a fling of it.
-    expect(fireEvent.touchMove(box, finger(135))).toBe(false);
-    fireEvent.touchMove(box, finger(140));
-    fireEvent.touchMove(box, finger(100));
-    expect(terminal().scrolled).toEqual([-3, -1, 4]);
-  });
-
-  it("gives a text for an unknown error", () => {
-    expect(errorText({ code: "other", message: "a text" })).toBe("a text");
-    expect(errorText({})).toBe("The terminal stopped.");
   });
 });

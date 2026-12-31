@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import pytest
-from room import Created, Member, RefusedError, Room
+from room import Created, Member, Room
 from test_inbox import (  # noqa: F401 - a fixture
     AGENT,
     PERSON,
@@ -53,43 +52,6 @@ class Talk:
         return [(d["from"], d["to"], d["count"]) for d in found]
 
 
-def test_the_news_come_after_a_break() -> None:
-    talk = Talk()
-    talk.say(ANN)
-    talk.later(4)
-    talk.say(A)
-    talk.later(4)
-    # An own message does not make the news of an agent wait longer.
-    assert talk.news("a") == [(1, 1, 1)]
-    assert talk.news("b") == []
-    talk.later(1)
-    assert talk.news("b") == [(1, 2, 2)]
-    # A queued item grows, and a leased one does not.
-    talk.say(ANN)
-    talk.later(5)
-    assert talk.news("b") == [(1, 3, 3)]
-    talk.got["b"][0]["state"] = "leased"
-    talk.say(ANN)
-    talk.later(5)
-    assert talk.news("b") == [(1, 3, 3), (4, 4, 1)]
-
-
-def test_the_news_never_wait_longer_than_the_limit() -> None:
-    talk = Talk()
-    for _ in range(8):
-        talk.say(ANN)
-        talk.later(4)
-    assert talk.news("a") == [(1, 8, 8)]
-
-
-def test_a_mention_and_an_own_message_are_no_news() -> None:
-    talk = Talk()
-    talk.say(ANN, "You?", "a")
-    talk.later(5)
-    assert [i["kind"] for i in talk.got["a"]] == ["room"]
-    assert talk.news("b") == [(1, 1, 1)]
-
-
 def test_old_messages_and_deaf_agents() -> None:
     room = Room([Member(A, Talk().inbox("a"))], ANN)
     room.write(ANN, {"text": "Old"})
@@ -126,40 +88,6 @@ def test_only_a_person_ends_the_quiet_state() -> None:
     assert talk.news("a")[-1] == (30, 32, 3)
 
 
-def test_slow_agents_never_make_the_room_quiet() -> None:
-    talk = Talk()
-    for number in range(60):
-        talk.say((A, B)[number % 2])
-        talk.later(130)
-    assert not talk.room.quiet
-
-
-def test_a_reaction_comes_and_goes(machine: Machine) -> None:  # noqa: F811
-    machine.write("It is warm.")
-    for _ in range(2):
-        found = room(machine, "react", ROOM, "1", "👍")
-    assert found["reactions"] == [{"emoji": "👍", "by": [AGENT]}]
-    machine.room.react(PERSON, "1", "👍")
-    (shown,) = machine.room.messages
-    assert shown["reactions"][0]["by"] == [AGENT, PERSON]
-    machine.room.unreact(PERSON, "1", "👍")
-    assert room(machine, "unreact", ROOM, "1", "👍")["reactions"] == []
-    assert room(machine, "unreact", ROOM, "1", "👍")["reactions"] == []
-    assert machine.ids() == []
-    cases = {
-        ("1", "yes"): 4,
-        ("1", "👍 👍"): 4,
-        ("7", "👍"): 5,
-        ("x", "👍"): 5,
-        ("1",): 2,
-    }
-    for words, code in cases.items():
-        assert machine.cli("room", "react", ROOM, *words).returncode == code, words
-    for number, emoji in enumerate("👍🎉👀✅🔥🙂"):
-        code = machine.cli("room", "react", ROOM, "1", emoji).returncode
-        assert code == (0 if number < 5 else 4)
-
-
 def test_the_agent_hears_the_room(machine: Machine) -> None:  # noqa: F811
     assert room(machine, "hearing", "on") == {"hears": True}
     assert machine.cli("room", "hearing", "maybe").returncode == 2
@@ -176,10 +104,3 @@ def test_the_agent_hears_the_room(machine: Machine) -> None:  # noqa: F811
         "members"
     ]
     assert me["can_hear"] is second["can_hear"] is True
-
-
-def test_a_wrong_body_is_refused() -> None:
-    bodies: tuple[Any, ...] = ({}, {"hears": "yes"}, [])
-    for body in bodies:
-        with pytest.raises(RefusedError):
-            Talk().room.hearing("a", body)

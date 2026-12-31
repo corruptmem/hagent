@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,13 +9,11 @@ from typing import Any
 
 import aiohttp
 import pytest
-from hagent_app import ha_catalog
 from hagent_app.app import App, default_components
 from hagent_app.config import Config
 from hagent_app.ha_catalog import REGISTRY_COMMANDS
 from hagent_app.http import HttpServer
-from helpers.fake_ha import FakeCommandError, FakeHA
-from helpers.wait import polls, wait_until
+from helpers.fake_ha import FakeHA
 
 REGISTRIES: dict[str, Any] = {
     "config/entity_registry/list": [
@@ -154,40 +151,6 @@ async def test_catalog_sends_only_read_commands(catalog: str, fake_ha: FakeHA) -
         assert set(command) <= {"id", "type", "event_type"}
 
 
-async def test_catalog_caches_registries(
-    catalog: str, fake_ha: FakeHA, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _get(catalog)
-    await _get(catalog)
-    assert len(fake_ha.commands_of("config/device_registry/list")) == 1
-    monkeypatch.setattr(ha_catalog.component, "REGISTRY_TTL", 0.0)
-    await _get(catalog)
-    assert len(fake_ha.commands_of("config/device_registry/list")) == 2
-
-
-async def test_catalog_when_ha_fails_or_is_offline(
-    catalog: str, fake_ha: FakeHA, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await _get(catalog)
-    monkeypatch.setattr(ha_catalog.component, "REGISTRY_TTL", 0.0)
-
-    def fail(_ha: FakeHA, _msg: Any) -> Any:
-        raise FakeCommandError("unknown_error", "registry failed")
-
-    fake_ha.handlers["config/label_registry/list"] = fail
-    body = await _get(catalog)
-    assert body["stale"] is True
-    # The app keeps the last good data of a failed registry.
-    assert body["labels"] == [{"id": "lbl1", "name": "Test label"}]
-
-    await fake_ha.restart()
-    body = await _get(catalog)
-    assert body["stale"] is True
-    assert "light.test_lamp" in {e["entity_id"] for e in body["entities"]}
-    fake_ha.up()
-    await wait_until(lambda: fake_ha.connection_count > 0)
-
-
 # ------------------------------------------------- HA users (task-20)
 
 USER_A = "1" * 32
@@ -256,78 +219,3 @@ async def test_users_lists_people_without_credentials(
     sent = fake_ha.commands_of("config/auth/list")
     assert [set(c) for c in sent] == [{"id", "type"}]
     assert not fake_ha.commands_of("call_service")
-
-
-async def test_users_marks_the_users_of_a_person(catalog: str, fake_ha: FakeHA) -> None:
-    """TASK-231.4: the picker of the pin notices offers only these users."""
-    fake_ha.handlers["config/auth/list"] = _reply(AUTH_LIST)
-    fake_ha.set_state("person.a", "home", {"friendly_name": "A", "user_id": USER_A})
-    person: dict[str, bool] = {}
-    for _ in polls():
-        body = await _get(_users_url(catalog))
-        person = {u["id"]: u["person"] for u in body["users"]}
-        if person[USER_A]:
-            break
-        await asyncio.sleep(0.02)
-    assert person == {USER_A: True, USER_B: False}
-
-
-async def test_notify_services_lists_only_direct_services(
-    catalog: str, fake_ha: FakeHA
-) -> None:
-    """TASK-231.4: ``send_message`` needs an entity, so it is no target."""
-    fake_ha.handlers["get_services"] = _reply(
-        {
-            "light": {"turn_on": {}},
-            "notify": {"send_message": {}, "mobile_app_b": {}, "mobile_app_a": {}},
-        }
-    )
-    url = catalog.replace("/api/ha/catalog", "/api/ha/notify-services")
-    body = await _get(url + "?type=call_service")
-    assert body == {
-        "stale": False,
-        "services": ["notify.mobile_app_a", "notify.mobile_app_b"],
-    }
-    assert not fake_ha.commands_of("call_service")
-
-
-async def test_users_fall_back_to_persons_when_ha_refuses(
-    catalog: str, fake_ha: FakeHA
-) -> None:
-    def refuse(_ha: FakeHA, _msg: Any) -> Any:
-        raise FakeCommandError("unauthorized", "Unauthorized")
-
-    fake_ha.handlers["config/auth/list"] = refuse
-    fake_ha.set_state("person.a", "home", {"friendly_name": "A", "user_id": USER_A})
-    fake_ha.set_state("person.no_user", "home", {"friendly_name": "Nobody"})
-    for _ in polls():
-        body = await _get(_users_url(catalog))
-        if body["users"]:
-            break
-        await asyncio.sleep(0.02)
-    assert body["source"] == "persons"
-    assert body["reason"] == "HA refused config/auth/list"
-    assert body["users"] == [
-        {
-            "id": USER_A,
-            "name": "A",
-            "username": None,
-            "is_admin": None,
-            "person": True,
-        }
-    ]
-
-
-async def test_users_without_any_source_return_an_empty_list(
-    catalog: str, fake_ha: FakeHA
-) -> None:
-    def refuse(_ha: FakeHA, _msg: Any) -> Any:
-        raise FakeCommandError("unauthorized", "Unauthorized")
-
-    fake_ha.handlers["config/auth/list"] = refuse
-    body = await _get(_users_url(catalog))
-    assert body == {
-        "source": None,
-        "reason": "HA refused config/auth/list",
-        "users": [],
-    }

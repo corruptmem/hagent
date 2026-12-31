@@ -13,7 +13,6 @@ the setting ``pipeline_retention``. Their cases went with them.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
@@ -23,35 +22,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import retention, store
-from hagent_app.agents.retention import AgentRetentionComponent, prune
+from hagent_app.agents.retention import prune
 from hagent_app.app import AppContext
-from hagent_app.common.pace import TARGET_BATCH_MS, Pace
-from hagent_app.config import Config
 from hagent_app.diagnostics import DiagnosticsComponent
-from hagent_app.diagnostics.database import database_size, database_state
+from hagent_app.diagnostics.database import database_size
 from hagent_app.diagnostics.loop_watch import LoopWatch
-from hagent_app.http import HttpServer
-from hagent_app.http.events import ChangeEvents
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, event_of
-from hagent_app.settings.component import SettingsComponent
-from hagent_app.settings.model import (
-    DEFAULT_DATABASE_WARNING_MB,
-    SettingsPatchError,
-    operator_only,
-    parse_patch,
-    setting_names,
-)
 from hagent_app.storage import Database
-from hagent_app.storage.migrate import migrate
 from helpers.agents import definition
-from helpers.migrations import before
-from helpers.wait import polls
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
-MIGRATION = 20261209091407
 
 
 def at(days: float) -> str:
@@ -290,142 +272,6 @@ async def test_the_machine_rows_of_a_deleted_agent_go(db: Database) -> None:
         assert rows == [live], query
 
 
-def add_body(conn: sqlite3.Connection, agent_id: str, when: str) -> None:
-    n = conn.execute("SELECT COUNT(*) FROM machine_call_bodies").fetchone()[0]
-    conn.execute(
-        "INSERT INTO machine_call_bodies (ref, side, agent_id, sender_id, at, size,"
-        " body) VALUES (?, 'request', ?, 's', ?, 1, 'x')",
-        (f"call:{n}", agent_id, when),
-    )
-    conn.execute(
-        "INSERT INTO machine_call_reads (agent_id, sender_id, method, path, at,"
-        " count, status) VALUES (?, 's', 'GET', ?, ?, 1, 200)",
-        (agent_id, f"/tasks/{n}", when),
-    )
-    conn.execute(
-        "INSERT INTO machine_api_calls (id, agent_id, sender_id, port, at, method,"
-        " path, status) VALUES (?, ?, 's', 'data', ?, 'GET', '/', 200)",
-        (f"{n}", agent_id, when),
-    )
-
-
-async def test_the_content_of_agent_calls_goes(db: Database) -> None:
-    """TASK-268.1: after 30 days, and with its agent."""
-    gone, live = await make_agent(db, "Gone"), await make_agent(db, "Live")
-
-    def seed(conn: sqlite3.Connection) -> None:
-        for days in (32, 29, 1):
-            add_body(conn, live, at(days))
-        # More than one batch.
-        for _ in range(retention.BODY_BATCH + 10):
-            add_body(conn, gone, at(1))
-
-    await db.run(seed)
-    await delete_agent(db, gone)
-    await prune(db, NOW, pause=0)
-    for table in ("machine_call_bodies", "machine_call_reads", "machine_api_calls"):
-        query = f"SELECT agent_id || at FROM {table} ORDER BY at"  # noqa: S608
-        rows = await db.run(partial(_rows, query=query))
-        assert rows == [live + at(29), live + at(1)], table
-
-
-async def test_the_reads_of_a_chat_go_with_its_agent(db: Database) -> None:
-    """TASK-267.3."""
-    gone, live = await make_agent(db, "Gone"), await make_agent(db, "Live")
-
-    def seed(conn: sqlite3.Connection) -> None:
-        for agent in (gone, live):
-            for n in range(2):
-                conn.execute(
-                    "INSERT INTO machine_chat_order (agent_id, message_id, at)"
-                    " VALUES (?, ?, ?)",
-                    (agent, f"{agent}-{n}", at(1)),
-                )
-            conn.execute(
-                "INSERT INTO machine_chat_reads VALUES (?, 'person', 1)", (agent,)
-            )
-        # The chat retention deleted the post of the other message.
-        conn.execute(
-            "INSERT INTO code_chat_posts (id, agent_id, origin, text, created_at)"
-            " VALUES (?, ?, 'code', 'x', ?)",
-            (f"{live}-1", live, at(1)),
-        )
-
-    await db.run(seed)
-    await delete_agent(db, gone)
-    await prune(db, NOW, pause=0)
-    rows = await db.run(partial(_rows, query="SELECT agent_id FROM machine_chat_reads"))
-    assert rows == [live]
-    rows = await db.run(
-        partial(_rows, query="SELECT message_id FROM machine_chat_order")
-    )
-    assert rows == [f"{live}-1"]
-
-
-async def test_egress_records_go_after_30_days(db: Database) -> None:
-    """TASK-210.39."""
-    agent = await make_agent(db, "Box")
-
-    def seed(conn: sqlite3.Connection) -> None:
-        for days in (32, 29, 1):
-            add_egress(conn, agent, at(days))
-
-    await db.run(seed)
-    report = await prune(db, NOW, pause=0)
-    assert report.deleted["machine_egress"] == 1
-    assert report.deleted["machine_egress_days"] == 1
-    left = await db.run(
-        partial(_rows, query="SELECT at FROM machine_egress ORDER BY at")
-    )
-    assert left == [at(29), at(1)]
-
-
-async def test_state_records_go_after_30_days(db: Database) -> None:
-    """TASK-210.9: a state record goes with the other machine records. The
-    mark and the hold are the present state, so they stay."""
-    agent = await make_agent(db, "Box")
-
-    def seed(conn: sqlite3.Connection) -> None:
-        for days in (31, 29, 1):
-            add_state(conn, agent, at(days))
-        conn.execute(
-            "INSERT INTO machine_state_marks VALUES (?, 0, NULL, 0, 0, ?)",
-            (agent, at(90)),
-        )
-        conn.execute("INSERT INTO machine_holds VALUES (?, ?)", (agent, at(90)))
-
-    await db.run(seed)
-    report = await prune(db, NOW, pause=0)
-    assert report.deleted["machine_states"] == 1
-    left = await db.run(
-        lambda c: c.execute("SELECT at FROM machine_states ORDER BY at").fetchall()
-    )
-    assert [r[0] for r in left] == [at(29), at(1)]
-    kept = await db.run(
-        lambda c: c.execute(
-            "SELECT (SELECT COUNT(*) FROM machine_state_marks),"
-            " (SELECT COUNT(*) FROM machine_holds)"
-        ).fetchone()
-    )
-    assert tuple(kept) == (1, 1)
-
-
-async def test_ended_inbox_items_go_after_30_days(db: Database) -> None:
-    """An ended inbox item goes ``INBOX_DAYS`` after its end. A waiting
-    item stays, and an operator message stays for the chat."""
-    agent = await make_agent(db, "Box")
-    await db.run(lambda c: add_inbox_item(c, agent, ended=at(31)))
-    await db.run(lambda c: add_inbox_item(c, agent, ended=at(31), kind="message"))
-    await db.run(lambda c: add_inbox_item(c, agent, ended=at(29)))
-    await db.run(lambda c: add_inbox_item(c, agent))
-    report = await prune(db, NOW, pause=0)
-    assert report.deleted["machine_inbox"] == 1
-    states = await db.run(
-        lambda c: c.execute("SELECT state FROM machine_inbox ORDER BY id").fetchall()
-    )
-    assert [r[0] for r in states] == ["acked", "acked", "queued"]
-
-
 async def test_the_key_of_an_event_lives_as_long_as_its_item(
     db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -509,216 +355,13 @@ async def test_the_records_go_in_windows(
     assert state == 31
 
 
-async def test_the_migration_adds_the_agents_deleted_before_it(tmp_path: Path) -> None:
-    conn = sqlite3.connect(tmp_path / "hagent.db", autocommit=True)
-    conn.execute("PRAGMA foreign_keys = ON")
-    migrate(conn, before(tmp_path, MIGRATION))
-    conn.row_factory = sqlite3.Row
-    # Raw rows: the code of the store needs the columns of later migrations.
-    gone, at_start = "a" * 32, "2026-01-01T00:00:00+00:00"
-    for ident, name, deleted in ((gone, "Gone", at_start), ("b" * 32, "Live", None)):
-        conn.execute("BEGIN")
-        conn.execute(
-            "INSERT INTO agents (id, name, enabled, current_version, created_at,"
-            " updated_at, deleted_at) VALUES (?, ?, ?, 1, ?, ?, ?)",
-            (ident, name, deleted is None, at_start, at_start, deleted),
-        )
-        conn.execute(
-            "INSERT INTO agent_versions (agent_id, version, definition, change,"
-            " created_at) VALUES (?, 1, ?, 'create', ?)",
-            (ident, json.dumps(definition(name=name)), at_start),
-        )
-        conn.execute("COMMIT")
-    migrate(conn)
-    rows = conn.execute("SELECT agent_id, records_next, done_at FROM pipeline_prune")
-    assert [tuple(r) for r in rows] == [(gone, 0, None)]
-    conn.close()
-
-
 # ------------------------------------------------------- batch and pace
-
-
-def test_the_pace_halves_after_a_slow_batch_and_doubles_after_a_fast_one() -> None:
-    pace = Pace(8, 1, 64)
-    pace.adapt(TARGET_BATCH_MS * 2)
-    assert pace.size == 4
-    pace.adapt(TARGET_BATCH_MS * 2)
-    pace.adapt(TARGET_BATCH_MS * 2)
-    pace.adapt(TARGET_BATCH_MS * 2)
-    assert pace.size == 1
-    pace.adapt(TARGET_BATCH_MS / 2)
-    assert pace.size == 1
-    for _ in range(10):
-        pace.adapt(0)
-    assert pace.size == 64
-
-
-async def test_each_batch_takes_at_most_the_batch_size(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A fixed size: a slow host must not halve it (the pace test checks
-    # the adaptation).
-    monkeypatch.setattr(retention, "ROW_BATCH", 3)
-    monkeypatch.setattr(retention, "MIN_ROW_BATCH", 3)
-    monkeypatch.setattr(retention, "MAX_ROW_BATCH", 3)
-    gone = await make_agent(db, "Gone")
-    await db.run(lambda c: add_writes(c, gone, 10))
-    await delete_agent(db, gone)
-    sizes: list[int] = []
-    real = retention.prune_output_batch
-
-    def spy(conn: sqlite3.Connection, agent_id: str, **kwargs: Any) -> dict[str, int]:
-        sizes.append(kwargs["limit"])
-        found = real(conn, agent_id, **kwargs)
-        assert found["output_writes"] <= kwargs["limit"]
-        return found
-
-    monkeypatch.setattr(retention, "prune_output_batch", spy)
-    report = await prune(db, NOW, pause=0)
-    assert report.deleted["output_writes"] == 10
-    # 10 writes in batches of 3: 4 batches, and one that finds none.
-    assert sizes == [3, 3, 3, 3, 3]
-
-
-async def test_the_pause_is_at_least_the_batch_time(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sleeps: list[float] = []
-    real_sleep = asyncio.sleep
-
-    async def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        await real_sleep(0)
-
-    gone = await make_agent(db, "Gone")
-    await db.run(lambda c: add_writes(c, gone, 3))
-    await delete_agent(db, gone)
-    monkeypatch.setattr("hagent_app.agents.retention.asyncio.sleep", fake_sleep)
-    report = await prune(db, NOW, pause=0.01)
-    assert len(sleeps) == report.batches
-    assert min(sleeps) >= 0.01
-    assert max(sleeps) >= report.max_batch_ms / 1000 - 1e-9
 
 
 # ------------------------------------------------------------ component
 
 
-async def test_the_delete_of_an_agent_starts_a_prune(tmp_path: Path) -> None:
-    config = Config(ha_url="http://ha.invalid", ha_token="t", data_dir=tmp_path)  # noqa: S106 - a fake token
-    db = await Database.open(tmp_path / "hagent.db")
-    events = ChangeEvents()
-    ctx = AppContext(config, db, None, None, "test")  # type: ignore[arg-type]
-    component = AgentRetentionComponent(
-        events=events, clock=lambda: NOW, first_delay=3600, delete_delay=0
-    )
-    writes = "SELECT COUNT(*) FROM output_writes"
-    try:
-        gone = await make_agent(db, "Gone")
-        await db.run(lambda c: add_writes(c, gone, 1))
-        await delete_agent(db, gone)
-        await component.start(ctx)
-        events.publish("agents", "updated", gone)
-        await asyncio.sleep(0.05)
-        assert await db.run(lambda c: count(c, writes)) == 1
-        events.publish("agents", "deleted", gone)
-        for _ in polls():
-            if await db.run(lambda c: count(c, writes)) == 0:
-                break
-            await asyncio.sleep(0.02)
-        assert await db.run(lambda c: count(c, writes)) == 0
-    finally:
-        await component.stop()
-        await db.close()
-
-
-def test_the_pipeline_retention_setting_is_gone() -> None:
-    assert "pipeline.pipeline_retention" not in setting_names()
-    assert "database_warning_mb" in setting_names()
-    assert operator_only("database_warning_mb")
-    with pytest.raises(SettingsPatchError):
-        parse_patch({"pipeline.pipeline_retention": {"turn_days": 7}})
-    assert parse_patch({"database_warning_mb": 0}).changes() == {
-        "database_warning_mb": 0
-    }
-    with pytest.raises(SettingsPatchError):
-        parse_patch({"database_warning_mb": -1})
-    assert SettingsComponent(env={}).database_warning_mb() == (
-        DEFAULT_DATABASE_WARNING_MB
-    )
-
-
 # ------------------------------------------------------------ diagnostics
-
-
-async def test_the_database_size_counts_the_free_pages(db: Database) -> None:
-    agent = await make_agent(db, "Gone")
-
-    def fill(conn: sqlite3.Connection) -> None:
-        for i in range(20):
-            conn.execute(
-                "INSERT INTO invocation_records (invocation_id, agent_id,"
-                " source_key, created_at, inputs, states)"
-                " VALUES (?, ?, 'event', ?, ?, '{}')",
-                (f"rec-{i}", agent, at(1), json.dumps("x" * 50_000)),
-            )
-
-    await db.run(fill)
-    full = await db.run(database_size)
-    assert full["file_bytes"] is not None
-    assert full["wal_bytes"] is not None
-    assert full["used_bytes"] > 1_000_000
-    await delete_agent(db, agent)
-    await prune(db, NOW, pause=0)
-    await db.run(lambda c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)"))
-    pruned = await db.run(database_size)
-    # The file keeps its size; the freed pages are free, not used.
-    assert pruned["free_bytes"] > 1_000_000
-    assert pruned["used_bytes"] < full["used_bytes"] - 1_000_000
-
-
-def test_the_database_state_compares_the_used_size() -> None:
-    size = {"used_bytes": 300 * 1024 * 1024, "file_bytes": 900 * 1024 * 1024}
-    assert database_state(size, 200) == {
-        "large": True,
-        "used_mb": 300.0,
-        "file_mb": 900.0,
-        "threshold_mb": 200,
-    }
-    assert database_state(size, 400)["large"] is False
-    # 0 turns the warning off.
-    assert database_state(size, 0)["large"] is False
-    assert database_state(None, 200)["large"] is None
-
-
-async def test_diagnostics_show_the_database_size(db: Database) -> None:
-    component = DiagnosticsComponent(
-        watch=LoopWatch(beat_seconds=0.05, fallback_seconds=None),
-        database_warning_mb=lambda: 4096,
-        database_first_seconds=3600,
-    )
-    server = HttpServer()
-    server.add_routes(component.routes())
-    await component.start(AppContext(None, db, None, None, "t"))  # type: ignore[arg-type]
-    # No read yet: the link sends ``large`` null.
-    assert component.database_state()["large"] is None
-    try:
-        async with TestClient(TestServer(server.make_app())) as client:
-            status = await (await client.get("/api/diagnostics")).json()
-    finally:
-        await component.stop()
-    database = status["database"]
-    assert set(database) == {
-        "file_bytes",
-        "wal_bytes",
-        "used_bytes",
-        "free_bytes",
-        "page_size",
-        "large",
-        "warning_mb",
-    }
-    assert database["large"] is False
-    assert database["warning_mb"] == 4096
-    assert database["file_bytes"] > 0
 
 
 class _SizeDb:

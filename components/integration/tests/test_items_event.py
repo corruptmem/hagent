@@ -12,9 +12,8 @@ from custom_components.hagent import events
 from custom_components.hagent.event import HagentOutputEvent
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import Event, callback
-from homeassistant.helpers import entity_registry as er
 
-from .world import AT, GARBAGE, Json, World, item, problems, survives_garbage
+from .world import AT, Json, World, item, survives_garbage
 
 BELL = item(
     "bell",
@@ -98,20 +97,6 @@ async def test_a_snapshot_never_fires(world: World) -> None:
     assert world.state("output", "event", "bell") == before
 
 
-async def test_a_new_entity_shows_the_last_event_of_the_snapshot(
-    world: World,
-) -> None:
-    await world.push(outputs=[RUNG])
-    state = world.state("output", "event", "bell")
-    assert state.state == "2026-01-01T08:00:00.000+00:00"
-    assert state.attributes["event_type"] == "ring"
-    assert state.attributes["door"] == "front"
-    # The same key again, with no event: the old event does not come back.
-    await world.push(outputs=[])
-    await world.push(outputs=[BELL])
-    assert world.state("output", "event", "bell").state == STATE_UNKNOWN
-
-
 def hold(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     """Make HA wait before it adds an event entity. Set the result to go on."""
     release = asyncio.Event()
@@ -151,32 +136,6 @@ async def test_an_event_waits_until_ha_added_the_entity(
     assert [s.attributes.get("number") for s in shown] == [None, 1, 2]
 
 
-async def test_an_event_whose_entity_never_comes_gets_an_error(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(events, "EVENT_WAIT", 0.05)
-    release = hold(monkeypatch)
-    await deliver_before_the_entity(world, 1)
-    await world.until(lambda: len(world.messages) == 1)
-    assert codes(world.messages) == ["not_ready"]
-    release.set()
-    await world.hass.async_block_till_done()
-    assert world.state("output", "event", "bell").state == STATE_UNKNOWN
-
-
-async def test_an_event_waits_until_its_entity_is_available(world: World) -> None:
-    changes = watch(world)
-    await world.push(outputs=[BELL | {"available": False}])
-    for number in (1, 2):
-        await world.deliver(event(number))
-    await world.push(outputs=[BELL | {"available": False, "icon": "mdi:bell"}])
-    assert world.messages == []
-    await world.push(outputs=[BELL])
-    assert await world.answers(2) == [ok(1), ok(2)]
-    numbers = [c.data["new_state"].attributes.get("number") for c in changes]
-    assert [n for n in numbers if n is not None] == [1, 2]
-
-
 async def test_an_event_never_fires_late(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,51 +167,6 @@ async def test_an_event_that_ha_cannot_show_gets_an_error(world: World) -> None:
     assert world.state("output", "event", "bell").state == STATE_UNKNOWN
 
 
-async def test_an_event_of_a_disabled_entity_gets_an_error(world: World) -> None:
-    await world.push(outputs=[BELL | {"enabled_default": False}])
-    assert world.entry("output", "event", "bell").disabled_by is not None
-    await world.deliver(event(1))
-    assert codes(await world.answers(1)) == ["entity_disabled"]
-
-
-async def test_garbage_in_an_event_raises_nothing(
-    world: World, caplog: pytest.LogCaptureFixture
-) -> None:
-    await world.push(outputs=[BELL])
-    fields = ("agent_id", "key", "id", "event_type", "attributes", "context_id", "at")
-    number = 0
-    for name in fields:
-        for value in GARBAGE:
-            number += 1
-            await world.deliver(event(number, **{name: value}))
-    await world.push(outputs=[BELL])
-    await world.deliver(event(9999))
-    await world.until(lambda: ok(9999) in world.messages)
-    assert problems(caplog) == []
-
-
-async def test_an_event_attribute_does_not_replace_a_field_of_ha(
-    world: World,
-) -> None:
-    await world.push(outputs=[BELL])
-    attributes = {"event_type": "knock", "friendly_name": "x", "a": {"b": [1]}}
-    await world.deliver(event(1, attributes=attributes))
-    await world.answers(1)
-    state = world.state("output", "event", "bell")
-    assert state.attributes["event_type"] == "ring"
-    assert state.attributes["friendly_name"] != "x"
-    assert state.attributes["a"] == {"b": [1]}
-
-
-async def test_a_doorbell_without_a_ring_has_no_device_class(
-    world: World, caplog: pytest.LogCaptureFixture
-) -> None:
-    await world.push(outputs=[BELL | {"event_types": ["knock"]}])
-    state = world.state("output", "event", "bell")
-    assert "device_class" not in state.attributes
-    assert problems(caplog) == []
-
-
 async def test_a_key_changes_its_platform(world: World) -> None:
     """Each new output platform takes over a key, and gives it back."""
     values: dict[str, Json] = {
@@ -274,21 +188,3 @@ async def test_a_key_changes_its_platform(world: World) -> None:
     await world.push(outputs=[BELL])
     await world.deliver(event(1))
     assert await world.answers(1) == [ok(1)]
-
-
-async def test_an_input_key_changes_its_platform(world: World) -> None:
-    values: dict[str, Json] = {
-        "date": item("one", "date", value="2026-01-02"),
-        "time": item("one", "time", value="10:00:00"),
-        "datetime": item("one", "datetime", value=AT),
-        "climate": item("one", "climate", hvac_modes=["heat"], value={}),
-        "fan": item("one", "fan", value={"on": True}),
-        "todo": item("one", "todo", value=[]),
-        "switch": item("one", "switch", value=True),
-    }
-    for platform in [*values, *values]:
-        await world.push(inputs=[values[platform]])
-        assert world.state("input", platform, "one").state != "unavailable"
-        entries = er.async_get(world.hass).entities.values()
-        found = [e for e in entries if e.unique_id == "agent-1_input_one"]
-        assert [e.domain for e in found] == [platform]

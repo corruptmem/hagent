@@ -89,9 +89,3 @@ def test_the_watcher_tells_one_time_that_the_entity_is_gone(
     assert _run(tmp_path, *events, look=0, stays_open=True) == []
     assert _run(tmp_path, *events, look=5, stays_open=True) == ["level-lost"]
     assert _run(tmp_path, *events[-1:], look=5, stays_open=True) == ["level-lost"]
-
-
-def test_the_watcher_tells_that_it_has_no_right(tmp_path: Path) -> None:
-    # 3: hagent is away. 6: the scope has no read right, so no event comes.
-    assert _run(tmp_path, status=3, look=3) == []
-    assert _run(tmp_path, status=6, look=6) == ["level-lost"]

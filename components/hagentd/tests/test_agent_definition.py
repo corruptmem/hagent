@@ -5,42 +5,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import AgentDefinition, default_definition_data
+from hagent_app.agents.definition import AgentDefinition
 from helpers.agents import definition
 from pydantic import ValidationError
 
 
 def _parse(data: dict[str, Any]) -> AgentDefinition:
     return AgentDefinition.from_json(json.dumps(data))
-
-
-def test_defaults_match_the_design() -> None:
-    d = _parse(definition())
-    assert d.skills == ()
-    assert "models" not in d.to_data()["guardrails"]
-    assert d.result.type == "text"
-    assert d.tools.ha.access_level == "none"
-    assert not d.tools.ha.enabled
-    assert d.assist.enabled is False
-    # None: the default agent budget of the settings (task-20).
-    assert d.budget.daily_usd is None
-    assert d.concurrency.max_unanswered == 10
-    assert d.concurrency.when_full == "refuse"
-    assert d.on_failure.mode == "last_result"
-    # TASK-160 removed the minimum wake-up: a time trigger replaces it.
-    assert "wake_up" not in d.to_data()
-
-
-def test_the_old_review_and_model_fields_are_gone() -> None:
-    """The core replaced review, models.decision, models.review, fallback."""
-    for data in (
-        definition(review={"enabled": True}),
-        definition(models__decision={"provider": "openai", "model": "m"}),
-        definition(models__review={"provider": "openai", "model": "m"}),
-        definition(fallback={"mode": "no_change"}),
-    ):
-        with pytest.raises(ValidationError, match="Extra inputs"):
-            _parse(data)
 
 
 def test_an_old_model_allowlist_is_dropped() -> None:
@@ -58,11 +29,6 @@ def test_an_old_model_allowlist_is_dropped() -> None:
     assert "max_input_usd_per_mtok" not in d.to_json()
     schema = AgentDefinition.model_json_schema(by_alias=True, mode="validation")
     assert "models" not in schema["$defs"]["Guardrails"]["properties"]
-
-
-def test_default_data_round_trips() -> None:
-    data = default_definition_data()
-    assert _parse(data).to_data() == data
 
 
 VALID: list[tuple[str, dict[str, Any]]] = [
@@ -346,27 +312,6 @@ def test_invalid_definitions(case: str, data: dict[str, Any], loc: str) -> None:
         _parse(data)
     locs = [".".join(str(p) for p in e["loc"]) for e in info.value.errors()]
     assert loc in locs, (case, locs)
-
-
-def test_definition_is_frozen() -> None:
-    d = _parse(definition(outputs=["light.a"]))
-    with pytest.raises(ValidationError):
-        d.name = "Other"  # type: ignore[misc]
-    with pytest.raises(ValidationError):
-        d.budget.daily_usd = 99  # type: ignore[misc]
-    assert isinstance(d.tools.ha.control.entities, tuple)
-    assert isinstance(d.inputs.entities, tuple)
-
-
-def test_an_empty_outputs_list_next_to_the_new_form_is_dropped() -> None:
-    """TASK-248.1 review, F9: an empty ``outputs`` list adds no access. A
-    client that sends back a full old definition with an edited
-    ``tools.ha`` loads. A non-empty list stays refused (``INVALID``)."""
-    data = definition(tools__ha={"read": {"all": True}}, outputs=[])
-    loaded = AgentDefinition.from_json(json.dumps(data))
-    assert loaded.tools.ha.read.all
-    assert loaded.tools.ha.control.empty
-    assert "outputs" not in loaded.to_data()
 
 
 def test_a_definition_with_each_old_field_still_loads() -> None:

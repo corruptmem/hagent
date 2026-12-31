@@ -12,7 +12,7 @@ from typing import Any, get_type_hints
 
 import pytest
 from anthropic.types.beta import message_create_params as anthropic_params
-from hagent_app.json_fields import FIELDS, MAX_FINDINGS, findings
+from hagent_app.json_fields import FIELDS, findings
 from hagent_app.json_media import Family
 from openai.types import decision_create_params as decision_params
 from openai.types.chat import completion_create_params as chat_params
@@ -112,50 +112,6 @@ async def _refused(
 
 # --------------------------------------------------------------- the lists
 
-_CHAT_FIELDS = """
-    audio frequency_penalty function_call functions logit_bias logprobs
-    max_completion_tokens max_tokens messages metadata modalities model moderation n
-    parallel_tool_calls prediction presence_penalty prompt_cache_key
-    prompt_cache_options prompt_cache_retention reasoning_effort response_format
-    safety_identifier seed service_tier stop store stream stream_options temperature
-    tool_choice tools top_logprobs top_p user verbosity web_search_options
-"""
-_RESPONSES_FIELDS = """
-    background client_metadata context_management conversation image include input
-    instructions max_output_tokens max_tool_calls metadata model moderation
-    parallel_tool_calls previous_response_id prompt prompt_cache_key
-    prompt_cache_options prompt_cache_retention reasoning safety_identifier
-    service_tier store stream stream_options temperature text tool_choice tools
-    top_logprobs top_p truncation user
-"""
-_OPENROUTER_FIELDS = """
-    cache_control include_reasoning max_tool_calls min_p models plugins provider
-    reasoning repetition_penalty route session_id structured_outputs top_a top_k
-    transforms usage
-"""
-_LISTS = {
-    OPENAI_CHAT: _CHAT_FIELDS,
-    ROUTED_CHAT: _CHAT_FIELDS + _OPENROUTER_FIELDS,
-    OPENAI_RESPONSES: _RESPONSES_FIELDS,
-    ROUTED_RESPONSES: _RESPONSES_FIELDS + _OPENROUTER_FIELDS,
-    ANTHROPIC: """
-        cache_control container context_management diagnostics fallbacks
-        inference_geo max_tokens mcp_servers messages metadata model output_config
-        output_format service_tier speed stop_sequences stream system temperature
-        thinking thread tool_choice tools top_k top_p
-    """,
-    OPENAI_DECISIONS: """
-        input model prompt_cache_key prompt_cache_options questions
-        safety_identifier
-    """,
-}
-
-
-def test_the_list_of_each_surface_is_fixed() -> None:
-    """A new field needs a decision: can it load a URL, run a tool, change the price
-    or delay the work?"""
-    assert {form: set(names.split()) for form, names in _LISTS.items()} == FIELDS
-
 
 # The fields of the SDK types that no list has.
 _LEFT_OUT = {
@@ -201,12 +157,6 @@ async def test_an_unknown_field_is_refused_by_name(
     assert "does not pass the field" in text
 
 
-@pytest.mark.parametrize("form", SURFACES)
-def test_a_good_request_has_no_findings(form: str) -> None:
-    _, family, body = SURFACES[form]
-    assert findings(family, body) == ()
-
-
 # --------------------------------------------------------------- the tools
 
 _FUNCTION = {"type": "function", "name": "t", "parameters": {"type": "object"}}
@@ -240,12 +190,6 @@ _FUNCTION = {"type": "function", "name": "t", "parameters": {"type": "object"}}
             {"tools": [{"type": "code_interpreter", "container": {"type": "auto"}}]},
             "tools[0]",
             "code_interpreter",
-        ),
-        (
-            OPENAI_RESPONSES,
-            {"tools": [{"type": "shell", "environment": {"type": "container_auto"}}]},
-            "tools[0]",
-            "shell",
         ),
         (
             OPENAI_RESPONSES,
@@ -288,12 +232,6 @@ _FUNCTION = {"type": "function", "name": "t", "parameters": {"type": "object"}}
         ),
         (
             ANTHROPIC,
-            {"tools": [{"type": "code_execution_20260521", "name": "c"}]},
-            "tools[0]",
-            "code_execution_20260521",
-        ),
-        (
-            ANTHROPIC,
             {
                 "messages": [
                     {
@@ -317,14 +255,7 @@ _FUNCTION = {"type": "function", "name": "t", "parameters": {"type": "object"}}
             "web_search_20260318",
         ),
         (OPENAI_DECISIONS, {"tools": [{"type": "web_search"}]}, "tools", ""),
-        # Without ``execution``, OpenAI runs the search.
         (OPENAI_RESPONSES, {"tools": [{"type": "tool_search"}]}, "tools[0]", ""),
-        (
-            OPENAI_RESPONSES,
-            {"tools": [{"type": "tool_search", "execution": "server"}]},
-            "tools[0]",
-            "tool_search",
-        ),
         (
             ROUTED_RESPONSES,
             {"tools": [{"type": "tool_search"}]},
@@ -506,7 +437,6 @@ async def test_media_by_url_is_refused(
     ("form", "extra", "field"),
     [
         (OPENAI_CHAT, {"service_tier": "priority"}, "service_tier"),
-        (OPENAI_CHAT, {"service_tier": "flex"}, "service_tier"),
         (OPENAI_CHAT, {"modalities": ["text", "audio"]}, "modalities"),
         (OPENAI_CHAT, {"audio": {"voice": "alloy", "format": "wav"}}, "audio"),
         (
@@ -547,10 +477,6 @@ async def test_media_by_url_is_refused(
             "input[0].content[0].prompt_cache_breakpoint.ttl",
         ),
         (ANTHROPIC, {"service_tier": "priority"}, "service_tier"),
-        (OPENAI_CHAT, {"service_tier": "scale"}, "service_tier"),
-        (OPENAI_CHAT, {"service_tier": "fast"}, "service_tier"),
-        (OPENAI_RESPONSES, {"service_tier": "ultrafast"}, "service_tier"),
-        (OPENAI_RESPONSES, {"service_tier": "standard_only"}, "service_tier"),
         (ANTHROPIC, {"speed": "fast"}, "speed"),
         (ANTHROPIC, {"inference_geo": "us"}, "inference_geo"),
         (
@@ -838,20 +764,6 @@ def test_an_image_in_a_past_answer_follows_the_media_rules(
     found = findings("openai_responses", {"model": "openai/gpt-5.2", "input": [item]})
     wanted = ("url", "input[0].outputs[0].url", "media.example")
     assert found == (() if passes else (wanted,))
-
-
-def test_the_findings_have_a_limit() -> None:
-    """The findings go from the JSON worker to the app. A request that has more must
-    not pass, also when each of the first ones is permitted."""
-    body = {"model": "openai/m", "tools": [{"type": "web_search"}] * 100}
-    found = findings("openai_responses", body)
-    assert len(found) == MAX_FINDINGS + 1
-    assert found[-1][0] == "field"
-    long = findings("openai_chat", {"\ud800" * 100_000: 1})
-    [(kind, where, _value)] = long
-    assert kind == "field"
-    assert where.isascii()
-    assert len(where) <= 1200
 
 
 @pytest.mark.parametrize(

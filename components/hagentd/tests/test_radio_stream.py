@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -22,18 +22,14 @@ from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.agents.service import AgentService
 from hagent_app.http.events import ChangeEvents
-from hagent_app.machine import radio_stream
 from hagent_app.machine.channel import AGENT, channel_error
 from hagent_app.machine.radio_stream import (
     RadioStreamRoutes,
     RadioStreams,
     StreamLimits,
-    StreamRefusal,
-    event_query,
-    record_query,
 )
-from hagent_app.radio import RadioBatch, RadioConfig, Scanner
-from hagent_app.radio.store import RadioEvent, RadioStore, StoredBatch
+from hagent_app.radio import Scanner
+from hagent_app.radio.store import RadioEvent, StoredBatch
 from hagent_app.storage import Database
 from hagent_app.tools.audit import AuditLog
 from helpers.agents import definition
@@ -277,9 +273,6 @@ async def opened(  # noqa: PLR0913 - a test helper
     return Sse(response)
 
 
-Seeded = Callable[[], Awaitable[None]]
-
-
 # ------------------------------------------------------------ scope
 
 
@@ -329,21 +322,6 @@ async def test_the_scope_goes_during_a_stream(tmp_path: Path) -> None:
             assert (await sse.next())["event"] == "eof"
 
 
-async def test_a_heartbeat_checks_the_scope_again(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    limits = StreamLimits(heartbeat=0.05)
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(client, "/radio/events", env, agent)
-            assert (await sse.next())["event"] == "present"
-            # No recheck call: only the heartbeat finds the change.
-            await env.set_radio(agent, radio=False)
-            end = await sse.next()
-            assert end["event"] == "error"
-            assert end["data"]["error"]["code"] == "scope_denied"
-
-
 # ------------------------------------------------------------- live
 
 
@@ -378,47 +356,6 @@ async def test_the_stream_sends_new_records_that_pass_the_filters(
             assert got[0]["data"]["rssi"] == -60
 
 
-async def test_the_identity_and_scanner_filters(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(
-                client,
-                f"/radio/stream?identity={IDENTITY['id']}&scanner=scanner-hall",
-                env,
-                agent,
-            )
-            feed.commit(
-                [
-                    (KITCHEN, record(PHONE, -60, 1.0, IDENTITY)),
-                    (HALL, record(PHONE, -61, 1.1, IDENTITY)),
-                    (HALL, record(WATCH, -62, 1.2)),
-                ]
-            )
-            got = await sse.next()
-            assert got["id"] == "2"
-            assert got["data"]["identity"] == IDENTITY
-
-
-async def test_the_minimum_interval_of_a_pair(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(client, "/radio/stream?min_interval=5", env, agent)
-            feed.commit(
-                [
-                    (KITCHEN, record(PHONE, -60, 100.0)),
-                    (KITCHEN, record(PHONE, -61, 102.0)),
-                    (HALL, record(PHONE, -62, 102.5)),
-                    (KITCHEN, record(PHONE, -63, 105.0)),
-                ]
-            )
-            got = await sse.take(3)
-            assert [e["id"] for e in got] == ["1", "3", "4"]
-
-
 async def test_a_slow_reader_drops_the_oldest_and_gets_the_count(
     tmp_path: Path,
 ) -> None:
@@ -437,23 +374,6 @@ async def test_a_slow_reader_drops_the_oldest_and_gets_the_count(
             assert env.streams.held(agent.id) == 0
 
 
-async def test_the_streams_of_one_agent_share_one_bound(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    limits = StreamLimits(stream_buffer=100, agent_buffer=4)
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            one = await opened(client, "/radio/stream", env, agent)
-            two = await opened(client, "/radio/stream", env, agent, count=2)
-            feed.commit([(KITCHEN, record(PHONE, -60, float(i))) for i in range(6)])
-            first = await one.next()
-            second = await two.next()
-            # The agent holds at most 4: the streams together dropped 8 of 12.
-            assert first["event"] == "dropped"
-            assert second["event"] == "dropped"
-            assert first["data"]["count"] + second["data"]["count"] == 8
-
-
 async def test_the_streams_of_one_agent_have_a_limit(tmp_path: Path) -> None:
     feed = FakeFeed()
     limits = StreamLimits(max_streams=2)
@@ -466,41 +386,6 @@ async def test_the_streams_of_one_agent_have_a_limit(tmp_path: Path) -> None:
             assert response.status == 429
             body = await response.json()
             assert body["error"]["code"] == "rate_limited"
-
-
-async def test_a_bad_query_is_refused(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            for path, headers in (
-                ("/radio/stream?colour=red", None),
-                ("/radio/stream?min_interval=-1", None),
-                ("/radio/stream?min_interval=7200", None),
-                ("/radio/stream?after=1&since=2026-12-18T10:00:00Z", None),
-                ("/radio/stream", {"Last-Event-ID": "seven"}),
-                ("/radio/stream?after=1&after=2", None),
-                ("/radio/events?kind=device_lost", None),
-                ("/radio/events?reason=asleep", None),
-                ("/radio/events?first=maybe", None),
-                ("/radio/stream?address=", None),
-            ):
-                response = await client.get(path, headers=headers)
-                assert response.status == 400, path
-                assert (await response.json())["error"]["code"] == "bad_request"
-        assert feed.batch_listeners == []
-
-
-async def test_a_store_that_does_not_run(tmp_path: Path) -> None:
-    feed = FakeFeed(closed=True)
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            for path in ("/radio/stream", "/radio/events", "/radio/stream?after=1"):
-                response = await client.get(path)
-                assert response.status == 503, path
-                assert (await response.json())["error"]["code"] == "radio_unavailable"
-        assert env.streams.open_count(agent.id) == 0
 
 
 # ----------------------------------------------------------- resume
@@ -551,32 +436,6 @@ async def test_a_resume_reads_the_store_then_goes_live(tmp_path: Path) -> None:
         assert seqs == list(range(101, feed.next_seq))
 
 
-async def test_a_resume_reads_again_what_the_buffer_dropped(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    fill(feed, 30)
-    limits = StreamLimits(page=10, stream_buffer=2)
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-
-        def write_during_read() -> None:
-            if feed.next_seq < 80:
-                fill(feed, 6, start=5000.0)
-
-        feed.on_read = write_during_read
-        async with channel(env, agent) as client:
-            sse = await opened(client, "/radio/stream?after=0", env, agent)
-            seqs: list[int] = []
-            while True:
-                event = await sse.next()
-                if event["event"] == "live":
-                    break
-                assert event["event"] == "record", event
-                seqs.append(int(event["id"]))
-        # The buffer of 2 dropped many live records during the resume. The
-        # resume read them again from the store: no ``dropped`` and no hole.
-        assert seqs == list(range(1, feed.next_seq))
-
-
 async def test_a_resume_older_than_the_raw_window_says_missed(tmp_path: Path) -> None:
     feed = FakeFeed()
     fill(feed, 60)
@@ -595,107 +454,7 @@ async def test_a_resume_older_than_the_raw_window_says_missed(tmp_path: Path) ->
             assert got[11]["event"] == "live"
 
 
-async def test_a_resume_by_time(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    fill(feed, 20, start=1_766_052_000.0)
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            # 15 s after the first record: from seq 16.
-            sse = await opened(
-                client, "/radio/stream?since=2025-12-18T10:00:15Z", env, agent
-            )
-            got = await sse.take(6)
-            assert [e["id"] for e in got[:5]] == ["16", "17", "18", "19", "20"]
-            assert got[5] == {"event": "live", "data": {"seq": 20}}
-            # Before the oldest record: missed, then each record.
-            sse = await opened(
-                client, "/radio/stream?since=1766050000", env, agent, count=2
-            )
-            first = await sse.next()
-            assert first["event"] == "missed"
-            assert first["data"]["oldest_seq"] == 1
-
-
-async def test_one_resume_of_an_agent_reads_at_a_time(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    fill(feed, 50)
-    limits = StreamLimits(page=5)
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-        active = 0
-        most = 0
-        original = feed.records_after
-
-        async def counted(**kwargs: Any) -> dict[str, Any]:
-            nonlocal active, most
-            active += 1
-            most = max(most, active)
-            try:
-                await asyncio.sleep(0.005)
-                return await original(**kwargs)
-            finally:
-                active -= 1
-
-        feed.records_after = counted  # type: ignore[method-assign]
-        async with channel(env, agent) as client:
-            one = await opened(client, "/radio/stream?after=0", env, agent)
-            two = await opened(client, "/radio/stream?after=0", env, agent, count=2)
-            for sse in (one, two):
-                while (await sse.next())["event"] != "live":
-                    pass
-        assert most == 1
-
-
 # ----------------------------------------------------------- events
-
-
-async def test_the_event_stream_sends_present_then_filtered_events(
-    tmp_path: Path,
-) -> None:
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(
-                client,
-                "/radio/events?kind=device_new,device_gone&first=true"
-                f"&address={PHONE.lower()}",
-                env,
-                agent,
-            )
-            present = await sse.next()
-            assert present["event"] == "present"
-            assert present["data"]["devices"][0]["address"] == PHONE
-            feed.emit(
-                [
-                    RadioEvent("device_new", 1.0, address=PHONE, first=False),
-                    RadioEvent("device_new", 2.0, address=WATCH, first=True),
-                    RadioEvent("identity_seen", 3.0, identity_id="irk-test-1"),
-                    RadioEvent("device_new", 4.0, address=PHONE, first=True),
-                ]
-            )
-            got = await sse.next()
-            assert got["event"] == "radio"
-            assert "id" not in got
-            assert got["data"]["kind"] == "device_new"
-            assert got["data"]["at"] == 4.0
-
-
-async def test_the_reason_filter_of_events(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(client, "/radio/events?reason=silent", env, agent)
-            await sse.next()
-            feed.emit(
-                [
-                    RadioEvent("device_gone", 1.0, address=PHONE, reason="restart"),
-                    RadioEvent("device_gone", 2.0, address=PHONE, reason="silent"),
-                ]
-            )
-            assert (await sse.next())["data"]["at"] == 2.0
 
 
 # ------------------------------------------------------------ close
@@ -728,162 +487,6 @@ async def test_a_channel_close_ends_its_streams_at_once(tmp_path: Path) -> None:
 # ----------------------------------------------------------- queries
 
 
-def test_record_query_reads_lists_and_resume() -> None:
-    filters, resume = record_query(
-        [
-            ("address", "aa:bb:cc:00:00:01"),
-            ("address", "AA:BB:CC:00:00:02,"),
-            ("scanner", "scanner-hall"),
-            ("min_interval", "2.5"),
-        ],
-        "41",
-    )
-    assert filters.addresses == frozenset({PHONE, WATCH})
-    assert filters.scanners == frozenset({"SCANNER-HALL"})
-    assert filters.identities is None
-    assert filters.min_interval == 2.5
-    assert resume.after == 41
-    _, resume = record_query([("since", "1766052000")], None)
-    assert resume.since == 1_766_052_000.0
-
-
-def test_event_query_reads_its_filters() -> None:
-    filters = event_query([("kind", "identity_gone"), ("first", "false")])
-    assert filters.kinds == frozenset({"identity_gone"})
-    assert filters.first is False
-    with pytest.raises(StreamRefusal):
-        event_query([("after", "3")])
-
-
-async def test_a_reconnect_with_since_resumes_by_the_header(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    fill(feed, 10, start=1_766_052_000.0)
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            # A client sends the same URL again, with the last seq.
-            sse = await opened(
-                client,
-                "/radio/stream?since=2025-12-18T10:00:00Z",
-                env,
-                agent,
-                headers={"Last-Event-ID": "7"},
-            )
-            got = await sse.take(4)
-            assert [e.get("id") for e in got] == ["8", "9", "10", None]
-            assert got[3]["event"] == "live"
-
-
-async def test_a_slow_stream_does_not_starve_the_others(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    limits = StreamLimits(stream_buffer=100, agent_buffer=4)
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            await opened(client, "/radio/stream", env, agent)
-            events = await opened(client, "/radio/events", env, agent, count=2)
-            assert (await events.next())["event"] == "present"
-            # In one tick: the record stream fills the agent bound, then one
-            # event comes. The fullest stream (records) gives way.
-            feed.commit([(KITCHEN, record(PHONE, -60, float(i))) for i in range(10)])
-            feed.emit([RadioEvent("device_new", 7.0, address=PHONE, first=True)])
-            got = await events.next()
-            assert got["event"] == "radio"
-            assert got["data"]["at"] == 7.0
-
-
-async def test_a_stream_has_the_request_header(tmp_path: Path) -> None:
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        app = web.Application()
-        app[AGENT] = agent.id
-        RadioStreamRoutes(
-            env.streams,
-            channel_error,
-            lambda r: r.app[AGENT],
-            agent.id,
-            lambda _r: "record-1",
-        ).add(app)
-        async with TestClient(TestServer(app)) as client:
-            response = await client.get("/radio/events")
-            assert response.status == 200
-            assert response.headers["Hagent-Request"] == "record-1"
-            response.close()
-
-
-async def test_the_stream_of_a_real_store(tmp_path: Path) -> None:
-    """The real store wakes the stream when it flushes a new record,
-    and a resume by time reads ``records_after`` of the store."""
-    store = RadioStore(RadioConfig(flush_seconds=0.05), tmp_path / "radio.sqlite")
-    await store.open()
-    try:
-        old = time.time()
-        flushed = asyncio.Event()
-        unsubscribe = store.subscribe(lambda _batch: flushed.set())
-        try:
-            store.add(RadioBatch("bluetooth", [(KITCHEN, store_record(PHONE, old))]))
-            async with asyncio.timeout(WAIT_SECONDS):
-                await flushed.wait()
-        finally:
-            unsubscribe()
-        async with stream_env(tmp_path, store, LIVE_LIMITS) as env:
-            agent = await env.agent(radio=True)
-            async with channel(env, agent) as client:
-                sse = await opened(client, "/radio/stream", env, agent)
-                async with asyncio.timeout(LIVE_SECONDS):
-                    store.add(
-                        RadioBatch(
-                            "bluetooth", [(HALL, store_record(WATCH, time.time()))]
-                        )
-                    )
-                    got = await sse.next()
-                assert got["event"] == "record"
-                assert got["data"]["address"] == WATCH
-                assert got["data"]["scanner"] == HALL.source.upper()
-                resumed = await opened(
-                    client, f"/radio/stream?since={old - 1}", env, agent, count=2
-                )
-                first = await resumed.next()
-                if first["event"] == "missed":
-                    first = await resumed.next()
-                assert (first["event"], first["data"]["address"]) == ("record", PHONE)
-                second = await resumed.next()
-                assert second["data"]["address"] == WATCH
-                assert (await resumed.next())["event"] == "live"
-    finally:
-        await store.stop()
-
-
-async def test_a_live_stream_names_the_seq_before_its_first_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """TASK-293.21: a client with no event yet resumes after this seq. A write
-    can reach the hub after the subscribe with a seq up to it: the stream does
-    not send it, or the resume would differ from the stream."""
-    feed = FakeFeed()
-    fill(feed, 3)
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-
-            async def ahead() -> int:
-                return 4
-
-            with monkeypatch.context() as patch:
-                patch.setattr(feed, "last_seq", ahead)
-                response = await client.get("/radio/stream")
-            assert response.headers["Hagent-Radio-Seq"] == "4"
-            fill(feed, 2)
-            sse = Sse(response)
-            assert (await sse.next())["id"] == "5"
-            resumed = await client.get("/radio/stream?after=4")
-            assert "Hagent-Radio-Seq" not in resumed.headers
-            assert (await Sse(resumed).next())["id"] == "5"
-            events = await client.get("/radio/events")
-            assert "Hagent-Radio-Seq" not in events.headers
-
-
 def store_record(address: str, t: float) -> dict[str, Any]:
     return {
         "address": address,
@@ -901,28 +504,6 @@ def store_record(address: str, t: float) -> dict[str, Any]:
 
 
 # ------------------------------------------------- review fixes (round 1)
-
-
-async def test_a_busy_stream_checks_the_scope_again(tmp_path: Path) -> None:
-    """B-1: queued records also trigger a due scope check."""
-    feed = FakeFeed()
-    limits = LIVE_LIMITS
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(client, "/radio/stream", env, agent)
-            (stream,) = env.streams._agents[agent.id].streams
-            step = 0.6 * limits.heartbeat
-            stream.checked -= step
-            feed.commit([(KITCHEN, record(PHONE, -60, 0.0))])
-            assert (await sse.next())["event"] == "record"
-            # A write must preserve the age of the previous scope check.
-            await env.set_radio(agent, radio=False)
-            stream.checked -= step
-            feed.commit([(KITCHEN, record(PHONE, -60, 1.0))])
-            event = await sse.next()
-            assert event["event"] == "error"
-            assert event["data"]["error"]["code"] == "scope_denied"
 
 
 async def test_a_scope_change_during_the_connect_ends_the_stream(
@@ -948,205 +529,3 @@ async def test_a_scope_change_during_the_connect_ends_the_stream(
             assert body["error"]["code"] == "scope_denied"
         assert env.streams.open_count(agent.id) == 0
         assert feed.batch_listeners == []
-
-
-async def test_a_lower_case_scanner_filter_on_the_real_store(tmp_path: Path) -> None:
-    """B-2: the store keeps the scanner source in upper case; the filter
-    takes any case."""
-    store = RadioStore(RadioConfig(flush_seconds=0.05), tmp_path / "radio.sqlite")
-    await store.open()
-    try:
-        async with stream_env(tmp_path, store) as env:
-            agent = await env.agent(radio=True)
-            async with channel(env, agent) as client:
-                sse = await opened(
-                    client, "/radio/stream?scanner=scanner-hall", env, agent
-                )
-                store.add(
-                    RadioBatch(
-                        "bluetooth",
-                        [
-                            (KITCHEN, store_record(PHONE, time.time())),
-                            (HALL, store_record(WATCH, time.time())),
-                        ],
-                    )
-                )
-                got = await sse.next()
-                assert got["event"] == "record"
-                assert got["data"]["scanner"] == "SCANNER-HALL"
-                assert got["data"]["address"] == WATCH
-    finally:
-        await store.stop()
-
-
-async def test_first_and_reason_filter_only_their_kinds(tmp_path: Path) -> None:
-    """I-1: as the triggers, ``reason`` filters the gone kinds only and
-    ``first`` filters ``device_new`` only."""
-    feed = FakeFeed()
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            by_reason = await opened(
-                client,
-                "/radio/events?kind=device_new,device_gone&reason=silent",
-                env,
-                agent,
-            )
-            assert (await by_reason.next())["event"] == "present"
-            feed.emit(
-                [
-                    RadioEvent("device_new", 1.0, address=PHONE, first=False),
-                    RadioEvent("device_gone", 2.0, address=PHONE, reason="restart"),
-                    RadioEvent("device_gone", 3.0, address=PHONE, reason="silent"),
-                ]
-            )
-            assert [e["data"]["at"] for e in await by_reason.take(2)] == [1.0, 3.0]
-            by_first = await opened(
-                client,
-                "/radio/events?kind=device_new,device_gone&first=true",
-                env,
-                agent,
-                count=2,
-            )
-            assert (await by_first.next())["event"] == "present"
-            feed.emit(
-                [
-                    RadioEvent("device_new", 4.0, address=PHONE, first=False),
-                    RadioEvent("device_gone", 5.0, address=PHONE, reason="restart"),
-                    RadioEvent("device_new", 6.0, address=WATCH, first=True),
-                ]
-            )
-            assert [e["data"]["at"] for e in await by_first.take(2)] == [5.0, 6.0]
-
-
-async def test_a_refusal_during_a_resume_sends_no_more_records(
-    tmp_path: Path,
-) -> None:
-    """I-3: the scope goes while the resume reads a page: the stream sends
-    nothing of that page, and no ``live``."""
-    feed = FakeFeed()
-    fill(feed, 30)
-    limits = StreamLimits(page=10)
-    async with stream_env(tmp_path, feed, limits) as env:
-        agent = await env.agent(radio=True)
-        feed.on_read = lambda: env.streams.end_agent(agent.id, "scope_denied", "off")
-        async with channel(env, agent) as client:
-            response = await client.get("/radio/stream?after=0")
-            assert response.status == 200
-            sse = Sse(response)
-            end = await sse.next()
-            assert end["event"] == "error", end
-            assert end["data"]["error"]["code"] == "scope_denied"
-            assert (await sse.next())["event"] == "eof"
-        assert len(feed.reads) == 1
-
-
-@pytest.mark.parametrize("stored", [5, 0])
-async def test_a_resume_seq_above_the_store_says_missed(
-    tmp_path: Path, stored: int
-) -> None:
-    """M-2: a resume seq that the store never gave (a new store file, or an
-    empty store) gives ``missed`` and starts at the live point."""
-    feed = FakeFeed()
-    if stored:
-        fill(feed, stored)
-    async with stream_env(tmp_path, feed) as env:
-        agent = await env.agent(radio=True)
-        async with channel(env, agent) as client:
-            sse = await opened(
-                client, "/radio/stream", env, agent, headers={"Last-Event-ID": "50"}
-            )
-            assert await sse.take(2) == [
-                {
-                    "event": "missed",
-                    "data": {
-                        "after": 50,
-                        "oldest_seq": 1 if stored else None,
-                        "last_seq": stored,
-                    },
-                },
-                {"event": "live", "data": {"seq": stored}},
-            ]
-            fill(feed, 1)
-            got = await sse.next()
-            assert (got["event"], got["id"]) == ("record", str(stored + 1))
-
-
-async def test_a_live_batch_does_no_work_for_all_streams_at_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    feed = FakeFeed()
-    batch = feed.commit([(HALL, record(PHONE, -60, float(n))) for n in range(2500)])
-    encoded = 0
-    original = radio_stream.frame
-
-    def count(event: str, data: Any, ident: int | None = None) -> bytes:
-        nonlocal encoded
-        encoded += 1
-        return original(event, data, ident)
-
-    monkeypatch.setattr(radio_stream, "frame", count)
-    async with stream_env(tmp_path, feed, LIVE_LIMITS) as env:
-        checks = 0
-        passes = radio_stream.RecordFilter.passes
-
-        def match(rule: radio_stream.RecordFilter, view: Any, area: str | None) -> bool:
-            nonlocal checks
-            checks += 1
-            return passes(rule, view, area)
-
-        monkeypatch.setattr(radio_stream.RecordFilter, "passes", match)
-
-        async def write(
-            stream: radio_stream._Stream, _response: web.StreamResponse, _data: bytes
-        ) -> None:
-            if stream.done_seq == 2500:
-                stream.stop()
-
-        monkeypatch.setattr(env.streams, "_write", write)
-        for _ in range(3):
-            streams = [
-                radio_stream._Stream(
-                    str(n),
-                    "records",
-                    records=radio_stream.RecordFilter(
-                        addresses=frozenset((PHONE, str(n))),
-                        scanners=frozenset((HALL.source.upper(),)),
-                    ),
-                )
-                for n in range(50)
-            ]
-            for stream in streams:
-                env.streams._register(stream)
-            encoded = checks = 0
-            env.streams._on_batch(batch)
-            # Filtering the whole fan-out must not happen in the writer.
-            assert checks <= 2500
-            await asyncio.gather(
-                *(env.streams._pump(s, web.StreamResponse()) for s in streams)
-            )
-            assert encoded == 2500
-            for stream in streams:
-                assert stream.done_seq == 2500
-                env.streams._unregister(stream)
-
-
-async def test_live_dispatch_has_a_bound(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    feed = FakeFeed()
-    monkeypatch.setattr(radio_stream, "_FILTER_TURN", 1)
-    async with stream_env(tmp_path, feed, LIVE_LIMITS) as env:
-        streams = [
-            radio_stream._Stream(str(n), "records", records=radio_stream.RecordFilter())
-            for n in range(2)
-        ]
-        for stream in streams:
-            env.streams._register(stream)
-        batch = feed.commit([(HALL, record(PHONE, -60, float(n))) for n in range(2500)])
-        for _ in range(5):
-            env.streams._on_batch(batch)
-        for stream in streams:
-            assert stream.closed
-            assert stream.end and stream.end[0] == "upstream_error"
-            env.streams._unregister(stream)

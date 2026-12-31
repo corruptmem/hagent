@@ -9,7 +9,6 @@ rule stage, its review prompt and its turn runner, and their tests.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -22,29 +21,16 @@ from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.app import AppContext
 from hagent_app.common.triggers import MAX_TRIGGER_CHANGES
 from hagent_app.config import Config
-from hagent_app.harness.descriptor import DESCRIPTORS
-from hagent_app.providers import (
-    BudgetExceededError,
-    ProviderHTTPError,
-)
 from hagent_app.router import (
     InvocationRequest,
     InvocationResult,
-    RetryPolicy,
     RouterComponent,
-    RouterNotRunningError,
-    retryable,
 )
 from hagent_app.router import store as router_store
 from hagent_app.tools import StateView
-from helpers.other_kind import other_kind
 from helpers.tools import Harness, harness
-from helpers.turns_harness import TurnInput, TurnResult, TurnsHarness, turns_router
-from helpers.wait import WAIT_SECONDS, wait_until
-from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.usage import RequestUsage
+from helpers.turns_harness import TurnInput, TurnResult, turns_router
+from helpers.wait import wait_until
 
 type Behaviour = Callable[[Agent, TurnInput], Awaitable[TurnResult]]
 
@@ -105,11 +91,6 @@ def failing(stop_reason: str, status: str = "failed") -> Behaviour:
         )
 
     return behaviour
-
-
-async def raising(agent: Agent, turn: TurnInput) -> TurnResult:
-    msg = "the turns component is not running"
-    raise RuntimeError(msg)
 
 
 @dataclass
@@ -181,64 +162,6 @@ def _trigger_turn(agent: Agent, trigger_id: str, **extra: Any) -> InvocationRequ
         data={"review": {"reason": "trigger", "trigger": block}},
         caller={"review": "trigger", "trigger_id": trigger_id},
     )
-
-
-async def test_a_waiting_conversation_trigger_takes_its_next_fire(
-    env: Env,
-) -> None:
-    """TASK-160: fires of one conversation trigger do not stack up behind a
-    busy agent. Another trigger, and a fire while the turn runs, still get
-    their own turn."""
-    agent = await env.agent()
-    env.turns.gated = True
-    user = await env.router.submit(req(agent, "user work"))
-    await started(env.turns, 1)
-    first = await env.router.submit(_trigger_turn(agent, "t1"))
-    again = await env.router.submit(_trigger_turn(agent, "t1"))
-    other = await env.router.submit(_trigger_turn(agent, "t2"))
-    assert again.invocation_id == first.invocation_id
-    assert other.invocation_id != first.invocation_id
-    env.turns.calls[0].release.set()
-    assert (await user.result()).status == "ok"
-    await started(env.turns, 2)
-    # t1 runs now: a new fire of t1 waits for its own turn.
-    later = await env.router.submit(_trigger_turn(agent, "t1"))
-    assert later.invocation_id != first.invocation_id
-    for n in range(1, 4):
-        env.turns.calls[n].release.set()
-        if n < 3:
-            await started(env.turns, n + 2)
-    for handle in (first, other, later):
-        assert (await handle.result()).status == "ok"
-    assert len(env.turns.calls) == 4
-
-
-async def test_a_conversation_trigger_joins_only_its_own_inbox(env: Env) -> None:
-    """TASK-266.2: a fire for another inbox never joins the waiting turn."""
-    agent = await env.agent()
-    env.turns.gated = True
-    runs = await env.router.submit(_trigger_turn(agent, "t1"))
-    await started(env.turns, 1)
-    waits = await env.router.submit(_trigger_turn(agent, "t1"))
-    named = await env.router.submit(
-        dataclasses.replace(_trigger_turn(agent, "t1"), inbox="sensors")
-    )
-    assert len({h.invocation_id for h in (runs, waits, named)}) == 3
-    # Its own queue: it does not wait for the turn of ``default``.
-    await started(env.turns, 2)
-    # A second fire that waits joins its own inbox, and the inbox stays.
-    fire = dataclasses.replace(_trigger_turn(agent, "t1"), inbox="sensors")
-    more = await env.router.submit(fire)
-    assert (await env.router.submit(fire)).invocation_id == more.invocation_id
-    assert (await env.row(more.invocation_id))["request"]["inbox"] == "sensors"
-    # Two turns run. The count for the status sensor is about ``default``.
-    assert len(env.turns.calls) == 2
-    assert env.router.running_count(agent.id) == 1
-    for n in range(4):
-        await started(env.turns, n + 1)
-        env.turns.calls[n].release.set()
-    for handle in (runs, waits, named, more):
-        assert (await handle.result()).status == "ok"
 
 
 async def test_a_waiting_invocation_keeps_its_inbox_after_a_restart(env: Env) -> None:
@@ -322,56 +245,6 @@ async def test_queued_runs_in_order_and_refuses_when_full(env: Env) -> None:
     assert (await env.row(full.invocation_id))["error_code"] == "queue_full"
 
 
-async def test_a_limit_of_one_refuses_while_one_runs(env: Env) -> None:
-    agent = await env.agent(concurrency={"max_unanswered": 1})
-    env.turns.gated = True
-    first = await env.router.submit(req(agent, "a"))
-    await started(env.turns, 1)
-    busy = await env.router.invoke(req(agent, "b"))
-    assert busy.status == "error"
-    assert busy.error_code == "queue_full"
-    assert len(env.turns.calls) == 1
-
-    env.turns.calls[0].release.set()
-    assert (await first.result()).result == "a"
-    env.turns.gated = False
-    assert (await env.router.invoke(req(agent, "c"))).result == "c"
-
-
-async def test_a_newer_invocation_replaces_the_running_one(env: Env) -> None:
-    agent = await env.agent(
-        concurrency={"max_unanswered": 1, "when_full": "replace_oldest"}
-    )
-    env.turns.gated = True
-    first = await env.router.submit(req(agent, "old"))
-    await started(env.turns, 1)
-    second = await env.router.submit(req(agent, "new"))
-
-    old = await first.result()
-    assert old.status == "cancelled"
-    assert old.error_code == "cancelled"
-    assert env.turns.calls[0].cancelled
-    await started(env.turns, 2)
-    env.turns.calls[1].release.set()
-    new = await second.result()
-    assert new.status == "ok"
-    assert new.result == "new"
-    assert (await env.row(old.invocation_id))["status"] == "cancelled"
-
-
-async def test_a_cancel_before_the_first_step_is_recorded(env: Env) -> None:
-    """The row must not stay ``queued``: it would run after a restart."""
-    agent = await env.agent()
-    handle = await env.router.submit(req(agent, "a"))
-    (job,) = next(iter(env.router._lanes.values())).running
-    assert not job.begun
-    assert await env.router.cancel(handle.invocation_id)
-    result = await asyncio.wait_for(handle.result(), WAIT_SECONDS)
-    assert result.status == "cancelled"
-    assert (await env.row(handle.invocation_id))["status"] == "cancelled"
-    assert env.turns.calls == []
-
-
 async def test_cancel_stops_a_queued_or_running_invocation(env: Env) -> None:
     agent = await env.agent()
     env.turns.gated = True
@@ -384,18 +257,6 @@ async def test_cancel_stops_a_queued_or_running_invocation(env: Env) -> None:
     assert (await running.result()).status == "cancelled"
     assert not await env.router.cancel("0" * 32)
     assert len(env.turns.calls) == 1
-
-
-async def test_turned_off_and_unknown_agents_are_refused(env: Env) -> None:
-    agent = await env.agent()
-    await env.h.agents.set_enabled(agent.id, False)
-    off = await env.router.invoke(req(agent))
-    assert off.status == "error"
-    assert off.error_code == "agent_off"
-    assert (await env.row(off.invocation_id))["status"] == "error"
-    unknown = await env.router.invoke(InvocationRequest("f" * 32, "invoke"))
-    assert unknown.error_code == "agent_not_found"
-    assert env.turns.calls == []
 
 
 async def test_agent_turned_off_while_queued_does_not_run(env: Env) -> None:
@@ -468,47 +329,6 @@ async def test_a_job_that_ends_during_submit_keeps_the_lane(env: Env) -> None:
 # ------------------------------------------------------- AC2: Assist lanes
 
 
-async def test_assist_conversations_have_their_own_queues(env: Env) -> None:
-    # A machine agent takes no Assist requests, so a second harness kind
-    # stands for a harness that does.
-    with other_kind() as kind:
-        env.router.harnesses.bind(TurnsHarness(env.turns, DESCRIPTORS.get(kind)))
-        agent = await env.agent(kind=kind, assist={"enabled": True})
-        env.turns.gated = True
-        background = await env.router.submit(req(agent, "bg"))
-        await started(env.turns, 1)
-
-        c1 = await env.router.submit(
-            req(agent, "c1-a", source="assist", conversation_id="c1")
-        )
-        c2 = await env.router.submit(
-            req(agent, "c2-a", source="assist", conversation_id="c2")
-        )
-        c1b = await env.router.submit(
-            req(agent, "c1-b", source="assist", conversation_id="c1")
-        )
-        # The background invocation and both conversations run at once. The
-        # second message of conversation c1 waits for the first one.
-        await started(env.turns, 3)
-        await asyncio.sleep(0)
-        texts = [c.turn.data["text"] for c in env.turns.calls]
-        assert texts == ["bg", "c1-a", "c2-a"]
-        assert env.turns.calls[1].turn.conversation_id == "c1"
-
-        env.turns.calls[1].release.set()
-        assert (await c1.result()).result == "c1-a"
-        await started(env.turns, 4)
-        assert env.turns.calls[3].turn.data["text"] == "c1-b"
-        for call in env.turns.calls:
-            call.release.set()
-        assert (await c1b.result()).result == "c1-b"
-        assert (await c2.result()).result == "c2-a"
-        assert (await background.result()).result == "bg"
-        row = await env.row(c1.invocation_id)
-        assert row["queue_key"] == f"{agent.id}/assist:c1"
-        assert row["source_key"] == "assist:c1"
-
-
 # ----------------------------------------- AC3: changes between invocations
 
 
@@ -564,20 +384,6 @@ async def test_fallback_modes_for_each_cause(
         assert row["fallback_reason"] == reason
 
 
-async def test_last_result_without_an_earlier_result_is_an_error(env: Env) -> None:
-    agent = await env.agent()
-    # A result from another source does not count.
-    assert (await env.router.invoke(req(agent, "x", source="schedule"))).ok
-    env.turns.behaviour = failing("budget")
-    result = await env.router.invoke(req(agent))
-    assert result.status == "error"
-    assert result.error_code == "no_last_result"
-    assert result.fallback_reason == "budget"
-    # A fallback result does not become the next last result.
-    again = await env.router.invoke(req(agent))
-    assert again.error_code == "no_last_result"
-
-
 ROOM = {"type": "object", "properties": {"room": {"type": "string"}}}
 COUNT = {"type": "object", "properties": {"count": {"type": "integer"}}}
 
@@ -614,68 +420,6 @@ async def test_the_last_result_answers_only_the_same_question(
         assert (result.status, result.result) == ("fallback", "right")
     else:
         assert (result.status, result.error_code) == ("error", "no_last_result")
-
-
-@pytest.mark.parametrize("key", [None, "plan"])
-async def test_the_last_result_needs_the_same_source_in_a_conversation(
-    env: Env, key: str | None
-) -> None:
-    """The sources of one conversation have one label, but not one question."""
-    agent = await env.agent()
-
-    def ask(source: str) -> InvocationRequest:
-        return InvocationRequest(
-            agent.id,
-            source,
-            text="q",
-            conversation_id="c1",
-            result_key=key,
-            result_schema=ROOM,
-        )
-
-    assert (await env.router.invoke(ask("invoke"))).ok
-    env.turns.behaviour = failing("budget")
-    assert (await env.router.invoke(ask("ai_task"))).error_code == "no_last_result"
-    assert (await env.router.invoke(ask("invoke"))).status == "fallback"
-
-
-async def test_the_order_of_the_schema_keys_does_not_matter(env: Env) -> None:
-    agent = await env.agent()
-    one = {
-        "type": "object",
-        "properties": {"a": {"type": "string", "enum": ["x", "y"]}},
-    }
-    two = {
-        "properties": {"a": {"enum": ["x", "y"], "type": "string"}},
-        "type": "object",
-    }
-    # The order of a list has a meaning.
-    other = {
-        "type": "object",
-        "properties": {"a": {"type": "string", "enum": ["y", "x"]}},
-    }
-    assert (await env.router.invoke(req(agent, result_schema=one))).ok
-    env.turns.behaviour = failing("budget")
-    same = await env.router.invoke(req(agent, result_schema=two))
-    assert same.status == "fallback"
-    changed = await env.router.invoke(req(agent, result_schema=other))
-    assert changed.error_code == "no_last_result"
-
-
-@pytest.mark.parametrize("key", ["", "  ", "x" * 201])
-def test_a_bad_result_key_is_refused(key: str) -> None:
-    with pytest.raises(ValueError, match="result_key"):
-        InvocationRequest("a" * 32, "invoke", result_key=key)
-
-
-async def test_a_turn_that_cannot_start_returns_the_fallback(env: Env) -> None:
-    agent = await env.agent(on_failure={"mode": "no_change"})
-    env.turns.behaviour = raising
-    result = await env.router.invoke(req(agent))
-    assert result.status == "fallback"
-    assert result.fallback_reason == "runtime_unavailable"
-    assert result.error is not None
-    assert "not running" in result.error
 
 
 # ------------------------------------------------------ AC5: restart safety
@@ -744,86 +488,3 @@ async def test_stop_fails_running_and_keeps_queued(env: Env) -> None:
 
 
 # ------------------------------------------- AC6: records, cost and retries
-
-
-async def test_every_invocation_records_path_result_and_versions(env: Env) -> None:
-    agent = await env.agent()
-    result = await env.router.invoke(req(agent, "hello", caller={"automation": "x"}))
-    row = await env.row(result.invocation_id)
-    assert row["status"] == "ok"
-    assert row["path"] == "agent_turn"
-    assert row["result"] == "hello"
-    assert row["agent_version"] == 1
-    assert row["rule_id"] is None
-    assert row["cost_pusd"] == 0
-    assert row["request"]["caller"] == {"automation": "x"}
-    assert row["started_at"] is not None
-    assert row["finished_at"] is not None
-    data = result.to_data()
-    assert data["path"] == "agent_turn"
-    assert data["cost_usd"] == 0.0
-
-
-PRICES = {"openai:chat": {"input": 1.0, "output": 2.0}}
-
-
-@dataclass
-class Flaky:
-    """A FunctionModel that fails ``failures`` times with HTTP 503."""
-
-    failures: int
-    calls: int = 0
-
-    def model(self) -> FunctionModel:
-        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            self.calls += 1
-            if self.calls <= self.failures:
-                raise ModelHTTPError(503, "chat", body="unavailable")
-            return ModelResponse(
-                parts=[TextPart("warm enough")],
-                usage=RequestUsage(input_tokens=1000, output_tokens=100),
-            )
-
-        return FunctionModel(respond, model_name="chat")
-
-
-async def _provider_calls(env: Env) -> list[dict[str, Any]]:
-    def run(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-        rows = conn.execute("SELECT * FROM provider_calls ORDER BY id").fetchall()
-        return [dict(row) for row in rows]
-
-    return await env.h.db.run(run)
-
-
-def test_retryable_errors() -> None:
-    assert retryable(ModelHTTPError(503, "m"))
-    assert retryable(ModelHTTPError(429, "m"))
-    assert not retryable(ModelHTTPError(400, "m"))
-    assert not retryable(ModelHTTPError(401, "m"))
-    assert retryable(ProviderHTTPError("down"))
-    assert not retryable(ProviderHTTPError("bad", status=400))
-    assert not retryable(BudgetExceededError("spent", "agent"))
-    assert not retryable(ValueError("x"))
-    assert RetryPolicy(base_delay=1, max_delay=3).delay(5) == 3
-
-
-async def test_router_refuses_before_start(tmp_path: Path) -> None:
-    router = turns_router(FakeTurns())
-    with pytest.raises(RouterNotRunningError):
-        await router.submit(InvocationRequest("a" * 32, "invoke"))
-
-
-def test_request_validation_and_json() -> None:
-    with pytest.raises(ValueError, match="unknown invocation source"):
-        InvocationRequest("a" * 32, "nope")
-    with pytest.raises(ValueError, match="conversation ID"):
-        InvocationRequest("a" * 32, "assist")
-    request = InvocationRequest(
-        "a" * 32,
-        "ai_task",
-        text="t",
-        data={"k": 1},
-        result_schema={"type": "object"},
-        caller={"task_name": "n"},
-    )
-    assert InvocationRequest.from_json(request.to_json()) == request

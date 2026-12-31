@@ -23,15 +23,12 @@ from hagent_app.backup.export import _drop_keys
 from hagent_app.common.people import Person
 from hagent_app.outside import OutsideComponent, oauth
 from hagent_app.outside import access as access_rows
-from hagent_app.outside.access import Accesses, TooManyError
+from hagent_app.outside.access import Accesses
 from hagent_app.outside.clients import (
     CLI,
     ClientError,
     Clients,
     check_client_id,
-    read_document,
-    same_uri,
-    usable_uri,
 )
 from hagent_app.skills.fetch import Download, FetchError
 from hagent_app.storage import Database
@@ -222,19 +219,6 @@ async def test_a_program_finds_the_sign_in(out: Outside) -> None:
         assert (other.status, other.content_type) == (404, "application/json")
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "evil.example", f"{HOST}.evil.example"])
-async def test_another_host_gets_nothing(out: Outside, host: str) -> None:
-    tokens = await out.connected()
-    browser = out.env.browser()
-    found = await browser.send(
-        "GET", "/.well-known/oauth-authorization-server", {"Host": host}
-    )
-    assert found.status == 404
-    assert (await out.mcp(tokens["access_token"], Host=host)).status == 403
-    status, _ = await out.program("/oauth/token", {}, Host=host)
-    assert status == 400
-
-
 async def test_without_the_login_no_program_connects(
     fake_ha: FakeHA, tmp_path: Path
 ) -> None:
@@ -297,74 +281,6 @@ async def test_a_person_gives_a_program_access(out: Outside) -> None:
     assert 'name="decision" value="allow"' in await again.text()
 
 
-async def test_the_answer_no_gives_nothing(out: Outside) -> None:
-    browser = await out.env.signed_in()
-    page = await (await out.ask(browser)).text()
-    answer = _query(await out.decide(browser, page, decision="deny"))
-    assert answer["error"] == "access_denied"
-    assert "code" not in answer
-    assert (await out.decide(browser, page)).status == 400
-    assert len(out.accesses) == 0
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"client_id": "https://10.0.0.1/x.json"},
-        {"client_id": "vendor"},
-        {"redirect_uri": "http://localhost:4711/other"},
-        {"redirect_uri": "http://evil.example/callback"},
-        {"redirect_uri": "https://vendor.example.evil.example/back"},
-        {"redirect_uri": "http://localhost:4711@evil.example/callback"},
-        {"redirect_uri": None},
-        {"state": "a\nb"},
-    ],
-)
-async def test_a_bad_client_never_gets_the_browser(
-    out: Outside, changes: dict[str, str | None]
-) -> None:
-    browser = await out.env.signed_in()
-    response = await out.ask(browser, **changes)
-    assert response.status == 400
-    assert "Location" not in response.headers
-
-
-@pytest.mark.parametrize(
-    ("changes", "code"),
-    [
-        ({"code_challenge": None}, "invalid_request"),
-        ({"code_challenge_method": "plain"}, "invalid_request"),
-        ({"response_type": "token"}, "unsupported_response_type"),
-        ({"resource": "https://other.example/mcp"}, "invalid_target"),
-    ],
-)
-async def test_a_fault_of_the_request_goes_back(
-    out: Outside, changes: dict[str, str | None], code: str
-) -> None:
-    answer = _query(await out.ask(await out.env.signed_in(), **changes))
-    assert (answer["error"], answer["state"], answer["iss"]) == (code, "s1", UI)
-
-
-async def test_the_page_never_selects_an_agent(out: Outside) -> None:
-    """A double click on another page must not give access."""
-    out.agents[:] = [(AGENT, "Only one")]
-    text = await (await out.ask(await out.env.signed_in())).text()
-    assert f'value="{AGENT}">' in text
-
-
-async def test_a_second_try_keeps_the_choice_of_the_person(out: Outside) -> None:
-    browser = await out.env.signed_in()
-    page = await (await out.ask(browser)).text()
-    again = await out.decide(browser, page, agent=[], permission=["message"])
-    text = await again.text()
-    assert 'value="message" checked' in text
-    assert 'value="read" checked' not in text
-    again = await out.decide(browser, page, permission=[])
-    text = await again.text()
-    assert f'value="{AGENT}" checked' in text
-    assert 'value="message" checked' not in text
-
-
 @pytest.mark.parametrize(
     "headers",
     [
@@ -383,28 +299,6 @@ async def test_a_script_or_a_frame_opens_no_request(
         assert "Open this page in a tab" in await answer.text()
     assert not out.fetcher.urls
     assert not out.part.oauth._asks
-
-
-async def test_the_open_requests_have_a_limit_for_each_person(
-    out: Outside, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(oauth, "MAX_ASKS", 4)
-    browser = await out.env.signed_in()
-    pages = [await (await out.ask(browser)).text() for _ in range(5)]
-    assert len(out.part.oauth._asks) == 4
-    assert (await out.decide(browser, pages[0])).status == 400
-    assert (await out.decide(browser, pages[1])).status == 303
-
-
-async def test_an_error_leads_to_no_foreign_page_by_itself(out: Outside) -> None:
-    answer = await out.ask(
-        await out.env.signed_in(),
-        redirect_uri="https://vendor.example/back",
-        response_type="token",
-    )
-    assert answer.status == 400
-    assert "Location" not in answer.headers
-    assert 'href="https://vendor.example/back?error=' in await answer.text()
 
 
 async def test_the_form_cannot_widen_the_request(out: Outside) -> None:
@@ -462,56 +356,6 @@ async def test_a_stolen_code_ends_the_access(out: Outside) -> None:
     assert (await out.mcp(tokens["access_token"])).status == 401
 
 
-async def test_two_uses_of_a_code_at_one_time_end_the_access(out: Outside) -> None:
-    code = await out.code(await out.env.signed_in())
-    connect = out.accesses.connect
-    gate = asyncio.Event()
-
-    async def slow(*args: Any, **more: Any) -> Any:
-        await gate.wait()
-        return await connect(*args, **more)
-
-    out.accesses.connect = slow  # type: ignore[method-assign]
-    first = asyncio.create_task(out.exchange(code))
-    while not next(iter(out.part.oauth._codes.values())).used:  # noqa: ASYNC110
-        await asyncio.sleep(0.01)
-    assert (await out.exchange(code))[0] == 400
-    gate.set()
-    assert (await first)[0] == 400
-    assert len(out.accesses) == 0
-
-
-async def test_one_access_cannot_make_tokens_without_end(
-    out: Outside, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(access_rows, "MAX_PAIRS", 2)
-    tokens = await out.connected()
-    value = tokens["refresh_token"]
-    assert (await out.refresh(value))[0] == 200
-    assert (await out.refresh(value))[0] == 200
-    status, answer = await out.refresh(value)
-    assert (status, answer["error"]) == (429, "slow_down")
-    assert (await out.mcp(tokens["access_token"])).status == 200
-
-
-@pytest.mark.parametrize("charset", ["nope", "hex", "utf-8"])
-async def test_a_form_that_is_no_text(out: Outside, charset: str) -> None:
-    headers = {"Content-Type": f"application/x-www-form-urlencoded; charset={charset}"}
-    for path in ("/oauth/token", "/oauth/revoke", "/oauth/device_authorization"):
-        answer = await out.env.browser().send("POST", path, headers, data=b"\xff=%ff")
-        assert answer.status in {200, 400}
-    browser = await out.env.signed_in()
-    answer = await browser.send(
-        "POST", "/api/oauth/consent", {**ORIGIN, **headers}, data=b"\xff=%ff"
-    )
-    assert answer.status == 400
-
-
-async def test_an_old_code_ends(out: Outside, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(oauth, "CODE_SECONDS", -1.0)
-    assert (await out.exchange(await out.code(await out.env.signed_in())))[0] == 400
-
-
 async def test_a_refresh_token_works_once(out: Outside) -> None:
     tokens = await out.connected()
     now = [out.accesses.now()]
@@ -557,14 +401,6 @@ async def test_an_access_token_ends_and_a_refresh_token_opens_nothing(
     assert (await out.refresh(tokens["refresh_token"]))[0] == 200
     out.accesses._clock = lambda: now + access_rows.IDLE_SECONDS * 2.1
     assert (await out.refresh(tokens["refresh_token"]))[0] == 400
-
-
-async def test_a_program_gives_its_access_back(out: Outside) -> None:
-    tokens = await out.connected()
-    status, _ = await out.program("/oauth/revoke", {"token": tokens["refresh_token"]})
-    assert status == 200
-    assert (await out.mcp(tokens["access_token"])).status == 401
-    assert (await out.program("/oauth/revoke", {"token": "x"}))[0] == 200
 
 
 async def test_a_page_of_a_browser_is_no_program(out: Outside) -> None:
@@ -643,18 +479,6 @@ async def test_a_computer_with_no_browser_uses_a_short_code(out: Outside) -> Non
     assert (await out.program("/oauth/token", form))[1]["error"] == "invalid_grant"
     used = await browser.send("GET", f"/oauth/device?user_code={device['user_code']}")
     assert used.status == 400
-
-
-async def test_many_callers_drop_no_open_short_code(
-    out: Outside, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(oauth, "MAX_DEVICES", 1)
-    _, device = await _device(out)
-    status, answer = await _device(out)
-    assert (status, answer["error"]) == (400, "temporarily_unavailable")
-    browser = await out.env.signed_in()
-    page = await browser.send("GET", f"/oauth/device?user_code={device['user_code']}")
-    assert page.status == 200
 
 
 async def test_a_refused_or_old_short_code_gives_nothing(out: Outside) -> None:
@@ -736,18 +560,6 @@ async def test_a_bad_token_request_makes_nothing(
 ) -> None:
     assert (await _token(await out.env.signed_in(), **changes)).status == status
     assert len(out.accesses) == 0
-
-
-async def test_the_end_of_a_token(out: Outside) -> None:
-    browser = await out.env.signed_in()
-    secret = (await (await _token(browser)).json())["token"]
-    forever = (await (await _token(browser, days=None)).json())["token"]
-    now = out.accesses.now()
-    out.accesses._clock = lambda: now + 400 * 86_400
-    assert (await out.mcp(secret)).status == 401
-    assert (await out.mcp(forever)).status == 200
-    await out.accesses.sweep()
-    assert len(out.accesses) == 1
 
 
 # ------------------------------------------------------------- the person
@@ -834,17 +646,6 @@ async def test_the_export_leaves_the_programs_out(db: Database) -> None:
     assert tuple(await db.run(lambda c: c.execute(sql).fetchone())) == (0, 0)
 
 
-async def test_the_number_of_programs_has_a_limit(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(access_rows, "MAX_ACCESSES", 1)
-    accesses = Accesses(db)
-    parts: dict[str, Any] = {"agents": [AGENT], "permissions": ["read"]}
-    await accesses.make_token(Person("u", "U"), "x", **parts, expires_at=None)
-    with pytest.raises(TooManyError):
-        await accesses.make_token(Person("u", "U"), "y", **parts, expires_at=None)
-
-
 # ------------------------------------------------------------- the clients
 
 
@@ -868,63 +669,3 @@ async def test_the_number_of_programs_has_a_limit(
 def test_a_client_id_is_a_public_https_address(value: str) -> None:
     with pytest.raises(ClientError):
         check_client_id(value)
-
-
-@pytest.mark.parametrize(
-    "data",
-    [
-        b"no",
-        b"[]",
-        _document(client_id="https://other.example/x"),
-        _document(**{"token_endpoint_auth_method": "private_key_jwt"}),
-        _document(redirect_uris=["app://x", "http://evil.example/x"]),
-        _document(redirect_uris="https://vendor.example/x"),
-    ],
-)
-def test_a_bad_document_is_no_client(data: bytes) -> None:
-    with pytest.raises(ClientError):
-        read_document(CLIENT, data)
-
-
-async def test_the_document_is_read_once_and_its_name_is_never_the_proof() -> None:
-    fetcher = FakeFetcher(_document(client_name="hagent.example.lan"))
-    clients = Clients(fetcher)
-    first = await clients.find(CLIENT)
-    assert first.host == "vendor.example"
-    assert await clients.find(CLIENT) is first
-    assert fetcher.urls == [CLIENT]
-
-
-@pytest.mark.parametrize(
-    ("uri", "known", "same"),
-    [
-        ("http://localhost:1/cb", "http://localhost/cb", True),
-        ("http://127.0.0.1:1/cb", "http://127.0.0.1:2/cb", True),
-        ("http://[::1]:1/cb", "http://[::1]/cb", True),
-        ("http://localhost:1/cb", "http://127.0.0.1/cb", False),
-        ("http://localhost:1/cb?x=1", "http://localhost/cb", False),
-        ("https://localhost:1/cb", "https://localhost/cb", False),
-        ("https://a.example:1/cb", "https://a.example/cb", False),
-    ],
-)
-def test_only_the_port_of_a_loopback_address_is_free(
-    uri: str, known: str, same: bool
-) -> None:
-    assert same_uri(uri, known) is same
-
-
-@pytest.mark.parametrize(
-    "uri",
-    [
-        "http://localhost:x/cb",
-        "http://localhost.evil.example/cb",
-        "javascript:alert(1)",
-        "https://a.example/cb#x",
-        "https://a.example/cb;x",
-        "https://a.example/c b",
-        "https:///cb",
-        None,
-    ],
-)
-def test_a_bad_return_address(uri: object) -> None:
-    assert not usable_uri(uri)

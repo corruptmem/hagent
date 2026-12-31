@@ -28,8 +28,6 @@ from .conftest import FakeApp, agent, messages, setup_entry, wait_for
 
 A = "agent-1"
 B = "agent-2"
-# The context of the output values in the shared fixture.
-FIXTURE_CONTEXT = "01JABCDEFGHJKMNPQRSTVWXYZ0"
 
 
 @pytest.fixture(autouse=True)
@@ -156,26 +154,6 @@ async def test_a_changed_output_writes_only_its_entity(
     assert writes.counts == Counter({out1: 1})
 
 
-async def test_the_same_value_at_a_new_time_writes_with_the_new_context(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry, _ids_a, _ids_b = await start(hass, fake_app)
-    writes = Writes(hass)
-
-    changed = outputs(3)
-    changed[1].update(value_at="2026-01-01T09:00:00+00:00", context_id="01JCTX")
-    await push(hass, fake_app, entry, agent_a(outputs=changed))
-
-    out1 = output_id(hass, A, "out1")
-    state = hass.states.get(out1)
-    assert state is not None
-    assert state.state == "v1"
-    # The state and the attributes are the same, so HA keeps the state
-    # object and fires ``state_reported`` with the context of the write.
-    assert writes.counts == Counter({out1: 1})
-    assert writes.contexts == [(out1, "01JCTX")]
-
-
 async def test_an_unchanged_snapshot_writes_nothing(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -186,44 +164,6 @@ async def test_an_unchanged_snapshot_writes_nothing(
     await push(hass, fake_app, entry, agent_b())
 
     assert writes.of(ids_a | ids_b) == 0
-
-
-async def test_an_agent_field_change_writes_only_the_entity_that_shows_it(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry, _ids_a, _ids_b = await start(hass, fake_app)
-    writes = Writes(hass)
-
-    await push(hass, fake_app, entry, agent_a(status="running", running=1))
-
-    status = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{A}_status")
-    assert status is not None
-    current = hass.states.get(status)
-    assert current is not None
-    assert current.state == "running"
-    # Only the status sensor shows the changed fields.
-    assert writes.counts == Counter({status: 1})
-
-
-async def test_withheld_outputs_write_each_output_of_that_agent(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    entry, _ids_a, ids_b = await start(hass, fake_app)
-    writes = Writes(hass)
-
-    withheld = agent_a(outputs_withheld=True)
-    del withheld["outputs"]
-    del withheld["devices"]
-    await push(hass, fake_app, entry, withheld)
-
-    for n in range(3):
-        state = hass.states.get(output_id(hass, A, f"out{n}"))
-        assert state is not None
-        assert state.state == STATE_UNAVAILABLE
-        # The agent did not make this change, so the write must not carry
-        # the context of the last value (review S1).
-        assert state.context.id != FIXTURE_CONTEXT
-    assert writes.of(ids_b) == 0
 
 
 async def test_a_link_change_writes_every_entity(

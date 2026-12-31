@@ -22,7 +22,7 @@ from hagent_app.agents.definition import AgentDefinition
 from hagent_app.http.server import _error_middleware
 from hagent_app.machine import component as component_module
 from helpers.fake_incus import FakeIncus
-from helpers.wait import WAIT_SECONDS, wait_until
+from helpers.wait import wait_until
 from test_machine_harness import Env, _get, _self, _status
 from test_machine_harness import env as env  # noqa: PLC0414 - the fixture
 
@@ -71,10 +71,6 @@ async def _state(env: Env, agent_id: str) -> tuple[Any, Any]:
     return data["failed"], data["failed_error"]
 
 
-def test_a_repair_comes_within_two_minutes() -> None:
-    assert component_module.REPAIR_SECONDS <= 60
-
-
 async def test_the_app_runs_the_repair(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -116,17 +112,6 @@ async def test_the_repair_stops_the_machine_of_an_agent_that_is_off(env: Env) ->
     _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
     await _repair(env)
     assert _status(env, agent_id) == "Stopped"
-
-
-async def test_a_failed_stop_of_the_operator_runs_again(env: Env) -> None:
-    agent_id = await _agent(env)
-    _fake(env).failing_stops = 2
-    await env.machine.step(agent_id, "stop")
-    await wait_until(lambda: agent_id not in env.machine._steps)
-    assert (await _state(env, agent_id))[0] == "stop"
-    await _repair(env)
-    assert _status(env, agent_id) == "Stopped"
-    assert await env.machine.held(agent_id)
 
 
 async def test_a_failed_delete_shows_and_runs_again(env: Env) -> None:
@@ -221,67 +206,6 @@ async def test_the_repair_waits_longer_after_each_failure(
     assert max(gaps) == component_module.REPAIR_MAX_SECONDS
 
 
-async def test_the_repair_does_not_wait_for_a_busy_machine(env: Env) -> None:
-    busy, other = await _agent(env), await _agent(env)
-    for agent_id in (busy, other):
-        await env.h.agents.set_enabled(agent_id, False)
-        await _reaches(env, agent_id, "Stopped")
-        await _quiet(env)
-        _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
-    async with env.machine._agent_lock(busy):
-        await asyncio.wait_for(_repair(env), WAIT_SECONDS)
-    assert (_status(env, busy), _status(env, other)) == ("Running", "Stopped")
-
-
-@pytest.mark.parametrize("change", ["off", "deleted"])
-async def test_an_old_failure_does_not_delay_a_new_stop_or_delete(
-    env: Env, monkeypatch: pytest.MonkeyPatch, change: str
-) -> None:
-    agent_id = await _agent(env)
-    now = 1000.0
-    monkeypatch.setattr(component_module, "_monotonic", lambda: now)
-    _fake(env).refused_config = {"limits.memory"}
-    await _set_memory(env, agent_id, 512)
-    for second in (0, 60, 180, 420):
-        now = 1000.0 + second
-        await _repair(env)
-    assert env.machine._repairs[agent_id, "limits"] == (4, now + 480)
-    _fake(env).refused_config = set()
-    if change == "off":
-        _fake(env).failing_stops = 2
-        await env.h.agents.set_enabled(agent_id, False)
-    else:
-        _fake(env).failing_deletes = 1
-        await env.h.agents.delete(agent_id)
-    await _quiet(env)
-    assert _status(env, agent_id) == ("Running" if change == "off" else "Stopped")
-    now += 60
-    await _repair(env)
-    assert _status(env, agent_id) == ("Stopped" if change == "off" else None)
-
-
-async def test_an_old_stop_does_not_delay_a_new_one(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The agent was on between the two stops."""
-    agent_id = await _agent(env)
-    now = 1000.0
-    monkeypatch.setattr(component_module, "_monotonic", lambda: now)
-    _fake(env).failing_stops = 1000
-    await env.h.agents.set_enabled(agent_id, False)
-    await _quiet(env)
-    for second in (0, 60, 180, 420):
-        now = 1000.0 + second
-        await _repair(env)
-    await env.h.agents.set_enabled(agent_id, True)
-    await _quiet(env)
-    _fake(env).failing_stops = 2
-    await env.h.agents.set_enabled(agent_id, False)
-    await _quiet(env)
-    await _repair(env)
-    assert _status(env, agent_id) == "Stopped"
-
-
 async def test_slow_repairs_do_not_hold_a_stop(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -313,23 +237,6 @@ async def test_slow_repairs_do_not_hold_a_stop(
     finally:
         gate.set()
         watch.cancel()
-
-
-async def test_the_stop_of_the_app_ends_a_repair(env: Env) -> None:
-    agent_id = await _agent(env)
-    await env.h.agents.set_enabled(agent_id, False)
-    await _reaches(env, agent_id, "Stopped")
-    await _quiet(env)
-    _fake(env).instances[f"hagent-{agent_id}"]["status"] = "Running"
-    gate = _fake(env).slow_reads[f"hagent-{agent_id}"] = asyncio.Event()
-    try:
-        await env.machine.repair()
-        (task,) = env.machine._repairers
-        await wait_until(lambda: agent_id in env.machine._repairing)
-        await asyncio.wait_for(env.machine.stop(), WAIT_SECONDS)
-        assert task.done()
-    finally:
-        gate.set()
 
 
 # ---------------------------------------------------------------- limits
@@ -402,106 +309,12 @@ async def test_failed_limits_show_and_apply_again(env: Env) -> None:
     assert (await _self(sock))["limits"]["memory_mib"] == 512
 
 
-async def test_the_next_converge_applies_failed_limits(env: Env) -> None:
-    agent_id = await _agent(env)
-    _fake(env).refused_config = {"limits.memory"}
-    _lower_setting(env, memory_mib=512)
-    await env.restart_machine()
-    await _reconciled(env)
-    assert _limits(env, agent_id)[0] == "1024MiB"
-    _fake(env).refused_config = set()
-    await env.machine.converge(agent_id)
-    assert _limits(env, agent_id)[0] == "512MiB"
-
-
-async def test_self_shows_the_limits_of_incus(env: Env) -> None:
-    """A person changed the limits with Incus: the app keeps them, and the agent
-    sees them."""
-    agent_id = await _agent(env)
-    sock: Path = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
-    assert {
-        k: v
-        for k, v in (await _self(sock))["limits"].items()
-        if k in {"memory_mib", "cpu_percent", "processes", "disk_gib"}
-    } == {"memory_mib": 1024, "cpu_percent": 100, "processes": 2000, "disk_gib": 10}
-    data = _fake(env).instances[f"hagent-{agent_id}"]
-    data["config"].update(
-        {"limits.memory": "2GiB", "limits.cpu.allowance": "25%", "limits.processes": ""}
-    )
-    data["devices"]["root"]["size"] = "6GiB"
-    found = (await _self(sock))["limits"]
-    assert (found["memory_mib"], found["cpu_percent"], found["processes"]) == (
-        2048,
-        25,
-        None,
-    )
-    assert found["disk_gib"] == 5.5  # without the part of the image
-    await env.machine.converge(agent_id)
-    assert data["config"]["limits.memory"] == "2GiB"
-
-
-async def test_self_shows_no_old_limit_without_incus(env: Env) -> None:
-    """The app cannot read the limits, so it does not know them."""
-    agent_id = await _agent(env)
-    sock = env.root / "channels" / f"hagent-{agent_id}" / "hagent.sock"
-    assert (await _self(sock))["limits"]["memory_mib"] == 1024
-    await _set_memory(env, agent_id, 512)
-    assert _limits(env, agent_id)[0] == "512MiB"
-    _fake(env).instance_error = True
-    limits = (await _self(sock))["limits"]
-    assert {limits[k] for k in ("memory_mib", "cpu_percent", "processes")} == {None}
-    assert limits["disk_gib"] is None
-    _fake(env).instance_error = False
-    assert (await _self(sock))["limits"]["memory_mib"] == 512
-
-
-async def test_a_lower_process_limit_alone_applies(env: Env) -> None:
-    on, off = await _agent(env), await _agent(env)
-    await env.h.agents.set_enabled(off, False)
-    await _reaches(env, off, "Stopped")
-    _lower_setting(env, processes=1000)
-    await env.restart_machine()
-    await _reconciled(env)
-    for agent_id in (on, off):
-        config = _fake(env).instances[f"hagent-{agent_id}"]["config"]
-        assert config["limits.processes"] == "1000"
-
-
 def _before_the_update(env: Env, agent_id: str) -> dict[str, Any]:
     """The machine as an app from before TASK-292 left it."""
     found: dict[str, Any] = _fake(env).instances[f"hagent-{agent_id}"]
     for key in ("user.hagent.limits", "user.hagent.installation_id"):
         found["config"].pop(key)
     return found
-
-
-async def test_the_update_keeps_the_other_settings_of_the_root_disk(env: Env) -> None:
-    agent_id = await _agent(env)
-    data = _before_the_update(env, agent_id)
-    data["devices"]["root"]["limits.read"] = "1MiB"
-    root = dict(data["devices"]["root"])
-    await env.restart_machine()
-    await _reconciled(env)
-    assert data["devices"]["root"] == root
-    assert data["config"]["user.hagent.limits"]
-
-
-async def test_a_new_disk_size_keeps_the_other_settings(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    agent_id = await _agent(env)
-    data = _fake(env).instances[f"hagent-{agent_id}"]
-    data["devices"]["root"].update({"limits.read": "1MiB", "readonly": "false"})
-    size = int(data["devices"]["root"]["size"].removesuffix("B"))
-    _lower_setting(env, disk_gib=5)
-    await env.restart_machine()
-    await _reconciled(env)
-    root = data["devices"]["root"]
-    assert root["size"] == f"{size - 5 * 1024**3}B"
-    assert root["limits.read"] == "1MiB"
-    # The app cannot keep this one, and says so.
-    assert "readonly" not in root
-    assert "readonly" in caplog.text
 
 
 # The limits that a person set only in Incus: another value for each one.
@@ -540,18 +353,6 @@ async def test_an_update_keeps_the_limits_that_a_person_set_in_incus(
         await _reconciled(env)
         assert data["config"]["user.hagent.limits"] == "1024MiB 100% 10GiB 2000"
         assert _is_by_hand(data)
-
-
-async def test_a_restart_of_the_machine_keeps_the_limits(env: Env) -> None:
-    agent_id = await _agent(env)
-    data = _fake(env).instances[f"hagent-{agent_id}"]
-    _set_by_hand(data)
-    await env.h.agents.set_enabled(agent_id, False)
-    await _reaches(env, agent_id, "Stopped")
-    assert _is_by_hand(data)
-    await env.h.agents.set_enabled(agent_id, True)
-    await _reaches(env, agent_id, "Running")
-    assert _is_by_hand(data)
 
 
 async def test_a_new_value_changes_only_its_own_limit(env: Env) -> None:

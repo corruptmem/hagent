@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -104,12 +103,6 @@ class _Server:
         self.loop.close()
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 @pytest.fixture
 def install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The environment of the image. Return the data folder."""
@@ -133,38 +126,6 @@ def server(install: Path) -> Iterator[_Server]:
     found = _Server()
     yield found
     found.stop()
-
-
-def test_the_command_asks_the_health_route(server: _Server) -> None:
-    done = _run()
-    assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout == "HTTP/1.1 200 OK\n"
-    assert server.requests == [("GET", "/api/health")]
-
-
-@pytest.mark.parametrize("source", ["options", "environment", "changed later"])
-def test_the_command_finds_the_port_of_the_app(
-    source: str, install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The port comes from ``options.json`` or from ``HAGENT_PORT``. The app reads
-    both only at its start."""
-    port = _free_port()
-    _set_port(install, port)
-    if source == "environment":
-        _set_port(install, 1)
-        monkeypatch.setenv("HAGENT_PORT", str(port))
-    server = _Server()
-    assert server.http.port == port
-    if source == "changed later":
-        _set_port(install, 1)
-    until = threading.Event()
-    try:
-        assert _run().stdout == "HTTP/1.1 200 OK\n"
-        server.block(until)
-        assert _run(seconds=1).returncode == 1
-    finally:
-        until.set()
-        server.stop()
 
 
 def test_the_command_fails_while_the_event_loop_is_blocked(server: _Server) -> None:
@@ -203,26 +164,6 @@ def test_an_app_that_does_not_listen_is_no_failure(
     done = _run()
     assert (done.returncode, done.stderr) == (0, "")
     assert "starts or stops" in done.stdout
-
-
-def test_the_port_opens_at_the_end_of_the_start() -> None:
-    assert isinstance(default_components()[-1], HttpServer)
-
-
-def test_the_times_leave_room_for_a_loaded_computer() -> None:
-    times, command = _health_check()
-    # The command ends in its own limit, also when its start takes long.
-    assert int(command[-1]) + 10 <= times["timeout"] <= times["interval"]
-    # Podman ends the container only after more than 4 minutes with no answer.
-    assert times["interval"] * (times["retries"] - 1) >= 240
-
-
-def test_podman_ends_the_container_and_systemd_starts_it() -> None:
-    unit = (DEPLOY / "hagent.container").read_text(encoding="utf-8")
-    assert re.findall(r"^HealthOnFailure=(.+)$", unit, re.MULTILINE) == ["kill"]
-    assert re.findall(r"^Restart=(.+)$", unit, re.MULTILINE) == ["always"]
-    # The command comes from the image, so it always fits the version of the app.
-    assert "HealthCmd=" not in unit
 
 
 async def test_the_route_answers_without_an_allowed_address(

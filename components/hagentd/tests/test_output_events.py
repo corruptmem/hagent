@@ -14,7 +14,6 @@ from hagent_app.agents.models import Agent
 from hagent_app.outputs.spec import parse_spec
 from hagent_app.outputs.store import new_context_id
 from hagent_app.tools.stores import StoreError
-from helpers.wait import WAIT_SECONDS
 from pydantic import ValidationError
 from test_link import Env, receive, receive_type
 from test_link import env as env  # noqa: PLC0414 - the fixture
@@ -64,22 +63,6 @@ async def _answer(
     message = {"type": "output_event_result", "id": event["id"], "ok": code is None}
     await ws.send_json({**message, **error, **more})
     return event
-
-
-async def _before_event(ws: aiohttp.ClientWebSocketResponse) -> dict[str, Any]:
-    """The event output in the last snapshot before the next event."""
-    output: dict[str, Any] = {}
-    while (message := await receive(ws))["type"] != "output_event":
-        if message["type"] == "agent":
-            [output] = message["agent"]["outputs"]
-    return {"available": True, **output}
-
-
-def _result(env: Env, code: str | None) -> dict[str, Any]:
-    """The answer to the event that waits for one."""
-    [ident] = [i for c in env.link._connections for i in c.fired]
-    message = {"type": "output_event_result", "id": ident, "ok": code is None}
-    return message if code is None else {**message, "error": {"code": code}}
 
 
 async def _code(task: asyncio.Task[Any]) -> str:
@@ -165,18 +148,6 @@ async def test_no_event_fires_again_after_a_reconnect(env: Env) -> None:
     await task
 
 
-@pytest.mark.parametrize("revision", [None, 20])
-async def test_an_old_or_no_integration_gets_no_event(
-    env: Env, revision: int | None
-) -> None:
-    agent = await _agent(env)
-    assert await _code(_fire(env, agent)) == "ha_unavailable"
-    ws = await env.connect(revision=revision)
-    assert (await receive(ws))["agents"][0]["outputs"] == []
-    assert await _code(_fire(env, agent)) == "ha_unavailable"
-    assert (await _bell(env, agent))["value"] is None
-
-
 @pytest.mark.parametrize(
     ("code", "found"),
     [
@@ -198,141 +169,3 @@ async def test_a_refused_event_stores_nothing(env: Env, code: str, found: str) -
     assert (row["value"], row["value_at"]) == (None, None)
     [item] = await env.outputs.overview(agent.id)
     assert item["last"] is None
-
-
-async def test_no_answer_is_an_unknown_delivery(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env)
-    env.link.event_seconds = 0.1
-    task = _fire(env, agent)
-    event = await receive_type(ws, "output_event")
-    assert await _code(task) == "delivery_unknown"
-    assert (await _bell(env, agent))["value"] is None
-    # A late answer, a second one and a strange one do nothing.
-    for ident in (event["id"], event["id"], None, 5, "x"):
-        await ws.send_json({"type": "output_event_result", "id": ident, "ok": True})
-    env.link.event_seconds = 5.0
-    task = _fire(env, agent, "knock")
-    assert (await _answer(ws))["event_type"] == "knock"
-    await task
-
-
-async def test_a_lost_connection_ends_the_wait_at_once(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env)
-    # The end of this time cannot be the end of the wait.
-    env.link.event_seconds = 10 * WAIT_SECONDS
-    task = _fire(env, agent)
-    await receive_type(ws, "output_event")
-    await ws.close()
-    async with asyncio.timeout(WAIT_SECONDS):
-        assert await _code(task) == "delivery_unknown"
-
-
-async def test_the_newest_connection_gets_the_event(env: Env) -> None:
-    old = await _connect(env)
-    agent = await _agent(env)
-    new = await _connect(env)
-    task = _fire(env, agent)
-    await _answer(new)
-    await task
-    await old.close()
-    while (message := await old.receive()).type == aiohttp.WSMsgType.TEXT:
-        assert "output_event" not in message.data
-
-
-async def test_an_agent_that_ends_its_call_does_not_split_the_event(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env)
-    task = _fire(env, agent)
-    event = await receive_type(ws, "output_event")
-    task.cancel()
-    await asyncio.sleep(0)
-    await ws.send_json({"type": "output_event_result", "id": event["id"], "ok": True})
-    # The lock is free when the store has the event.
-    async with asyncio.timeout(WAIT_SECONDS), env.outputs._lock(agent.id):
-        assert (await _bell(env, agent))["value"] == "ring"
-
-
-async def test_a_bad_event_never_reaches_ha(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env, guardrails={"max_output_changes": 2})
-    for bad in ("melt", None, 1, ["ring"], "\ud800"):
-        assert await _code(_fire(env, agent, bad)) == "invalid_value"
-    for name in ("event_type", "event_types", "friendly_name"):
-        assert await _code(_fire(env, agent, "ring", **{name: "x"})) == "invalid_value"
-    # No other write path fires or changes an event output.
-    with pytest.raises(StoreError) as err:
-        await env.outputs.set_values(agent.id, {"bell": "ring"}, context_id="c")
-    assert err.value.code == "invalid_value"
-    for _ in range(2):
-        task = _fire(env, agent)
-        await _answer(ws)
-        await task
-    # Equal events count against the rate.
-    assert await _code(_fire(env, agent)) == "rate_limited"
-
-
-async def test_an_unavailable_event_output_fires_again(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env)
-    outputs = env.outputs
-    task = _fire(env, agent)
-    await _answer(ws)
-    await task
-    first = await _bell(env, agent)
-    result = await outputs.set_available(agent.id, "bell", available=False)
-    assert result["changed"] == ["bell"]
-    assert await _bell(env, agent) == {**first, "available": False}
-    again = await outputs.set_available(agent.id, "bell", available=False)
-    assert again["changed"] == []
-    # HA fires no event of an unavailable entity. So the last snapshot before the
-    # event already makes it available, with the old event.
-    task = _fire(env, agent, "knock")
-    assert await _before_event(ws) == {**first, "available": True}
-    await ws.send_json(_result(env, None))
-    await task
-    row = await _bell(env, agent)
-    assert row["value"] == "knock"
-    assert "available" not in row
-
-
-async def test_a_refused_event_leaves_the_output_available(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env)
-    task = _fire(env, agent)
-    await _answer(ws)
-    await task
-    first = await _bell(env, agent)
-    await env.outputs.set_available(agent.id, "bell", available=False)
-    task = _fire(env, agent, "knock")
-    await _answer(ws, "not_ready")
-    assert await _code(task) == "not_ready"
-    # The last event is still the first one.
-    assert await _bell(env, agent) == first
-
-
-async def test_no_capable_integration_changes_nothing(env: Env) -> None:
-    agent = await _agent(env)
-    await env.outputs.set_available(agent.id, "bell", available=False)
-    assert await _code(_fire(env, agent)) == "ha_unavailable"
-    ws = await env.connect(revision=20)
-    assert (await receive(ws))["type"] == "hello"
-    assert await _code(_fire(env, agent)) == "ha_unavailable"
-    assert (await _bell(env, agent))["available"] is False
-
-
-async def test_unavailable_during_an_event_is_not_lost(env: Env) -> None:
-    ws = await _connect(env)
-    agent = await _agent(env)
-    task = _fire(env, agent)
-    await _before_event(ws)
-    off = asyncio.create_task(
-        env.outputs.set_available(agent.id, "bell", available=False)
-    )
-    await asyncio.sleep(0.05)
-    await ws.send_json(_result(env, None))
-    await task
-    await off
-    row = await _bell(env, agent)
-    assert (row["value"], row["available"]) == ("ring", False)

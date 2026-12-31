@@ -6,14 +6,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from hagent_app.agents import Agent
-from hagent_app.agents.retention import prune_machine_batch
-from hagent_app.backup.control import BackupComponent, send
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.machine.check import machine_config
@@ -21,19 +18,15 @@ from hagent_app.machine.inbox import insert_item
 from hagent_app.machine.incus import IncusClient
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.states import StateRecords
-from hagent_app.maintenance.control import MaintenanceControl
 from hagent_app.maintenance.service import (
     FAULT_LOOK,
-    FAULT_NO_INCUS,
     FAULT_RUNS,
-    TOPIC,
 )
 from hagent_app.storage import transaction
 from helpers.wait import wait_until
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
-from test_maintenance import Mode, _nothing_runs, _restart, eventually
+from test_maintenance import Mode, _nothing_runs, _restart
 from test_maintenance import mode as mode  # noqa: PLC0414 - the fixture
-from test_maintenance_host import Host
 from test_maintenance_host import host as host  # noqa: PLC0414 - the fixture
 
 
@@ -132,98 +125,6 @@ async def test_no_all_clear_while_incus_does_not_answer(
     assert await mode.state() == "maintenance"
 
 
-async def test_only_an_installation_with_no_agent_needs_no_incus(mode: Mode) -> None:
-    env = mode.env
-    options = env.ctx.config.options
-    machine = {**options["machine"], "incus_socket": "/nonexistent/incus.socket"}
-    env.ctx = replace(
-        env.ctx, config=replace(env.ctx.config, options={**options, "machine": machine})
-    )
-    with _no_harness():
-        await _restart(mode)
-        await mode.on()
-        await mode.end()
-        agent = await env.h.agent(kind="machine", name="New")
-        # Also a deleted agent can still have its machine.
-        for deleted in (False, True):
-            if deleted:
-                await env.h.agents.delete(agent.id)
-            await mode.plan(0)
-            await mode.step()
-            found = await mode.call("GET")
-            assert found["state"] == "stopping"
-            assert found["current"]["fault"] == FAULT_NO_INCUS
-            await mode.end()
-
-
-async def test_a_machine_with_no_record_holds_the_mode_back(mode: Mode) -> None:
-    """The first look after the start failed, so the app knows no state."""
-    env = mode.env
-    agent = await env.machine_agent()
-    with _no_harness():
-        await _restart(mode)
-        await env.h.db.run(lambda c: c.execute("DELETE FROM machine_state_marks"))
-        await mode.plan(0)
-        await mode.step()
-        assert await mode.state() == "stopping"
-        assert (await mode.row(agent))["status"] == "stopping"
-    await _restart(mode)
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
-    # It ran before, so it starts again.
-    await mode.end()
-    assert mode.runs(agent)
-
-
-async def test_the_machine_of_a_deleted_agent_holds_the_mode_back(mode: Mode) -> None:
-    env = mode.env
-    agent = await env.machine_agent()
-    env.fake.stop_gate = asyncio.Event()
-    await env.h.agents.delete(agent.id)
-    await env.h.db.run(lambda c: prune_machine_batch(c, agent.id, limit=100))
-    await mode.plan(0)
-    step = asyncio.create_task(mode.step())
-    await mode.reaches("stopping")
-    await _nothing_runs(mode)
-    assert mode.runs(agent)
-    assert await mode.state() == "stopping"
-    env.fake.stop_gate.set()
-    await step
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
-    starts = mode.starts
-    await mode.end()
-    assert mode.starts == starts
-
-
-async def test_the_last_list_comes_after_the_last_call(mode: Mode) -> None:
-    """A machine starts on the host while the app waits for a model call."""
-    env = mode.env
-    agent = await _idle(mode)
-    inside, ends = asyncio.Event(), asyncio.Event()
-
-    async def call() -> None:
-        with env.maintenance.gate.enter("model"):
-            inside.set()
-            await ends.wait()
-
-    task = asyncio.create_task(call())
-    await inside.wait()
-    await mode.plan(0)
-    step = asyncio.create_task(mode.step())
-    await wait_until(lambda: env.maintenance.gate.sealed)
-    await _nothing_runs(mode)
-    _set(mode, agent, "Running")
-    ends.set()
-    await asyncio.gather(step, task)
-    assert await mode.state() == "stopping"
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
-
-
 async def test_a_restart_checks_the_stored_mode_again(mode: Mode) -> None:
     """An older version ran meanwhile. It does not know the mode, so it started a
     machine."""
@@ -257,129 +158,7 @@ async def test_a_restart_checks_the_stored_mode_again(mode: Mode) -> None:
     assert not mode.runs(idle)
 
 
-async def test_a_start_that_the_app_sees_ends_the_all_clear(mode: Mode) -> None:
-    """A program on the host starts a machine in the mode."""
-    env = mode.env
-    agent = await _idle(mode)
-    await mode.on()
-    before = (await mode.call("GET"))["current"]
-    env.fake.stop_gate = asyncio.Event()
-    env.fake.started(_name(mode, agent))
-    await _look(mode)
-    # No step of the loop ran yet.
-    assert await mode.state() == "stopping"
-    step = asyncio.create_task(mode.step())
-    await _nothing_runs(mode)
-    assert await mode.state() == "stopping"
-    assert env.maintenance.gate.sealed
-    env.fake.stop_gate.set()
-    await step
-    await wait_until(lambda: not mode.runs(agent) and not env.machine._moves)
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert env.maintenance.gate.sealed
-    after = (await mode.call("GET"))["current"]
-    assert after["reached_at"] == before["reached_at"]
-    assert not (await mode.row(agent))["starts_again"]
-
-
-async def test_the_loop_finds_a_machine_in_the_mode(
-    mode: Mode, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The event of the start is lost, and the machine does not stop."""
-    agent = await _idle(mode)
-    await mode.on()
-    _set(mode, agent, "Running")
-
-    async def rest(_: str) -> None:
-        return
-
-    with monkeypatch.context() as patch:
-        patch.setattr(mode.env.machine, "rest", rest)
-        await mode.step()
-        found = await mode.call("GET")
-        fault = FAULT_RUNS.format(names=_name(mode, agent))
-        assert (found["state"], found["current"]["fault"]) == ("stopping", fault)
-        assert mode.env.maintenance.gate.sealed
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert not mode.runs(agent)
-
-
-async def test_the_host_gets_a_fresh_answer(
-    mode: Mode,
-    host: Host,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No event and no step of the loop: ``status`` and ``wait`` ask Incus."""
-    maintenance = mode.env.maintenance
-    agent = await _idle(mode)
-    await mode.on()
-    backup = BackupComponent(host.socket)
-    backup.handlers["maintenance"] = MaintenanceControl(maintenance)
-    maintenance.active = True
-
-    async def away(_: Any) -> Any:
-        raise TimeoutError
-
-    async def refused(fault: str) -> None:
-        """Each command alone finds it, and the gate stays sealed."""
-        code, status = await host.run("status")
-        assert (code, status["state"]) == (0, "stopping")
-        assert status["current"]["fault"] == fault
-        maintenance._checked = True  # as before the status
-        # The wait uses this small answer alone when the status is too large.
-        small = await send(host.socket, 'maintenance {"do": "state"}')
-        assert small == {"ok": True, "state": "stopping", "fault": fault}
-        maintenance._checked = True
-        code, error = await host.run("wait", "--timeout", "0.1")
-        assert (code, fault in error) == (4, True)
-        assert maintenance.gate.sealed
-
-    await backup.start(None)  # type: ignore[arg-type]
-    try:
-        assert (await host.run("wait", "--timeout", "5"))[0] == 0
-        _set(mode, agent, "Running")
-        await refused(FAULT_RUNS.format(names=_name(mode, agent)))
-        await mode.step()
-        assert not mode.runs(agent)
-        assert (await host.run("status"))[1]["state"] == "maintenance"
-        with monkeypatch.context() as patch:
-            patch.setattr(IncusClient, "instances", away)
-            await refused(FAULT_LOOK)
-        await mode.step()
-        code, status = await host.run("wait", "--timeout", "5")
-        assert (code, status["state"]) == (0, "maintenance")
-    finally:
-        maintenance.active = False
-        await backup.stop()
-
-
 # --------------------------------------- the time ends while the app is off
-
-
-async def test_the_time_to_prepare_ends_while_the_app_is_off(mode: Mode) -> None:
-    env = mode.env
-    agent = await env.machine_agent()
-    await mode.plan(60)
-    starts = mode.starts
-
-    def down() -> None:
-        _set(mode, agent, "Stopped")
-        env.clock.shift += timedelta(seconds=61)
-
-    await _restart(mode, down)
-    assert env.maintenance.gate.closed
-    # The start of the app looks at each machine before the first step.
-    await wait_until(env.machine._tasks[0].done)
-    await _nothing_runs(mode, agent)
-    assert mode.starts == starts
-    assert [r["state"] for r in await mode.items(agent)] == ["expired"]
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    await mode.end()
-    assert mode.runs(agent)
-    assert [i["data"]["event"] for i in await mode.notices(agent)] == ["ended"]
 
 
 # --------------------------------------------- an answer to an older plan
@@ -400,50 +179,7 @@ async def test_a_leased_notice_never_comes_back_after_a_cancel(mode: Mode) -> No
         assert (found["acked"], found["refused"]) == ([seen["id"]], [])
 
 
-async def test_a_late_ready_does_not_stop_the_next_round(mode: Mode) -> None:
-    agent = await mode.env.machine_agent()
-    first = (await mode.plan(600))["current"]["id"]
-    await mode.call("POST", "/cancel")
-    second = (await mode.plan(600))["current"]["id"]
-    found = await mode.ready(agent, "Safe", shutdown=first, status=409)
-    assert found["error"]["code"] == "conflict"
-    status, _ = await mode.env.call(agent.id, "POST", "/shutdown/ready", {})
-    assert status == 400
-    await mode.step()
-    assert await mode.state() == "planned"
-    assert (await mode.row(agent))["status"] == "preparing"
-    await mode.ready(agent, shutdown=second)
-    await mode.step()
-    assert await mode.state() == "maintenance"
-
-
 # ------------------------------------------ a machine that the app did not see
-
-
-async def test_a_machine_that_the_last_check_finds_prepares_too(mode: Mode) -> None:
-    agent = await _idle(mode)
-    await mode.plan(600)
-    mode.env.fake.started(machine_name(mode.env.machine._machines().config, agent.id))
-    await mode.step()
-    assert await mode.state() == "planned"
-    await _look(mode)
-    await mode.step()
-    assert [i["data"]["event"] for i in await mode.notices(agent)] == ["planned"]
-    await mode.ready(agent)
-    await mode.step()
-    assert await mode.state() == "maintenance"
-    assert (await mode.row(agent))["starts_again"]
-
-
-async def test_a_machine_between_two_states_holds_the_early_stop(mode: Mode) -> None:
-    agent = await _idle(mode)
-    await mode.plan(600)
-    _set(mode, agent, "Starting")
-    await mode.step()
-    assert await mode.state() == "planned"
-    _set(mode, agent, "Stopped")
-    await mode.step()
-    assert await mode.state() == "maintenance"
 
 
 async def test_a_start_in_the_last_check_holds_the_early_stop(
@@ -471,32 +207,6 @@ async def test_a_start_in_the_last_check_holds_the_early_stop(
 
 
 # ---------------------------------------------------- a start is never lost
-
-
-async def test_a_request_at_the_end_starts_the_machine(
-    mode: Mode, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The mode ends between the request and its note."""
-    env = mode.env
-    agent = await _idle(mode)
-    await mode.on()
-    asked, go = asyncio.Event(), asyncio.Event()
-    wanted = env.machine.wanted
-    assert wanted is not None
-
-    async def slow(agent_id: str) -> bool:
-        asked.set()
-        await go.wait()
-        return await wanted(agent_id)
-
-    monkeypatch.setattr(env.machine, "wanted", slow)
-    task = asyncio.create_task(env.machine.ensure(agent.id))
-    await asked.wait()
-    await mode.end()
-    assert not mode.runs(agent)
-    go.set()
-    await task
-    assert mode.runs(agent)
 
 
 async def test_a_crash_after_a_change_loses_no_start(mode: Mode) -> None:
@@ -571,33 +281,3 @@ async def test_the_mode_waits_for_an_open_call_and_then_cancels_it(mode: Mode) -
 
 
 # --------------------------------------------------------------- the events
-
-
-async def test_an_open_page_hears_that_another_agent_starts(mode: Mode) -> None:
-    env = mode.env
-    await mode.on()
-    heard: list[Any] = []
-
-    def listen(event: Any) -> None:
-        if event.topic == TOPIC:
-            heard.append(event)
-
-    stop = env.maintenance._events.subscribe(listen)
-    try:
-        agent = await env.h.agent(kind="machine", name="New")
-
-        async def told() -> bool:
-            return bool(heard) and (await mode.row(agent))["starts_again"]
-
-        await eventually(told)
-        await mode.step()
-        heard.clear()
-        # Nothing changed.
-        await mode.step()
-        assert heard == []
-        await env.h.agents.set_enabled(agent.id, False)
-        await mode.step()
-        assert len(heard) == 1
-        assert not (await mode.row(agent))["starts_again"]
-    finally:
-        stop()

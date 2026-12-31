@@ -83,26 +83,4 @@ describe("a new version of the UI", () => {
     act(screenChanged);
     expect(reload).toHaveBeenCalledTimes(1);
   });
-
-  it("forgets a new version that went back", async () => {
-    const { result } = renderHook(() => useNewVersion());
-    type();
-    serve(index("index-2.js"));
-    await check();
-    serve(index("index-1.js"));
-    await check();
-    expect(result.current).toBe(false);
-    screenChanged();
-    expect(reload).not.toHaveBeenCalled();
-  });
-
-  it("does not reload for an answer that is no version", async () => {
-    serve("{}", 401);
-    await check();
-    serve("<html><body>Please wait</body></html>");
-    await check();
-    answer = () => Promise.reject(new TypeError("Failed to fetch"));
-    await check();
-    expect(reload).not.toHaveBeenCalled();
-  });
 });

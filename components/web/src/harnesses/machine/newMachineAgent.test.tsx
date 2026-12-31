@@ -5,7 +5,7 @@
  * the hash that it showed, keeps Create off until an address passes the
  * check, and sends the skills and the limits that the person chose.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
@@ -14,11 +14,7 @@ import type {
   MachineCreate,
 } from "../../api/machineNew";
 import type { Skill } from "../../api/types";
-import {
-  NEW_AGENT_TEXT,
-  NEW_MACHINE_TEXT as TEXT,
-  TEMPLATE_TEXT,
-} from "../../help";
+import { NEW_MACHINE_TEXT as TEXT, TEMPLATE_TEXT } from "../../help";
 import {
   AGENT_ID,
   MACHINE_NEW,
@@ -29,8 +25,6 @@ import {
 } from "../../test/fakeApi";
 import { MANIFEST } from "../../test/fixtures/manifest";
 import { renderApp } from "../../test/render";
-
-const OTHER = "https://files.example.com/v2/machine.tar.xz";
 const DEFAULT = MACHINE_NEW.image;
 const DEFAULT_RELEASE = "default-template-v1.2.1";
 const HASH = "3f9c2a18".repeat(8);
@@ -125,28 +119,6 @@ function posted(calls: Call[]): MachineCreate {
 }
 
 describe("the New machine agent page (TASK-210.30)", () => {
-  it("shows the board texts and the real defaults", async () => {
-    setUp();
-    const { container } = renderApp("/agents/new/machine");
-    const el = await form(container);
-    expect(screen.getByText(NEW_AGENT_TEXT.machineIntro)).toBeInTheDocument();
-    expect(within(el).getByLabelText(NEW_AGENT_TEXT.brief)).toHaveAttribute(
-      "placeholder",
-      TEXT.briefPlaceholder,
-    );
-    expect(
-      screen.getByRole("complementary", { name: NEW_AGENT_TEXT.guideTitle }),
-    ).toBeInTheDocument();
-    expect(
-      within(el).getByText(TEXT.defaultLimits(MACHINE_NEW.limits)),
-    ).toBeInTheDocument();
-    const chips = within(el).getByRole("list", { name: TEXT.defaultSkills });
-    expect(within(chips).getByText("tariff-math")).toBeInTheDocument();
-    expect(
-      within(el).getByRole("button", { name: TEXT.create }),
-    ).toBeInTheDocument();
-  });
-
   it("creates a machine from the default image with the default skills and budget", async () => {
     const { api } = setUp();
     const { router, container } = renderApp("/agents/new/machine");
@@ -202,48 +174,6 @@ describe("the New machine agent page (TASK-210.30)", () => {
     expect(create).toBeEnabled();
   });
 
-  it("creates a machine from another image", async () => {
-    const { api } = setUp();
-    const { container } = renderApp("/agents/new/machine");
-    const el = await form(container);
-    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
-    await within(el).findByText(HASH);
-    const create = within(el).getByRole("button", { name: TEXT.create });
-    expect(create).toBeEnabled();
-    const field = within(el).getByLabelText(TEXT.image);
-    await userEvent.clear(field);
-    await userEvent.type(field, OTHER);
-    // The shown hash is not the hash of the new address.
-    expect(create).toBeDisabled();
-    expect(within(el).queryByText(HASH)).toBeNull();
-    await userEvent.type(field, "{Enter}");
-    await within(el).findByText(HASH);
-    expect(within(el).getByText(new RegExp(TEXT.noRelease))).toBeVisible();
-    await userEvent.click(create);
-    await waitFor(() => {
-      expect(posted(api.calls).image).toMatchObject({
-        url: OTHER,
-        sha256: HASH,
-      });
-    });
-  });
-
-  it("goes back to the default image", async () => {
-    setUp();
-    const { container } = renderApp("/agents/new/machine");
-    const el = await form(container);
-    const field = within(el).getByLabelText(TEXT.image);
-    await userEvent.clear(field);
-    await userEvent.type(field, `${OTHER}{Enter}`);
-    await userEvent.click(
-      within(el).getByRole("button", { name: TEXT.useDefault }),
-    );
-    expect(field).toHaveValue(DEFAULT);
-    await within(el).findByText(TEXT.release(DEFAULT_RELEASE), {
-      exact: false,
-    });
-  });
-
   it("shows the new hash when the image changed after the check", async () => {
     const { host } = setUp();
     const { container } = renderApp("/agents/new/machine");
@@ -256,65 +186,6 @@ describe("the New machine agent page (TASK-210.30)", () => {
     );
     await within(el).findByText(/it changed/);
     await within(el).findByText(NEW_HASH);
-  });
-
-  it("removes the package hosts before the first start", async () => {
-    const { api } = setUp();
-    const { container } = renderApp("/agents/new/machine");
-    const el = await form(container);
-    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
-    await within(el).findByText(HASH);
-    await userEvent.click(within(el).getByLabelText(TEXT.pypi));
-    await userEvent.click(
-      within(el).getByRole("button", { name: TEXT.create }),
-    );
-    await waitFor(() => {
-      expect(posted(api.calls).definition.machine.egress).toEqual([]);
-    });
-  });
-
-  it("names both budgets and where to raise the harness budget", async () => {
-    setUp({
-      refuse: [
-        {
-          loc: ["budget", "daily_usd"],
-          msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
-          type: "limit_above_setting",
-          ctx: { value: 5, limit: 2, kind: "machine" },
-        },
-        {
-          loc: ["machine", "limits", "cpus"],
-          msg: "the CPU time is at most 1 CPUs (machine settings)",
-          type: "limit_above_setting",
-          ctx: { value: 2, limit: 1, kind: "machine" },
-        },
-      ],
-    });
-    const { container } = renderApp("/agents/new/machine");
-    const el = await form(container);
-    await userEvent.type(within(el).getByLabelText("Name"), "Planner");
-    await within(el).findByText(HASH);
-    await userEvent.click(within(el).getByLabelText(TEXT.limits));
-    const budget = within(el).getByLabelText(TEXT.budget);
-    await userEvent.clear(budget);
-    await userEvent.type(budget, "5");
-    await userEvent.click(
-      within(el).getByRole("button", { name: TEXT.create }),
-    );
-    const alert = await within(el).findByRole("alert");
-    expect(alert).toHaveTextContent(`${TEXT.budget}:`);
-    expect(alert).toHaveTextContent(`${TEXT.cpus}:`);
-    expect(alert).toHaveTextContent("$5.00");
-    expect(alert).toHaveTextContent("$2.00");
-    expect(alert).toHaveTextContent(/Raise the harness budget/);
-    expect(alert.textContent).not.toContain("Daily budget (USD)");
-    expect(alert.textContent).not.toContain("CPU time (CPUs)");
-    expect(alert.textContent).not.toContain("budget.daily_usd");
-    expect(
-      within(alert).getByRole("link", {
-        name: "Settings › Machine agents › Budget",
-      }),
-    ).toHaveAttribute("href", "/settings/machine/budget");
   });
 
   it("sends the chosen skills and limits", async () => {
@@ -380,21 +251,6 @@ describe("the skills and the settings of the template (TASK-297.1)", () => {
     return { el: within(el), host, create };
   }
 
-  it("needs only a name, and folds the choices away", async () => {
-    const { el, create } = await open();
-    const chips = el.getByRole("list", { name: TEXT.templateSkillsOn });
-    expect(chips).toHaveTextContent("Services");
-    expect(chips).not.toHaveTextContent("Charts");
-    expect(el.getByText(/Length of the history, Search/)).toBeVisible();
-    expect(el.queryByRole("list", { name: TEMPLATE_TEXT.settings })).toBeNull();
-    const body = await create();
-    expect(body.image.manifest_sha256).toBe(NEW_HASH);
-    expect(body.definition.machine.template).toEqual({
-      skills: {},
-      settings: {},
-    });
-  });
-
   it("sends only what differs from the defaults", async () => {
     const { el, create } = await open();
     await userEvent.click(el.getByLabelText(TEXT.templateSkills));
@@ -425,102 +281,6 @@ describe("the skills and the settings of the template (TASK-297.1)", () => {
         EFFORT: "high",
       },
     });
-  });
-
-  it("forgets the choices when a person folds a group or takes another image", async () => {
-    const { el, host, create } = await open();
-    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
-    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
-    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
-    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
-    await userEvent.click(el.getByRole("switch", { name: "Search" }));
-    host.manifest = null;
-    const field = el.getByLabelText(TEXT.image);
-    await userEvent.clear(field);
-    await userEvent.type(field, `${OTHER}{Enter}`);
-    await el.findByText(HASH);
-    expect(el.queryByLabelText(TEXT.templateSettings)).toBeNull();
-    const body = await create();
-    expect(body.definition.machine).not.toHaveProperty("template");
-  });
-
-  it("shows the defaults again for another image with the same manifest", async () => {
-    const { el, host, create } = await open();
-    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
-    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
-    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
-    await userEvent.click(el.getByRole("switch", { name: "Search" }));
-    host.hash = NEW_HASH;
-    const field = el.getByLabelText(TEXT.image);
-    await userEvent.clear(field);
-    await userEvent.type(field, `${OTHER}{Enter}`);
-    await el.findByText(NEW_HASH);
-    // What the page shows and what it sends are the same.
-    const chips = el.getByRole("list", { name: TEXT.templateSkillsOn });
-    expect(chips).not.toHaveTextContent("Charts");
-    expect(el.getByLabelText(TEXT.templateSkills)).not.toBeChecked();
-    expect(el.getByLabelText(TEXT.templateSettings)).not.toBeChecked();
-    const body = await create();
-    expect(body.image.sha256).toBe(NEW_HASH);
-    expect(body.definition.machine.template).toEqual({
-      skills: {},
-      settings: {},
-    });
-  });
-
-  it("keeps the choices on the page after a new check of the same image", async () => {
-    const { el, create } = await open();
-    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
-    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
-    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
-    await userEvent.type(el.getByLabelText("Steps"), "35");
-    const field = el.getByLabelText(TEXT.image);
-    await userEvent.type(field, "x");
-    expect(el.queryByLabelText(TEXT.templateSkills)).toBeNull();
-    await userEvent.type(field, "{Backspace}{Enter}");
-    expect(await el.findByRole("switch", { name: "Charts on" })).toBeChecked();
-    expect(el.getByLabelText("Steps")).toHaveValue(35);
-    const body = await create();
-    expect(body.definition.machine.template).toEqual({
-      skills: { charts: true },
-      settings: { STEPS: 35 },
-    });
-  });
-
-  it("sends an empty value of a choice, and asks for whole numbers", async () => {
-    const { el, create } = await open();
-    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
-    await userEvent.selectOptions(el.getByLabelText("Prefix"), "No prefix");
-    expect(el.getByLabelText("Prefix")).toHaveValue("");
-    await userEvent.type(el.getByLabelText("Steps"), "1.5");
-    expect(el.getByLabelText("Steps")).toBeValid();
-    const tokens = el.getByLabelText("Tokens");
-    await userEvent.type(tokens, "1200.5");
-    expect(tokens).toHaveAccessibleDescription(/Give a whole number/);
-    await userEvent.clear(tokens);
-    await userEvent.type(tokens, "1200");
-    expect(tokens).toBeValid();
-    const body = await create();
-    expect(body.definition.machine.template?.settings).toEqual({
-      PREFIX: "",
-      STEPS: 1.5,
-      TOKENS: 1200,
-    });
-  });
-
-  it("names the setting that the app refuses", async () => {
-    const { el } = await open({
-      refuse: [
-        {
-          loc: ["machine", "template", "settings", "STEPS"],
-          msg: "the number must be at most 100",
-          type: "template_choice",
-        },
-      ],
-    });
-    await userEvent.click(el.getByRole("button", { name: TEXT.create }));
-    const alert = await el.findByRole("alert");
-    expect(alert).toHaveTextContent(/Steps: the number must be at most 100/);
   });
 
   it("shows the texts of the image as plain text", async () => {

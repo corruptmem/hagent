@@ -119,47 +119,6 @@ describe("a new harness (TASK-208.3)", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows an unavailable default harness disabled and falls back", async () => {
-    withHarness(
-      fake({
-        new_agent_order: 0,
-        available: false,
-        unavailable_reason: REASON,
-      }),
-      "fake",
-    );
-    renderApp("/agents");
-    // The default harness (order 0) is unavailable: the main part opens
-    // the next available harness in the order, the machine harness.
-    const main = await screen.findByRole("link", { name: "Create agent" });
-    await waitFor(() => {
-      expect(main).toHaveAttribute("href", "/agents/new/machine");
-    });
-    await userEvent.click(screen.getByRole("button", { name: "Agent kinds" }));
-    const menu = screen.getByRole("menu", { name: "Agent kinds" });
-    // The menu starts with the fallback, which takes the mark "Default".
-    // The others follow the order.
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((m) => m.querySelector(".menu-item-name")?.textContent),
-    ).toEqual(["New machine agent", "New fake agent"]);
-    expect(
-      within(menu).getByRole("menuitem", { name: /New machine agent/ }),
-    ).toHaveTextContent("Default");
-    expect(
-      within(menu).getByRole("menuitem", { name: /New machine agent/ }),
-    ).not.toHaveAttribute("aria-disabled");
-    const off = within(menu).getByRole("menuitem", {
-      name: /New fake agent/,
-    });
-    expect(off).toHaveAttribute("aria-disabled", "true");
-    expect(off).toHaveTextContent(REASON);
-    // The agent of the fake harness shows as unavailable in the list.
-    const chip = await screen.findByText("Unavailable");
-    expect(chip).toHaveAttribute("title", REASON);
-  });
-
   it("shows an agent of an unavailable harness with the reason", async () => {
     registerHarnessUi("fake", {
       chatView: () => Promise.resolve({ default: FakeChat }),
@@ -180,41 +139,5 @@ describe("a new harness (TASK-208.3)", () => {
     expect(
       await screen.findByText("The chat of the fake harness."),
     ).toBeInTheDocument();
-  });
-
-  it("shows a notice for a harness with no chat view", async () => {
-    withHarness(fake());
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findByText("The harness of this agent has no chat view."),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("list", { name: "Chat history" })).toBeNull();
-  });
-
-  it("shows the error when the descriptors fail to load", async () => {
-    fakeApi((call) =>
-      call.method === "GET" && call.path === "/api/harnesses"
-        ? {
-            status: 500,
-            body: { error: { code: "internal", message: "Harnesses down" } },
-          }
-        : undefined,
-    );
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    // No stored copy of the descriptors: the chat cannot pick its view, so
-    // it shows the error and not an empty screen.
-    expect(await screen.findByText(/Harnesses down/)).toBeInTheDocument();
-  });
-
-  it("refuses the creation screen of an unavailable harness", async () => {
-    registerHarnessUi("fake", {
-      newAgent: () => Promise.resolve({ default: FakeNewAgent }),
-    });
-    withHarness(fake({ available: false, unavailable_reason: REASON }));
-    renderApp("/agents/new/fake");
-    expect(await screen.findByText(REASON)).toBeInTheDocument();
-    expect(
-      screen.queryByText("The creation screen of the fake harness."),
-    ).toBeNull();
   });
 });

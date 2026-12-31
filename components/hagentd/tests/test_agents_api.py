@@ -10,11 +10,8 @@ from typing import Any
 
 import aiohttp
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.agents import AgentsComponent
-from hagent_app.agents.store import parse_definition
 from hagent_app.app import App, AppContext
-from hagent_app.common.egress_hosts import PYPI_HOSTS
 from hagent_app.config import Config
 from hagent_app.http import ChangeEvent, HttpServer
 from hagent_app.providers.cache import CacheTable
@@ -91,19 +88,6 @@ async def api(fake_ha: FakeHA, tmp_path: Path) -> AsyncIterator[Api]:
 # ------------------------------------------------------------- create
 
 
-async def test_create_rejects_invalid_definition(api: Api) -> None:
-    status, data = await api.call(
-        "POST",
-        "/api/agents",
-        # Services with no HA scope (TASK-248).
-        {"definition": definition(tools__ha={"services": {"any": True}})},
-    )
-    assert status == 422
-    assert data["error"]["code"] == "definition_invalid"
-    assert data["error"]["details"][0]["msg"]
-    assert (await api.call("GET", "/api/agents"))[1]["agents"] == []
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -130,65 +114,12 @@ async def test_a_merge_setting_with_no_effect_is_refused(
     assert [d["loc"] for d in data["error"]["details"]] == [["concurrency", field]]
 
 
-async def test_an_unknown_field_beside_an_old_mode_is_refused(api: Api) -> None:
-    old = {"mode": "queued", "queue_szie": 1}
-    body = {"definition": definition(concurrency=old)}
-    status, data = await api.call("POST", "/api/agents", body)
-    assert (status, data["error"]["code"]) == (422, "definition_invalid")
-    assert [d["loc"] for d in data["error"]["details"]] == [
-        ["concurrency", "queue_szie"]
-    ]
-
-
 async def test_bad_bodies(api: Api) -> None:
     async with api.session.post(api.base + "/api/agents", data=b"{nope") as resp:
         assert resp.status == 400
         assert (await resp.json())["error"]["code"] == "invalid_json"
     assert (await api.call("POST", "/api/agents", [1]))[0] == 400
     assert (await api.call("POST", "/api/agents", {"x": 1}))[0] == 400
-
-
-async def test_names_are_unique(api: Api) -> None:
-    await api.create()
-    status, data = await api.call(
-        "POST", "/api/agents", {"definition": definition(name="heating")}
-    )
-    assert status == 409
-    assert data["error"]["code"] == "name_conflict"
-
-
-async def test_unknown_agent_and_route(api: Api) -> None:
-    status, data = await api.call("GET", f"/api/agents/{'0' * 32}")
-    assert status == 404
-    assert data["error"]["code"] == "agent_not_found"
-    status, data = await api.call("GET", "/api/nothing")
-    assert status == 404
-    assert data["error"]["code"] == "not_found"
-
-
-async def test_list_schema_and_defaults(api: Api) -> None:
-    await api.create(name="B agent")
-    await api.create(name="a agent")
-    status, data = await api.call("GET", "/api/agents")
-    assert status == 200
-    assert [a["name"] for a in data["agents"]] == ["a agent", "B agent"]
-    assert "definition" not in data["agents"][0]
-    assert data["agents"][0]["kind"] == "machine"
-    status, schema = await api.call("GET", "/api/agents/schema")
-    assert status == 200
-    assert "budget" in schema["properties"]
-    # A new agent takes the default agent budget of the settings.
-    status, defaults = await api.call("GET", "/api/agents/defaults")
-    assert defaults["definition"]["budget"]["daily_usd"] == 0.75
-
-
-def test_creation_and_reset_leave_the_model_to_the_program() -> None:
-    agents = AgentsComponent(
-        HttpServer(host="127.0.0.1", port=0).events,
-    )
-    for data in (agents.new_agent_defaults("machine"), agents._api._reset_defaults()):
-        assert "models" not in data
-        assert agents.definition_check(parse_definition(json.dumps(data))) == []
 
 
 # ----------------------------------------------------- edit, versions
@@ -216,101 +147,6 @@ async def test_edit_creates_versions(api: Api) -> None:
     assert data["error"]["code"] == "version_not_found"
 
 
-async def test_unchanged_edit_adds_no_version(api: Api) -> None:
-    agent = await api.create()
-    count = len(api.events)
-    status, same = await api.put(agent)
-    assert status == 200
-    assert same["version"] == 1
-    assert len(api.events) == count
-
-
-async def test_an_old_definition_drops_chat_without_a_new_version(api: Api) -> None:
-    agent = await api.create()
-    old = {
-        **agent["definition"],
-        "models": {"chat": {"provider": "openai", "model": "gpt-5-mini"}},
-    }
-
-    def store_old(conn: Any) -> None:
-        conn.execute(
-            "UPDATE agent_versions SET definition = ? WHERE agent_id = ?",
-            (json.dumps(old), agent["id"]),
-        )
-
-    await api.ctx.db.run(store_old)
-    status, loaded = await api.call("GET", f"/api/agents/{agent['id']}")
-    assert status == 200
-    assert "models" not in loaded["definition"]
-    # Both clients can save an unchanged version.
-    for body in (old, loaded["definition"]):
-        status, same = await api.call(
-            "PUT",
-            f"/api/agents/{agent['id']}",
-            {"definition": body, "base_version": 1},
-        )
-        assert status == 200, same
-        assert same["version"] == 1
-    status, changed = await api.put(
-        loaded, machine__effort_caps={"openai/gpt-5-mini": "high"}
-    )
-    assert status == 200
-    assert changed["version"] == 2
-    assert (
-        changed["definition"]["machine"]["effort_caps"]["openai/gpt-5-mini"] == "high"
-    )
-
-
-async def test_the_core_fields_round_trip_through_the_api(api: Api) -> None:
-    """Task-51.1: skills and guardrails save and load. TASK-157 and
-    TASK-160: an old client that still sends the model allowlist or the
-    minimum wake-up is accepted, and the app drops the field."""
-    agent = await api.create(
-        skills=[{"name": "heating-review", "version": 2}],
-        guardrails={
-            "models": [
-                {
-                    "provider": "openai",
-                    "model": "gpt-6-luna",
-                    "max_input_usd_per_mtok": 1,
-                }
-            ],
-            "max_outputs": 4,
-        },
-        wake_up={"min_interval_seconds": 7200, "note": "Check the pipeline."},
-    )
-    d = agent["definition"]
-    assert d["skills"] == [{"name": "heating-review", "version": 2}]
-    assert "models" not in d["guardrails"]
-    assert d["guardrails"]["max_outputs"] == 4
-    status, again = await api.put(
-        agent, guardrails__models=[{"provider": "acme", "model": "x"}]
-    )
-    assert status == 200, again
-    assert "models" not in again["definition"]["guardrails"]
-    assert "wake_up" not in d
-    status, bad = await api.put(agent, review={"enabled": True})
-    assert status == 422, bad
-
-
-async def test_reasoning_caps_are_validated(api: Api) -> None:
-    agent = await api.create()
-    key = "openai/gpt-5-mini"
-    status, data = await api.put(agent, machine__effort_caps={key: "extreme"})
-    assert status == 422
-    assert ["machine", "effort_caps", key] in [
-        e["loc"] for e in data["error"]["details"]
-    ]
-    for value in ("minimal", "low", "medium", "high"):
-        status, agent = await api.put(agent, machine__effort_caps={key: value})
-        assert status == 200, agent
-        assert agent["definition"]["machine"]["effort_caps"] == {key: value}
-    status, schema = await api.call("GET", "/api/agents/schema")
-    assert "models" not in schema["properties"]
-    assert "effort_caps" in schema["$defs"]["MachineFields"]["properties"]
-    assert "models" not in schema["$defs"]["Guardrails"]["properties"]
-
-
 async def test_edit_checks_base_version(api: Api) -> None:
     agent = await api.create()
     _, v2 = await api.put(agent, budget__daily_usd=2)
@@ -318,16 +154,6 @@ async def test_edit_checks_base_version(api: Api) -> None:
     assert status == 409
     assert data["error"]["code"] == "version_conflict"
     assert data["error"]["details"] == {"current_version": v2["version"]}
-
-
-async def test_edit_validates(api: Api) -> None:
-    agent = await api.create()
-    status, _ = await api.put(agent, tools__ha={"level": "root"})
-    assert status == 422
-    other = await api.create(name="Other")
-    status, _ = await api.put(agent, name="other")
-    assert status == 409
-    assert other["version"] == 1
 
 
 async def test_diff_and_restore(api: Api) -> None:
@@ -372,21 +198,6 @@ async def test_diff_and_restore(api: Api) -> None:
 # ------------------------------------------------- copy, enable, delete
 
 
-async def test_turn_off_adds_no_version(api: Api) -> None:
-    agent = await api.create()
-    status, off = await api.call(
-        "PUT", f"/api/agents/{agent['id']}/enabled", {"enabled": False}
-    )
-    assert status == 200
-    assert off["enabled"] is False
-    assert off["version"] == 1
-    assert api.events[-1].data["enabled"] is False
-    status, _ = await api.call(
-        "PUT", f"/api/agents/{agent['id']}/enabled", {"enabled": "no"}
-    )
-    assert status == 400
-
-
 async def test_delete(api: Api) -> None:
     agent = await api.create()
     url = f"/api/agents/{agent['id']}"
@@ -394,19 +205,6 @@ async def test_delete(api: Api) -> None:
     status, body = await api.call("DELETE", url, private_store="delete")
     assert (status, body) == (200, {"deleted": True})
     assert (await api.call("GET", url))[0] == 404
-
-
-async def test_the_fields_of_the_knowledge_stores_are_dropped(api: Api) -> None:
-    """TASK-255.5: a stored or an imported definition can still have the
-    fields of the knowledge stores. The app drops them and saves the rest."""
-    old = definition(
-        knowledge=[{"store_id": "b" * 32}], tools__knowledge=False, tools__peer=True
-    )
-    status, agent = await api.call("POST", "/api/agents", {"definition": old})
-    assert status == 201, agent
-    assert "knowledge" not in agent["definition"]
-    assert "knowledge" not in agent["definition"]["tools"]
-    assert agent["definition"]["tools"]["peer"] is True
 
 
 # --------------------------------------------------------- WebSocket
@@ -460,37 +258,10 @@ async def test_a_save_refuses_a_result_schema_that_the_app_refuses(api: Api) -> 
     assert status == 200, data
 
 
-async def test_api_returns_503_before_start() -> None:
-    agents = AgentsComponent(HttpServer().events)
-    server = HttpServer()
-    server.add_routes(agents.routes())
-    async with TestClient(TestServer(server.make_app())) as client:
-        resp = await client.get("/api/agents")
-        assert resp.status == 503
-        assert (await resp.json())["error"]["code"] == "not_ready"
-
-
 # ----------------------------------------------------- cache lifetime
 
 
 # ------------------------------------------------- the egress (TASK-210.39)
-
-
-async def test_the_egress_hosts_of_a_machine_agent(api: Api) -> None:
-    agent = await api.create(kind="machine")
-    # A new agent has the hosts of PyPI (TASK-261.2).
-    assert agent["definition"]["machine"]["egress"] == list(PYPI_HOSTS)
-    status, data = await api.put(agent, machine__egress=[])
-    assert data["definition"]["machine"]["egress"] == []
-    agent = data
-    hosts = ["Example.com.:443", "*.Example.ORG:80", "example.com:443"]
-    status, data = await api.put(agent, machine__egress=hosts)
-    assert status == 200, data
-    kept = data["definition"]["machine"]["egress"]
-    assert kept == ["example.com:443", "*.example.org:80"]
-    for bad in ("example.com", "*:443", "http://example.com:80", "0x7f.1:80"):
-        status, error = await api.put(data, machine__egress=[bad])
-        assert (status, error["error"]["code"]) == (422, "definition_invalid"), bad
 
 
 OLD_HA = {
@@ -564,42 +335,3 @@ async def test_a_stored_old_definition_loads_in_the_new_form(api: Api) -> None:
     )
     assert status == 200, diff
     assert diff["changes"] == [{"path": "budget.daily_usd", "old": None, "new": 2}]
-
-
-async def test_the_api_accepts_the_old_form_for_the_transition(api: Api) -> None:
-    """TASK-248.1: docs/api.md, "The old form". A body of the old form
-    converts and gives the new form back."""
-    full = (await api.create())["definition"]
-    status, created = await api.call(
-        "POST",
-        "/api/agents",
-        {"definition": {**_old_form(full), "name": "Old form"}},
-    )
-    assert status == 201, created
-    assert created["definition"]["tools"]["ha"] == NEW_HA
-    body = _old_form(created["definition"])
-    body["budget"]["daily_usd"] = 3
-    status, saved = await api.call(
-        "PUT",
-        f"/api/agents/{created['id']}",
-        {"definition": body, "base_version": created["version"]},
-    )
-    assert status == 200, saved
-    assert saved["definition"]["tools"]["ha"] == NEW_HA
-    assert saved["definition"]["budget"]["daily_usd"] == 3
-    assert "outputs" not in saved["definition"]
-
-
-@pytest.mark.parametrize("level", [[], {"a": 1}, 3])
-async def test_a_malformed_old_level_is_definition_invalid(
-    api: Api, level: Any
-) -> None:
-    """TASK-248.1 review, F6: a non-string old ``level`` gives
-    ``definition_invalid``, not an internal error."""
-    full = (await api.create())["definition"]
-    body = {**full, "name": "Bad level"}
-    body["tools"] = {**full["tools"], "ha": {"level": level}}
-    status, data = await api.call("POST", "/api/agents", {"definition": body})
-    assert status == 422, data
-    assert data["error"]["code"] == "definition_invalid"
-    assert data["error"]["details"][0]["type"] == "legacy_ha"

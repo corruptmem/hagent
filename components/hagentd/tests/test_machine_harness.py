@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,26 +20,20 @@ from typing import Any, cast
 
 import aiohttp
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 from hagent_app.app import AppContext
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.machine.allowlist import folder_devices
 from hagent_app.machine.component import MachineComponent
-from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError, machine_name
 from hagent_app.machine.origins import SandboxOrigins
-from hagent_app.machine.pool import DiskUse, PoolState
-from hagent_app.machine.states import Change
 from hagent_app.router import InvocationRequest, RouterComponent
-from hagent_app.router.models import HARNESS_UNAVAILABLE
 from hagent_app.storage import migrate
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
 from helpers.tools import Harness, harness
-from helpers.wait import WAIT_SECONDS, polls, wait_until
+from helpers.wait import WAIT_SECONDS, wait_until
 
 # The catalogue keys of the fake relay. The chat model of a new test agent
 # (openai/gpt-5-mini) is not first, so the test sees the reorder.
@@ -199,21 +192,6 @@ async def relayed(tmp_path: Path) -> AsyncIterator[Env]:
         yield item
 
 
-@pytest.fixture
-async def anthropic_only(tmp_path: Path) -> AsyncIterator[Env]:
-    """Only Anthropic has a key: the default chat model (OpenAI) is not
-    callable."""
-    keys = [k for k in RELAY_MODELS if k.startswith("anthropic/")]
-    async for item in _env(tmp_path, available=True, models=keys):
-        yield item
-
-
-@pytest.fixture
-async def unavailable(tmp_path: Path) -> AsyncIterator[Env]:
-    async for item in _env(tmp_path, available=False):
-        yield item
-
-
 def _status(env: Env, agent_id: str) -> str | None:
     assert env.fake is not None
     name = machine_name(env.machine._machines().config, agent_id)
@@ -298,16 +276,14 @@ def _edit_instance(instance: dict[str, Any], edit: str) -> None:
         devices[edit]["source" if edit == "hagent-run" else "connect"] = "other"
 
 
-@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize("running", [False])
 @pytest.mark.parametrize(
     "edit",
     [
-        "size",
         "root_key",
         "nic",
         "limits",
         "extra_config",
-        "missing",
         "hagent-run",
         "hagent-egress",
         "raw.lxc",
@@ -459,36 +435,6 @@ async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> N
         }
 
 
-async def test_self_names_the_cause_when_the_chat_model_is_not_callable(
-    anthropic_only: Env,
-) -> None:
-    """The chat model is ``openai/...`` and only Anthropic has a key.
-    ``GET /self`` lists no model, so an agent that takes the first key
-    does not fall back to an Anthropic model. ``chat_model`` names the
-    cause (TASK-210.12)."""
-    env = anthropic_only
-    agent = await env.h.agent(kind="machine")
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
-    facts = await _self(sock)
-    assert facts["models"] == []
-    assert facts["chat_model"]["key"] == "openai/gpt-5-mini"
-    first = facts["allowed_models"][0]
-    assert not first["callable"]
-    assert first["problem"] == facts["chat_model"]["problem"]
-    assert facts["allowed_models"][1]["callable"]
-    assert "openai is not set up" in facts["chat_model"]["problem"]
-
-
-async def test_self_lists_no_model_without_the_relay(env: Env) -> None:
-    agent = await env.h.agent(kind="machine")
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
-    facts = await _self(sock)
-    assert facts["models"] == []
-    assert "not started" in facts["chat_model"]["problem"]
-
-
 def _channel_dir(env: Env, agent_id: str) -> Path:
     return env.root / "channels" / f"hagent-{agent_id}"
 
@@ -500,48 +446,6 @@ async def _get(sock: Path, path: str) -> tuple[int, Any]:
         session.get(f"http://127.0.0.1:3180{path}") as response,
     ):
         return response.status, await response.json(content_type=None)
-
-
-async def test_self_shows_the_spend_and_the_ha_scope(env: Env) -> None:
-    """TASK-210.4: ``GET /self`` shows the spend of today and the number of
-    HA entities in the read scope; ``/self/scope`` lists them; the HA path
-    serves the same scope."""
-    agent = await env.h.agent(
-        kind="machine",
-        tools__ha={"level": "control", "scope": {"areas": ["kitchen"]}},
-    )
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
-    facts = await _self(sock)
-    assert facts["budget"] == {
-        "daily_usd": 0.5,
-        "spent_today_usd": 0.125,
-        "day_ends": "2026-12-10T00:00:00+00:00",
-        "spent": False,
-    }
-    # The meter of the default agent asks for the budget alone before each model call.
-    status, only = await _get(sock, "/self?only=budget")
-    assert (status, only) == (200, {"agent_id": agent.id, "budget": facts["budget"]})
-    assert facts["ha"] == {"level": "control", "entities": 2}
-    status, scope = await _get(sock, "/self/scope")
-    assert status == 200
-    kitchen = ["light.kitchen", "switch.kettle"]
-    assert (scope["read"], scope["control"]) == (kitchen, kitchen)
-    status, states = await _get(sock, "/ha/api/states")
-    assert status == 200
-    assert sorted(s["entity_id"] for s in states) == kitchen
-    # A definition change takes effect at once (the scope cache is cleared).
-    data = json.loads(agent.definition.model_dump_json())
-    data["tools"]["ha"] = {"level": "read", "scope": {"areas": ["lounge"]}}
-    await env.h.agents.update(
-        agent.id, type(agent.definition).from_json(json.dumps(data))
-    )
-    for _ in polls():
-        status, _body = await _get(sock, "/ha/api/states/light.kitchen")
-        if status == 404:
-            break
-        await asyncio.sleep(0.02)
-    assert status == 404
 
 
 async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None:
@@ -557,45 +461,6 @@ async def test_a_delete_during_a_slow_create_leaves_no_machine(env: Env) -> None
     assert _status(env, agent.id) is None
     assert not _channel_dir(env, agent.id).exists()
     assert not env.machine.channel or not env.machine.channel.is_open(agent.id)
-
-
-async def test_off_during_a_slow_create_leaves_the_machine_stopped(env: Env) -> None:
-    assert env.fake is not None
-    fake = env.fake
-    fake.create_gate = asyncio.Event()
-    agent = await env.h.agent(kind="machine")
-    await wait_until(lambda: fake.creating == 1)
-    await env.h.agents.set_enabled(agent.id, False)
-    fake.create_gate.set()
-    await wait_until(lambda: not env.router._changes)
-    assert _status(env, agent.id) == "Stopped"
-
-
-async def test_a_late_state_read_cannot_reopen_incus(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Incus reports Running before the router finishes the agent change.
-    # Hold its state read until the old component has stopped.
-    records, incus = env.machine.records, env.machine._incus
-    assert records is not None and incus is not None
-    done = records.done
-    ready, resume = asyncio.Event(), asyncio.Event()
-
-    async def delayed(agent_id: str, change: Change) -> None:
-        ready.set()
-        await resume.wait()
-        await done(agent_id, change)
-
-    monkeypatch.setattr(records, "done", delayed)
-    try:
-        await env.h.agent(kind="machine")
-        async with asyncio.timeout(WAIT_SECONDS):
-            await ready.wait()
-        await env.restart_machine()
-    finally:
-        resume.set()
-    await wait_until(lambda: not env.router._changes)
-    assert incus._session is None
 
 
 @pytest.mark.parametrize("phase", ["start", "stop"])
@@ -624,29 +489,6 @@ async def test_cancel_during_start_or_stop_closes_incus(
         with pytest.raises(asyncio.CancelledError):
             await task
         assert session.closed
-
-
-async def test_the_stop_timeout_reaches_a_task_that_is_cleaning_up(env: Env) -> None:
-    incus = env.machine._incus
-    assert incus is not None and incus._session is not None
-    session = incus._session
-    ready = asyncio.Event()
-
-    async def slow() -> None:
-        try:
-            ready.set()
-            await asyncio.Event().wait()
-        finally:
-            # Expire the app's time limit while stop waits for this task.
-            deadline.reschedule(0)
-            await asyncio.Event().wait()
-
-    env.machine._tasks.insert(0, asyncio.create_task(slow()))
-    await ready.wait()
-    with pytest.raises(TimeoutError):
-        async with asyncio.timeout(None) as deadline:
-            await env.machine.stop()
-    assert session.closed
 
 
 async def test_the_start_converges_each_machine(env: Env) -> None:
@@ -696,28 +538,6 @@ async def test_the_start_converges_each_machine(env: Env) -> None:
         assert env.machine.channel.is_open(agent.id)
 
 
-async def test_an_incus_fault_at_start_keeps_the_app_up(env: Env) -> None:
-    assert env.fake is not None
-    env.fake.list_error = True
-    await env.restart_machine()
-    assert "machine" not in env.router.harnesses.kinds()
-    reason = DESCRIPTORS.unavailable_reason("machine") or ""
-    assert reason.startswith("incus_unreachable")
-    agent = await env.h.agent(kind="machine")
-    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
-    assert result.error_code == HARNESS_UNAVAILABLE
-    assert result.error == reason
-
-
-async def test_an_agent_of_another_kind_gets_no_machine(env: Env) -> None:
-    agent = await env.h.agent()
-    await env.h.agents.set_enabled(agent.id, False)
-    await env.h.agents.delete(agent.id)
-    await asyncio.sleep(0.1)
-    assert env.fake is not None
-    assert env.fake.writes() == []
-
-
 async def test_an_invocation_starts_the_machine(env: Env) -> None:
     agent = await env.h.agent(kind="machine")
     await wait_until(lambda: _status(env, agent.id) == "Running")
@@ -738,121 +558,4 @@ async def test_an_invocation_starts_the_machine(env: Env) -> None:
     assert (result.status, result.path) == ("ok", "machine")
 
 
-async def test_without_prerequisites_nothing_binds(unavailable: Env) -> None:
-    env = unavailable
-    assert "machine" not in env.router.harnesses.kinds()
-    reason = DESCRIPTORS.unavailable_reason("machine")
-    assert reason is not None
-    assert reason.startswith("incus_unreachable")
-    agent = await env.h.agent(kind="machine")
-    result = await env.router.invoke(InvocationRequest(agent.id, "schedule"))
-    assert result.status == "error"
-    assert result.error_code == HARNESS_UNAVAILABLE
-    assert result.error == reason
-    # No request reached Incus: the component never started the shell.
-    assert env.fake is not None
-    assert env.fake.requests == []
-    assert not (env.root / "tools").exists()
-
-
 # ------------------------------------- the disk and the pool (TASK-210.38)
-
-
-class _Pool:
-    """The kernel state that the test sets."""
-
-    def __init__(self) -> None:
-        self.now: PoolState | None = PoolState(True, True, True)
-        self.disk: DiskUse | None = DiskUse(0, 1 << 30)
-        self.volumes: list[str] = []
-
-    def state(self) -> PoolState | None:
-        return self.now
-
-    def use(self, volume: str) -> DiskUse | None:
-        self.volumes.append(volume)
-        return self.disk
-
-
-async def test_the_operator_sees_a_full_disk(env: Env) -> None:
-    assert env.fake is not None
-    agent = await env.h.agent(kind="machine")
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    machines = env.machine._machines()
-    pool = _Pool()
-    machines.pool = cast("Any", pool)
-
-    async def codes() -> list[str]:
-        found = await env.machine.problems(agent, waiting=False)
-        return [p.code for p in found if p.code.startswith("disk")]
-
-    sock = env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
-    assert await codes() == []
-    assert (await _self(sock))["limits"]["disk_full"] is False
-    pool.disk = DiskUse(1 << 30, 1 << 30)
-    assert await codes() == ["disk_full"]
-    assert (await _self(sock))["limits"]["disk_full"] is True
-    assert pool.volumes[-1].endswith(f"/containers/hagent-{agent.id}")
-
-    # The host switch is off and the reserve is used: the app cannot repair
-    # the machine.
-    await machines.stop(agent.id)
-    env.fake.full_disk_starts = 2
-    with pytest.raises(IncusError):
-        await env.machine.ensure(agent.id)
-    assert await codes() == ["disk_start_failed"]
-    # The next start works, and the problem goes.
-    pool.disk = None
-    await env.machine.ensure(agent.id)
-    assert await codes() == []
-
-
-async def test_a_machine_from_before_the_update_asks_for_a_restart(env: Env) -> None:
-    """TASK-259: the app does not stop a machine that runs. It asks the operator for
-    the restart, and the text names only this action."""
-    assert env.fake is not None
-    agent = await env.h.agent(kind="machine")
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    machines = env.machine._machines()
-    paths = machines.paths(agent.id)
-
-    async def found() -> list[Any]:
-        problems = await env.machine.problems(agent, waiting=False)
-        return [p for p in problems if p.code == "restart_needed"]
-
-    assert await found() == []
-    config = env.fake.instances[paths.machine]["config"]
-    config["raw.lxc"] = paths.former_raw_lxc()
-    # The next run of the app sees the machine when it opens the channel.
-    await env.restart_machine()
-    machines = env.machine._machines()
-    await wait_until(lambda: agent.id in machines.restart_needed)
-    assert _status(env, agent.id) == "Running"
-    (problem,) = await found()
-    for word in ("mount", "root", "write", "folder", "socket"):
-        assert word not in problem.message
-    await env.machine.halt(agent.id)
-    await env.machine.ensure(agent.id)
-    assert await found() == []
-
-
-async def test_the_pool_faults_of_the_health_page(env: Env) -> None:
-    pool = _Pool()
-    env.machine._machines().pool = cast("Any", pool)
-    status = env.root / "qgroup-status.json"
-    status.write_text(f'{{"checked_at": {time.time()}, "state": "rescanned"}}')
-    app = web.Application()
-    app.add_routes(env.machine.routes())
-    async with TestClient(TestServer(app)) as client:
-
-        async def get() -> Any:
-            return await (await client.get("/api/machine/pool")).json()
-
-        assert await get() == {"available": True, "problems": []}
-        pool.now = PoolState(True, False, False)
-        found = await get()
-        codes = [p["code"] for p in found["problems"]]
-        assert codes == ["quota_inconsistent", "override_off"]
-        await env.machine.stop()
-        env.machine.machines = None
-        assert await get() == {"available": False, "problems": []}

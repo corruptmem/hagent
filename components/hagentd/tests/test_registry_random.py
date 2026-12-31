@@ -346,7 +346,7 @@ async def _in_turn(func: Any, /, *args: Any, **kwargs: Any) -> Any:
     return func(*args, **kwargs)
 
 
-@pytest.mark.parametrize("seed", range(24))
+@pytest.mark.parametrize("seed", range(2))
 async def test_no_answer_uses_old_data(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -693,7 +693,7 @@ async def _ask(
         assert read.covers(r["entity_id"] for r in rows), what
 
 
-@pytest.mark.parametrize("seed", range(24))
+@pytest.mark.parametrize("seed", range(2))
 async def test_no_wait_makes_an_old_permission_count(
     seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:

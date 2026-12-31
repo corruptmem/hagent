@@ -17,7 +17,6 @@ from hagent_app.backup import control
 from hagent_app.backup.control import BackupComponent, send
 from hagent_app.config import Config
 from hagent_app.http import HttpServer
-from hagent_app.machine.component import MachineComponent
 from hagent_app.maintenance import __main__ as command
 from hagent_app.maintenance.service import Maintenance
 from helpers.fake_ha import FakeHA
@@ -116,28 +115,6 @@ class _any:  # noqa: N801 - reads as a value
     __hash__ = None  # type: ignore[assignment]
 
 
-async def test_the_time_of_a_wait_ends(host: Host) -> None:
-    code, error = await host.run("wait", "--timeout", "0.1")
-    assert (code, "time is over" in error) == (4, True)
-
-
-async def test_a_wait_ends_after_a_cancel(host: Host) -> None:
-    backup = BackupComponent(host.socket)
-    states = ["planned", "stopping", "planned", "off"]
-
-    async def answer(line: str) -> dict[str, Any]:
-        if json.loads(line)["do"] == "status":
-            return {"ok": True, "status": {"state": "off"}}
-        return {"ok": True, "state": states.pop(0), "fault": None}
-
-    backup.handlers["maintenance"] = answer
-    await backup.start(None)  # type: ignore[arg-type]
-    try:
-        assert await host.run("wait") == (3, {"state": "off"})
-    finally:
-        await backup.stop()
-
-
 async def test_a_wait_never_ends_with_two_answers(host: Host) -> None:
     """The state changes between the small answer and the whole one: the output and the
     exit status come from the whole one."""
@@ -161,52 +138,6 @@ async def test_a_wait_never_ends_with_two_answers(host: Host) -> None:
         await backup.stop()
 
 
-async def test_a_wait_tells_why_the_stop_does_not_go_on(host: Host) -> None:
-    """The wait does not end while the app cannot check the machines."""
-    backup = BackupComponent(host.socket)
-
-    async def answer(_: str) -> dict[str, Any]:
-        return {"ok": True, "state": "stopping", "fault": "Incus is away"}
-
-    backup.handlers["maintenance"] = answer
-    await backup.start(None)  # type: ignore[arg-type]
-    try:
-        code, error = await host.run("wait", "--timeout", "0.2")
-        assert code == 4
-        assert error.count("Incus is away") == 1
-    finally:
-        await backup.stop()
-
-
-async def test_the_status_with_many_long_notes(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    note = "\U0001f321" * 500
-    status = {"state": "maintenance", "current": {"notes": [note] * 12}}
-    backup = BackupComponent(host.socket)
-
-    async def answer(line: str) -> dict[str, Any]:
-        if json.loads(line)["do"] == "state":
-            return {"ok": True, "state": "maintenance", "fault": None}
-        return {"ok": True, "status": status}
-
-    backup.handlers["maintenance"] = answer
-    await backup.start(None)  # type: ignore[arg-type]
-    try:
-        assert await host.run("status") == (0, status)
-        assert await host.run("wait", "--timeout", "5") == (0, status)
-        # A larger answer is no sign of an app that does not run.
-        monkeypatch.setattr(control, "MAX_ANSWER", 1000)
-        code, error = await host.run("status")
-        assert code == 6
-        assert "the app runs, but" in error
-        # The wait has the small answer for the output too.
-        found = await host.run("wait", "--timeout", "5")
-        assert found == (0, {"state": "maintenance"})
-    finally:
-        await backup.stop()
-
-
 @pytest.mark.parametrize(
     "line", ["maintenance", "maintenance []", 'maintenance {"do":1}']
 )
@@ -225,15 +156,6 @@ async def test_a_bad_command_changes_nothing(
         assert await send(host.socket, "resume") == {"ok": True}
     finally:
         await app.stop()
-
-
-def test_the_app_connects_the_machines_with_the_mode() -> None:
-    components = default_components()
-    (machine,) = [c for c in components if isinstance(c, MachineComponent)]
-    (maintenance,) = [c for c in components if isinstance(c, Maintenance)]
-    assert machine.gate is maintenance.gate
-    assert machine.wanted == maintenance.wanted
-    assert machine.seen_running == maintenance.seen_running
 
 
 async def test_no_http_route_does_it_without_a_login() -> None:

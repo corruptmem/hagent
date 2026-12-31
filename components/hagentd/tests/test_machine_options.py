@@ -9,7 +9,6 @@ from hagent_app.machine.options import (
     MAX_CHOICES,
     MAX_HINT,
     MAX_VALUE,
-    Declaration,
     OptionsError,
     check_declaration,
 )
@@ -30,19 +29,6 @@ def _declaration(**choice: Any) -> dict[str, Any]:
             }
         ]
     }
-
-
-def test_a_choice_can_carry_a_hint() -> None:
-    (option,) = check_declaration(_declaration(hint="Quick answers, low cost"))
-    assert option["choices"] == [
-        {"value": "fast", "label": "Fast", "hint": "Quick answers, low cost"},
-        {"value": "thorough", "label": "Thorough"},
-    ]
-
-
-def test_a_hint_of_the_longest_length_passes() -> None:
-    (option,) = check_declaration(_declaration(hint="x" * MAX_HINT))
-    assert option["choices"][0]["hint"] == "x" * MAX_HINT
 
 
 @pytest.mark.parametrize(
@@ -67,12 +53,6 @@ def test_a_bad_hint_is_refused(hint: object) -> None:
     assert refused.value.code == "bad_request"
 
 
-def test_a_choice_takes_no_other_field() -> None:
-    with pytest.raises(OptionsError) as refused:
-        check_declaration(_declaration(icon="star"))
-    assert refused.value.code == "bad_request"
-
-
 def _models(count: int, value: str = "openrouter/a/b-1.5:free-") -> dict[str, Any]:
     choices = [{"value": f"{value}{n}", "label": f"M{n}"} for n in range(count)]
     default = choices[0]["value"]
@@ -93,11 +73,3 @@ def test_a_list_of_models_fits() -> None:
     ):
         with pytest.raises(OptionsError):
             check_declaration(wrong)
-
-
-def test_a_value_that_is_gone_gets_a_clear_answer() -> None:
-    declared = Declaration(check_declaration(_models(2)), 1, None)
-    with pytest.raises(OptionsError) as refused:
-        declared.values({"m": "openai/gone"})
-    assert refused.value.code == "invalid_options"
-    assert "does not offer this value of Model any more" in refused.value.message

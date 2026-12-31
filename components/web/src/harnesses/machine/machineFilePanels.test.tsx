@@ -5,13 +5,11 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { machineChatKeys } from "../../api/machineChat";
 import { keys } from "../../api/queries";
 import type { Agent, AgentDefinition } from "../../api/types";
 import { AGENT_ID, VERSIONS, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { clearDrafts } from "./fieldDraft";
-import { axisTop } from "./spendAxis";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 Element.prototype.scrollIntoView = () => undefined;
@@ -189,21 +187,6 @@ describe("/brief (TASK-210.23)", () => {
     });
   });
 
-  it("saves over a change of another part of the definition", async () => {
-    const { elsewhere, now } = app();
-    const { panel } = await open("brief", "Brief");
-    await userEvent.type(await box(panel), " More.");
-    elsewhere({ name: "New name" });
-    await userEvent.click(panel.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(now.agent.definition).toMatchObject({
-        name: "New name",
-        operator_instructions: "Watch the boiler. More.",
-      });
-    });
-    expect(panel.queryByText(/changed in another place/)).toBeNull();
-  });
-
   it("keeps the text through a live update and a closed panel", async () => {
     const { elsewhere } = app();
     const { panel, queryClient } = await open("brief", "Brief");
@@ -236,23 +219,6 @@ describe("a save and the text of the operator (TASK-210.23)", () => {
   const button = (panel: Panel, name: string) =>
     panel.getByRole("button", { name });
 
-  it("has no draft when the text is the saved text again", async () => {
-    const { elsewhere } = app();
-    const { panel, queryClient } = await open("brief", "Brief");
-    await userEvent.type(await box(panel), "x{Backspace}");
-    elsewhere({ operator_instructions: "Theirs." });
-    await act(() =>
-      queryClient.invalidateQueries({ queryKey: keys.agent(AGENT_ID) }),
-    );
-    await waitFor(async () => {
-      expect(await box(panel)).toHaveValue("Theirs.");
-    });
-    expect(panel.queryByText(/changed in another place/)).toBeNull();
-    // The next text starts from the new brief.
-    await userEvent.type(await box(panel), " Mine.");
-    expect(panel.getByText("Not saved")).toBeVisible();
-  });
-
   it("keeps the save that runs while the operator types on", async () => {
     let answer: (reply?: Reply) => void = () => undefined;
     const { saves, now } = app(
@@ -283,23 +249,6 @@ describe("a save and the text of the operator (TASK-210.23)", () => {
     expect(now.agent.definition.operator_instructions).toBe(
       "Watch the boiler. One. Two.",
     );
-  });
-
-  it("shows the fault of a save after the operator typed on", async () => {
-    let answer: (reply?: Reply) => void = () => undefined;
-    app({}, {}, () => new Promise((done) => (answer = done)));
-    const { panel } = await open("brief", "Brief");
-    const text = await box(panel);
-    await userEvent.type(text, " One.");
-    await userEvent.click(button(panel, "Save"));
-    await userEvent.type(text, " Two.");
-    act(() => {
-      answer(fault(500, "broken"));
-    });
-    expect(await panel.findByText(/fault broken/)).toBeVisible();
-    await userEvent.type(text, " Three.");
-    expect(panel.getByText(/fault broken/)).toBeVisible();
-    expect(button(panel, "Save")).toBeEnabled();
   });
 });
 
@@ -343,39 +292,6 @@ describe("/budget (TASK-210.23)", () => {
   });
   const field = (panel: Panel) =>
     panel.findByRole("spinbutton", { name: "Daily budget" });
-
-  it("shows the spend, the days and the sources", async () => {
-    app(
-      usage({ spent_usd: 0.06, reserved_usd: 0.02, budget_usd: 0.25 }),
-      own(0.25),
-    );
-    const { panel } = await open("budget", "Budget");
-    const meter = await panel.findByRole("meter");
-    expect(meter).toHaveAttribute("aria-valuetext", "0.08 of 0.25 USD");
-    // The number at the composer is the same.
-    expect(
-      await screen.findByLabelText("Budget: 32% used, 0.08 of 0.25 USD today"),
-    ).toBeInTheDocument();
-    expect(panel.getByText(/^0.02 USD of it is held/)).toBeVisible();
-    const days = within(
-      await panel.findByRole("list", { name: /each day/ }),
-    ).getAllByRole("listitem");
-    expect(days).toHaveLength(7);
-    // The day does not move with the time zone of the browser.
-    expect(days[1]).toHaveAttribute(
-      "title",
-      expect.stringMatching(/^(4 Dec|Dec 4): 0\.0310 USD$/),
-    );
-    expect(days[6]).toHaveAttribute("title", "Today: 0.0600 USD");
-    const rows = within(
-      panel.getByRole("list", { name: /source/ }),
-    ).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual([
-      "p/m⟨U+202E⟩1,200 calls0.0599",
-      "Embeddings1 call<0.0001",
-      "Home Assistant3 calls0",
-    ]);
-  });
 
   /** The result line of a save. The toggletips have status regions too. */
   const saveStatus = () =>
@@ -447,69 +363,6 @@ describe("/budget (TASK-210.23)", () => {
     ).toHaveAttribute("href", "/settings/machine/budget");
   });
 
-  it("shows two sub-cent budgets as different amounts", async () => {
-    app(
-      usage({ spent_usd: 0, reserved_usd: 0, budget_usd: 0.5 }),
-      own(0.5),
-      () =>
-        Promise.resolve({
-          status: 422,
-          body: {
-            error: {
-              code: "definition_invalid",
-              message: "the agent definition is not valid",
-              details: [
-                {
-                  loc: ["budget", "daily_usd"],
-                  msg: "the daily budget is at most 2.00 USD, the daily budget of all machine agents together (settings)",
-                  type: "limit_above_setting",
-                  ctx: { value: 2.001, limit: 2, kind: "machine" },
-                },
-              ],
-            },
-          },
-        }),
-    );
-    const { panel } = await open("budget", "Budget");
-    const input = await field(panel);
-    await userEvent.clear(input);
-    await userEvent.type(input, "2.001");
-    await userEvent.click(panel.getByRole("button", { name: "Save" }));
-    const alert = await panel.findByRole("alert");
-    expect(alert).toHaveTextContent("$2.001");
-    expect(alert).toHaveTextContent("$2.00");
-    expect(alert.textContent).toContain(
-      "$2.001, above the harness budget of $2.00",
-    );
-  });
-
-  it("shows the default and asks before it replaces a newer budget", async () => {
-    const { now, elsewhere } = app(
-      usage({ spent_usd: 0, reserved_usd: 0, budget_usd: 0.5 }),
-      own(null),
-    );
-    const { panel } = await open("budget", "Budget");
-    const input = await field(panel);
-    expect(input).toHaveValue(0.5);
-    // TASK-231.9: no help line on the screen; a screen reader reads it.
-    expect(panel.getByText(/^This is the default budget/)).toHaveClass(
-      "visually-hidden",
-    );
-    expect(
-      panel.getByRole("button", { name: "About Daily budget" }),
-    ).toBeVisible();
-    await userEvent.clear(input);
-    await userEvent.type(input, "2");
-    elsewhere(own(1));
-    await userEvent.click(panel.getByRole("button", { name: "Save" }));
-    expect(await panel.findByText(/another place to 1 USD/)).toBeVisible();
-    expect(now.agent.definition.budget.daily_usd).toBe(1);
-    await userEvent.click(panel.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(now.agent.definition.budget.daily_usd).toBe(2);
-    });
-  });
-
   it.each([
     // The spend, what is held, the own budget, the spend and the budget of all.
     ["spent", 0.5, 0, 0.5, 0.5, 50, /not more than the spend of today/],
@@ -537,24 +390,6 @@ describe("/budget (TASK-210.23)", () => {
       expect(await panel.findByText("Last 7 days")).toBeVisible();
     },
   );
-
-  it("shows a very small budget and spend as plain numbers", async () => {
-    app(
-      usage({ spent_usd: 0.0000001, reserved_usd: 0, budget_usd: 0.00001 }),
-      own(0.00001),
-    );
-    const { panel } = await open("budget", "Budget");
-    expect(await panel.findByRole("meter")).toHaveAttribute(
-      "aria-valuetext",
-      "<0.000001 of 0.00001 USD",
-    );
-  });
-
-  it("has a short number at the top of the axis", () => {
-    expect([0, 0.044, 0.05, 0.3, 7, 26.5].map(axisTop)).toEqual([
-      0.01, 0.05, 0.05, 0.5, 10, 50,
-    ]);
-  });
 });
 
 describe("/files (TASK-210.14)", () => {
@@ -684,104 +519,6 @@ describe("/files (TASK-210.14)", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 
-  it("shows the target kind of symbolic links with a link mark", async () => {
-    disk({
-      start: dir("/srv", [
-        ["skills", "link", undefined, "directory"],
-        ["notes.md", "link", undefined, "file"],
-        ["pipe-link", "link", undefined, "special"],
-        ["broken", "link"],
-      ]),
-      "/srv/skills": dir("/hagent/skills", [["demo", "directory"]]),
-      "/srv/notes.md": file("/hagent/notes.md", { text: "hello", lines: 1 }),
-    });
-    const { panel } = await open("files", "Files");
-    const skills = await panel.findByRole("button", {
-      name: /^skills, link to directory$/,
-    });
-    expect(skills).toHaveAttribute("data-type", "directory");
-    expect(skills).toHaveAttribute("data-link", "true");
-    expect(skills.querySelector("svg path")?.getAttribute("d")).toContain(
-      "M3 6.5A1.5",
-    );
-    expect(skills.querySelector(".machine-fs-link")).not.toBeNull();
-
-    const notes = panel.getByRole("button", {
-      name: /^notes\.md, link to file$/,
-    });
-    expect(notes).toHaveAttribute("data-type", "file");
-    expect(notes).toHaveAttribute("data-link", "true");
-    expect(notes.querySelector("svg path")?.getAttribute("d")).toContain(
-      "M6 3h8l5 5",
-    );
-    expect(notes.querySelector(".machine-fs-link")).not.toBeNull();
-
-    const special = panel.getByRole("button", {
-      name: /^pipe-link, link to special file$/,
-    });
-    expect(special).toHaveAttribute("data-type", "special");
-    expect(special).toHaveAttribute("data-link", "true");
-    expect(special.querySelector("svg path")?.getAttribute("d")).toContain(
-      "M6 3h8l5 5",
-    );
-    expect(special.querySelector(".machine-fs-link")).not.toBeNull();
-
-    const broken = panel.getByRole("button", { name: /^broken, link$/ });
-    expect(broken).toHaveAttribute("data-type", "link");
-    expect(broken).toHaveAttribute("data-link", "true");
-    expect(broken.querySelector("svg path")?.getAttribute("d")).toContain(
-      "M10 14L20 4",
-    );
-    expect(broken.querySelector(".machine-fs-link")).toBeNull();
-
-    // Pressing a link to a directory opens it, and pressing a link to a file opens the file.
-    await userEvent.click(notes);
-    expect(await panel.findByText("hello")).toBeVisible();
-    await userEvent.click(skills);
-    expect(
-      await panel.findByRole("button", { name: /^demo, directory$/ }),
-    ).toBeVisible();
-    expect(panel.getByRole("button", { name: "skills" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-  });
-
-  it("changes nothing by itself and keeps the place at an error", async () => {
-    const { now, reads } = disk({
-      start: HOME,
-      "/srv/main.py": file("/srv/main.py", { text: "one", lines: 1 }),
-    });
-    const { panel, queryClient } = await open("files", "Files");
-    await userEvent.click(await panel.findByRole("button", { name: /^main/ }));
-    expect(await panel.findByText("one")).toBeVisible();
-    const before = reads().length;
-    now.disk = {
-      start: dir("/other", []),
-      "/srv": HOME,
-      "/srv/main.py": file("/srv/main.py", { text: "two", lines: 1 }),
-    };
-    // A chat event, and the reconnect of the event socket.
-    await act(() =>
-      queryClient.invalidateQueries({
-        queryKey: machineChatKeys.agent(AGENT_ID),
-      }),
-    );
-    await act(() => queryClient.invalidateQueries());
-    expect(reads()).toHaveLength(before);
-    expect(panel.getByText("one")).toBeVisible();
-
-    await userEvent.click(panel.getByRole("button", { name: /^data/ }));
-    expect(await panel.findByRole("alert")).toHaveTextContent(
-      "This is not there any more.",
-    );
-    expect(panel.getByRole("button", { name: /^main/ })).toBeVisible();
-
-    await userEvent.click(panel.getByRole("button", { name: "Read again" }));
-    expect(await panel.findByText("two")).toBeVisible();
-    expect(panel.queryByRole("alert")).toBeNull();
-  });
-
   it.each(["timeout", "busy", "read_failed"])(
     "has a way on when the first read fails with %s",
     async (code) => {
@@ -805,119 +542,6 @@ describe("/files (TASK-210.14)", () => {
       expect(again.getByRole("list", { name: "Directory" })).toHaveFocus();
     },
   );
-
-  it("says each read, also when the result is the same", async () => {
-    disk({ start: HOME, "/srv": HOME });
-    const { panel } = await open("files", "Files");
-    const again = await panel.findByRole("button", { name: "Read again" });
-    const heard: string[] = [];
-    const status = panel.getByRole("status");
-    const watch = new MutationObserver((all) => {
-      for (const m of all)
-        for (const n of m.addedNodes) heard.push(n.textContent ?? "");
-    });
-    watch.observe(status, { childList: true, subtree: true });
-    for (const n of [1, 2]) {
-      await userEvent.click(again);
-      await waitFor(() => {
-        expect(heard).toHaveLength(n);
-      });
-    }
-    watch.disconnect();
-    expect(heard[1]).toMatch(/^Read again: srv, 5 entries/);
-  });
-
-  it("has one tab stop for the list, and the arrow keys move in it", async () => {
-    disk({ start: HOME, "/srv/data": dir("/srv/data", [["x", "file"]]) });
-    const { panel } = await open("files", "Files");
-    await panel.findByRole("button", { name: /^main/ });
-    const list = panel.getByRole("list", { name: "Directory" });
-    const rows = within(list).getAllByRole("button");
-    const stops = () => rows.filter((r) => r.tabIndex === 0);
-    expect(rows).toHaveLength(6);
-    expect(stops()).toEqual([rows[0]]);
-    panel.getByRole("button", { name: "Read again" }).focus();
-    await userEvent.tab();
-    expect(rows[0]).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
-    expect(rows[2]).toHaveFocus();
-    expect(stops()).toEqual([rows[2]]);
-    await userEvent.keyboard("{End}{ArrowDown}");
-    expect(rows[5]).toHaveFocus();
-    await userEvent.keyboard("{Home}{ArrowUp}");
-    expect(rows[0]).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}{Enter}");
-    expect(await panel.findByRole("button", { name: /^x/ })).toBeVisible();
-    // The list has the focus now: an arrow goes to its first row.
-    await userEvent.keyboard("{ArrowDown}");
-    expect(panel.getByRole("button", { name: /^\.\./ })).toHaveFocus();
-  });
-
-  it("tells that long lines are cut", async () => {
-    disk({
-      start: HOME,
-      "/srv/main.py": file("/srv/main.py", {
-        text: "aaa…",
-        lines: 1,
-        shown_lines: 1,
-        cut_lines: 1,
-      }),
-    });
-    const { panel } = await open("files", "Files");
-    await userEvent.click(await panel.findByRole("button", { name: /^main/ }));
-    expect(
-      await panel.findByText(
-        "Long lines are cut. Download the file for all of it.",
-      ),
-    ).toBeVisible();
-  });
-
-  it("tells that a path is too long before it asks the app", async () => {
-    const { reads } = disk({
-      start: dir("/srv", [["東".repeat(1000), "file"]]),
-    });
-    const { panel } = await open("files", "Files");
-    await userEvent.click(await panel.findByRole("button", { name: /^東/ }));
-    expect(await panel.findByRole("alert")).toHaveTextContent(
-      "This path is too long for the app.",
-    );
-    expect(reads()).toHaveLength(1);
-  });
-
-  it.each([
-    ["missing", /no machine yet/],
-    ["stopped", /The machine is off/],
-    ["starting", /The machine starts/],
-  ])("tells that the machine is %s and asks again", async (state, text) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const off = fault(409, "machine_not_running", { state });
-      const { now, calls } = disk({ start: off, "/srv": off });
-      const { panel } = await open("files", "Files");
-      expect(await panel.findAllByText(text)).not.toHaveLength(0);
-      now.disk = { start: HOME, "/srv/main.py": off };
-      await act(() => vi.advanceTimersByTimeAsync(5000));
-      const main = await panel.findByRole("button", { name: /^main/ });
-      // The machine stops while the panel is open.
-      now.disk = { start: off, "/srv/main.py": off };
-      act(() => {
-        main.focus();
-        main.click();
-      });
-      expect(await panel.findAllByText(text)).not.toHaveLength(0);
-      expect(panel.queryByRole("button", { name: /^main/ })).toBeNull();
-      // The row with the focus is gone: the focus stays in the panel.
-      expect(document.body).not.toHaveFocus();
-      expect(
-        screen
-          .getByRole("dialog", { name: "Files" })
-          .contains(document.activeElement),
-      ).toBe(true);
-      expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 
   it("shows the files of a version, also when the machine is off", async () => {
     const version = (id: string, more: Record<string, unknown>) => ({

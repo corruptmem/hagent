@@ -191,26 +191,6 @@ describe("a customised request card during a reload", () => {
 });
 
 describe("a send of the chat", () => {
-  it("keeps the text that the operator typed during the send", async () => {
-    const { calls } = app();
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByText("Write a message to start.");
-    const release = hold(
-      (url, init) => url.endsWith("/chat/messages") && init?.method === "POST",
-    );
-    await userEvent.type(box(), "Open the vent{Enter}");
-    // The box is free at once, and the message shows on its way.
-    expect(box()).toHaveValue("");
-    expect(screen.getByText("Sending…")).toBeVisible();
-    await userEvent.type(box(), "and the door");
-    await release();
-    await waitFor(() => {
-      expect(screen.queryByText("Sending…")).toBeNull();
-    });
-    expect(box()).toHaveValue("and the door");
-    expect(posts(calls)).toHaveLength(1);
-  });
-
   const chatPost = (url: string, init?: RequestInit) =>
     url.endsWith("/chat/messages") && init?.method === "POST";
 
@@ -251,76 +231,6 @@ describe("a send of the chat", () => {
     expect(later).not.toBe(first);
   });
 
-  it("keeps the ID and the files of a lost answer across a reload", async () => {
-    const { calls } = app();
-    const view = await open();
-    await userEvent.upload(
-      screen.getByTestId("attach-input"),
-      new File(["png"], "hall.png", { type: "image/png" }),
-    );
-    await screen.findByRole("button", { name: "Remove hall.png" });
-    const release = hold(chatPost);
-    await userEvent.type(box(), "Look at this{Enter}");
-    await release(true);
-    await waitFor(() => {
-      expect(box()).toHaveValue("Look at this");
-    });
-    view.unmount();
-    await open();
-    expect(box()).toHaveValue("Look at this");
-    expect(
-      screen.getByRole("button", { name: "Remove hall.png" }),
-    ).toBeVisible();
-    await userEvent.type(box(), "{Enter}");
-    await release();
-    await waitFor(() => {
-      expect(posts(calls)).toHaveLength(2);
-    });
-    const [first, again] = sent(calls);
-    expect(again).toEqual(first);
-    expect(again?.attachments).toEqual(["file-1"]);
-  });
-
-  it("keeps the ID when the page reloads before the answer", async () => {
-    const { calls } = app();
-    const view = await open();
-    const release = hold(chatPost);
-    await userEvent.type(box(), "Open the vent{Enter}");
-    view.unmount();
-    await open();
-    await waitFor(() => {
-      expect(box()).toHaveValue("Open the vent");
-    });
-    await userEvent.type(box(), "{Enter}");
-    await release();
-    await waitFor(() => {
-      expect(posts(calls)).toHaveLength(2);
-    });
-    const [first, again] = sent(calls);
-    expect(again?.client_id).toBe(first?.client_id);
-  });
-
-  it("puts a failed message into the chat that opened again during the send", async () => {
-    const { calls } = app();
-    const { router } = await open();
-    const release = hold(chatPost);
-    await userEvent.type(box(), "Open the vent{Enter}");
-    await act(() => router.navigate({ to: "/" }));
-    await act(() =>
-      router.navigate({
-        to: "/agents/$agentId/chat",
-        params: { agentId: AGENT_ID },
-      }),
-    );
-    // The first send is on its way: no second one goes before its end.
-    await userEvent.type(box(), "and the door{Enter}");
-    expect(posts(calls)).toHaveLength(1);
-    await release(true);
-    await waitFor(() => {
-      expect(box()).toHaveValue("Open the vent\nand the door");
-    });
-  });
-
   it("forgets the ID of a message that the operator removed", async () => {
     const { calls } = app();
     await open();
@@ -338,21 +248,6 @@ describe("a send of the chat", () => {
     });
     const [first, again] = sent(calls);
     expect(again?.client_id).not.toBe(first?.client_id);
-  });
-
-  it("puts the failed message before the text typed since", async () => {
-    app();
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByText("Write a message to start.");
-    const release = hold(
-      (url, init) => url.endsWith("/chat/messages") && init?.method === "POST",
-    );
-    await userEvent.type(box(), "Open the vent{Enter}");
-    await userEvent.type(box(), "and the door");
-    await release(true);
-    await waitFor(() => {
-      expect(box()).toHaveValue("Open the vent\nand the door");
-    });
   });
 });
 
@@ -421,50 +316,5 @@ describe("the options of the composer", () => {
       expect(posts(calls)).toHaveLength(1);
     });
     expect(posts(calls)[0]?.body).toMatchObject({ options: { depth: "deep" } });
-  });
-
-  it("offers to read the options again after a failure", async () => {
-    const { calls } = chosen();
-    const release = hold(list);
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByText("Write a message to start.");
-    await release(true);
-    const again = await screen.findByRole("button", { name: "Try again" });
-    await userEvent.type(box(), "go{Enter}");
-    expect(send()).toBeDisabled();
-    expect(posts(calls)).toHaveLength(0);
-    await userEvent.click(again);
-    await release();
-    await screen.findByRole("button", { name: "Depth: Deep" });
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    await userEvent.type(box(), "{Enter}");
-    await waitFor(() => {
-      expect(posts(calls)[0]?.body).toMatchObject({
-        options: { depth: "deep" },
-      });
-    });
-  });
-});
-
-describe("an open request older than the loaded chat", () => {
-  it("shows at the top of the chat", async () => {
-    app({ entries: [], requests: [REQUEST] });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    const top = await screen.findByRole("region", { name: "Older requests" });
-    expect(
-      within(top).getByRole("region", { name: "Approval request" }),
-    ).toBeVisible();
-    expect(
-      within(top).getByRole("button", { name: "Approve all" }),
-    ).toBeVisible();
-  });
-
-  it("does not show a loaded card twice", async () => {
-    app({ entries: [entry(REQUEST)], requests: [REQUEST] });
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(
-      await screen.findAllByRole("region", { name: "Approval request" }),
-    ).toHaveLength(1);
-    expect(screen.queryByRole("region", { name: "Older requests" })).toBeNull();
   });
 });

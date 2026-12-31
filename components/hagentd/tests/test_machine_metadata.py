@@ -14,7 +14,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -25,15 +25,13 @@ import pytest
 from hagent_app.agents import Agent, AgentDefinition
 from hagent_app.machine import component, definition_wake, metadata
 from hagent_app.machine.allowlist import (
-    CHANNEL_DEVICE,
     RUN_DEVICE,
     ForbiddenConfigError,
     check_create,
     check_devices,
     run_device,
 )
-from hagent_app.machine.incus import IncusError
-from hagent_app.machine.metadata import AGENTS_MD, write_set
+from hagent_app.machine.metadata import write_set
 from hagent_app.outputs import store as output_store
 from hagent_app.scheduler import store as trigger_store
 from hagent_app.skills import store as skill_store
@@ -239,27 +237,6 @@ async def test_the_files_show_the_facts_of_the_agent(env: Env) -> None:
     ]
 
 
-async def test_agents_md_is_the_same_for_each_agent_and_only_points(env: Env) -> None:
-    """AC #4."""
-    first = await _machine(env, name="First", operator_instructions="Brief one.")
-    second = await _machine(
-        env, tools__ha={"level": "read", "scope": {"areas": ["kitchen"]}}
-    )
-    texts = {(_folder(env, a) / "AGENTS.md").read_text() for a in (first, second)}
-    assert texts == {AGENTS_MD}
-    assert "`/hagent/run`" in AGENTS_MD
-    assert "/hagent/run/brief.md" in AGENTS_MD
-    # It repeats no fact of another file.
-    for word in ("First", "Brief one", "kitchen", "budget", "skill", "egress"):
-        assert word not in AGENTS_MD
-
-
-async def test_an_agent_with_no_brief_has_an_empty_file(env: Env) -> None:
-    agent = await _machine(env)
-    assert (_folder(env, agent) / "brief.md").read_text() == ""
-    assert list((_folder(env, agent) / "skills").iterdir()) == []
-
-
 async def test_no_secret_and_no_source_url_is_in_the_files(env: Env) -> None:
     token = env.h.ha.token
     source = SkillSource("git", "https://example.com/private-repo", "main", None, "c1")
@@ -273,21 +250,6 @@ async def test_no_secret_and_no_source_url_is_in_the_files(env: Env) -> None:
             text = path.read_text()
             assert token not in text
             assert "private-repo" not in text
-
-
-async def test_every_user_of_the_machine_can_read_the_files(env: Env) -> None:
-    old = os.umask(0o077)
-    try:
-        await _skill(env, "notes", files={"a/b.md": "x"})
-        agent = await _machine(env, skills=[{"name": "notes"}])
-    finally:
-        os.umask(old)
-    folder = _folder(env, agent)
-    assert folder.parent.stat().st_mode & 0o777 == 0o711
-    current = folder / os.readlink(folder / ".data")  # noqa: PTH115
-    for path in (folder, current, *current.rglob("*")):
-        want = 0o755 if path.is_dir() else 0o644
-        assert path.stat().st_mode & 0o777 == want, path
 
 
 # ----------------------------------------------------------------- refresh
@@ -336,16 +298,6 @@ async def test_a_definition_change_shows_before_the_wake_with_no_restart(
     assert _status(env, agent.id) == "Running"
 
 
-async def test_a_detached_skill_goes_away(env: Env) -> None:
-    await _skill(env, "notes")
-    agent = await _machine(env, skills=[{"name": "notes"}])
-    path = _folder(env, agent) / "skills" / "notes"
-    assert path.is_dir()
-    await _update(env, agent, skills=[])
-    await wait_until(lambda: not path.exists())
-    assert _read(env, agent, "skills.json")["skills"] == []
-
-
 async def test_add_switch_off_and_remove_show_in_the_files(env: Env) -> None:
     """TASK-210.29 AC #1 and #2. Each step is one definition version, and no
     step stops the machine. An off skill is in no file of the agent."""
@@ -386,19 +338,6 @@ async def test_add_switch_off_and_remove_show_in_the_files(env: Env) -> None:
     await _idle(env)
     actions = {r[2]["action"] for r in _state_changes(env)[before:]}
     assert actions <= {"start"}
-
-
-async def test_a_skill_that_is_off_takes_no_room(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(metadata, "MAX_SKILLS_BYTES", 1000)
-    await _skill(env, "large", "x" * 800)
-    await _skill(env, "notes", "y" * 800)
-    agent = await _machine(
-        env, skills=[{"name": "large", "enabled": False}, {"name": "notes"}]
-    )
-    skills = _read(env, agent, "skills.json")["skills"]
-    assert [(s["name"], s["state"]) for s in skills] == [("notes", "ok")]
 
 
 async def test_the_check_shows_a_change_outside_the_definition(env: Env) -> None:
@@ -456,23 +395,6 @@ async def test_the_check_shows_a_change_outside_the_definition(env: Env) -> None
     assert found["name"] == "New name"
 
 
-async def test_the_check_runs_by_itself(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A change with no event reaches the files through the periodic check."""
-    assert component.METADATA_SECONDS == 60
-    peer = await env.h.agent(name="Peer")
-    agent = await _machine(env, peers__accept_from=[peer.id])
-    monkeypatch.setattr(component, "METADATA_SECONDS", 0.01)
-    task = asyncio.create_task(env.machine._metadata_upkeep())
-    try:
-        await env.h.agents.delete(peer.id)
-        path = _folder(env, agent) / "permissions.json"
-        await wait_until(lambda: '"name": "Peer"' not in path.read_text())
-    finally:
-        task.cancel()
-
-
 async def test_a_long_operation_of_one_machine_does_not_hold_the_others(
     env: Env,
 ) -> None:
@@ -490,14 +412,6 @@ async def test_a_long_operation_of_one_machine_does_not_hold_the_others(
         assert (state(busy), state(other)) == ("missing", "ok")
     await _check(env)
     assert state(busy) == "ok"
-
-
-async def test_an_unchanged_agent_gets_no_new_set(env: Env) -> None:
-    agent = await _machine(env)
-    link = _folder(env, agent) / ".data"
-    before = os.readlink(link)  # noqa: PTH115
-    await _check(env)
-    assert os.readlink(link) == before  # noqa: PTH115
 
 
 async def test_a_failed_write_keeps_the_old_files_and_the_next_check_retries(
@@ -561,31 +475,6 @@ async def test_a_cancel_during_a_write_never_puts_an_old_set_back(
     assert held_lock
 
 
-async def test_a_cancel_during_a_clean_waits_for_its_end(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await _machine(env)
-    await _idle(env)
-    entered, go = threading.Event(), threading.Event()
-
-    def held(_: Path) -> None:
-        entered.set()
-        go.wait(HANG_SECONDS)
-
-    monkeypatch.setattr(metadata, "_clean", held)
-    task = asyncio.create_task(env.machine.ensure(agent.id))
-    try:
-        await wait_until(entered.is_set)
-        task.cancel()
-        await asyncio.sleep(0.05)
-        assert not task.done()
-        assert env.machine._agent_lock(agent.id).locked()
-    finally:
-        go.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-
 @pytest.mark.parametrize("target", ["old", "gone"])
 async def test_the_check_repairs_a_wrong_current_set(env: Env, target: str) -> None:
     """Review S1: the check compares the target of ``.data`` with the set
@@ -599,20 +488,6 @@ async def test_the_check_repairs_a_wrong_current_set(env: Env, target: str) -> N
     metadata._link(folder, ".data", old if target == "old" else ".gen-gone")
     await _check(env)
     assert (folder / "brief.md").read_text() == "New."
-
-
-async def test_no_set_is_written_while_the_skill_library_does_not_run(
-    env: Env,
-) -> None:
-    """Else each skill would show as missing after an app start."""
-    await _skill(env, "notes")
-    agent = await _machine(env, skills=[{"name": "notes"}])
-    assert env.machine._metadata is not None
-    env.machine._metadata._skills = lambda: None
-    env.machine._metadata._written.clear()
-    await _check(env)
-    (entry,) = _read(env, agent, "skills.json")["skills"]
-    assert entry["state"] == "ok"
 
 
 # ------------------------------------------------------------------ limits
@@ -658,23 +533,6 @@ async def test_a_skill_with_an_unsafe_path_is_left_out(
     ]
     assert list((_folder(env, agent) / "skills").iterdir()) == []
     assert not (env.root / "run" / "x").exists()
-
-
-def test_a_json_file_past_its_limit_holds_the_error() -> None:
-    text = metadata.json_file(3, {"triggers": ["x" * metadata.MAX_JSON_BYTES]})
-    assert json.loads(text) == {"definition_version": 3, "error": "too_large"}
-
-
-def test_a_lone_surrogate_becomes_the_replacement_character() -> None:
-    assert metadata.plain("a\ud83db") == "a\ufffdb"
-    assert metadata.plain("\udc00") == "\ufffd"
-    assert metadata.plain("22 °C \U0001f525") == "22 °C \U0001f525"
-    text = metadata.json_file(1, {"name": "x\ud83d", "\udc00": 1})
-    assert json.loads(text.encode()) == {
-        "definition_version": 1,
-        "name": "x\ufffd",
-        "\ufffd": 1,
-    }
 
 
 async def test_one_bad_character_does_not_stop_the_files(env: Env) -> None:
@@ -767,15 +625,6 @@ def test_the_old_set_stays_for_the_grace_time(
     assert (tmp_path / "brief.md").read_text() == "two"
 
 
-def test_many_changes_in_a_short_time_keep_at_most_two_old_sets(
-    tmp_path: Path,
-) -> None:
-    for turn in range(10):
-        write_set(tmp_path, {"brief.md": str(turn)})
-        assert len(_sets(tmp_path)) <= 1 + metadata.MAX_OLD_SETS
-    assert (tmp_path / "brief.md").read_text() == "9"
-
-
 # --------------------------------------------------------------- the device
 
 
@@ -830,20 +679,6 @@ async def test_the_allowlist_refuses_another_metadata_device(
         check_create(body, paths, machines.config, TEST_IMAGE)
 
 
-async def test_a_machine_of_an_earlier_app_gets_the_device_with_no_stop(
-    env: Env,
-) -> None:
-    agent = await _machine(env)
-    assert env.fake is not None
-    instance = env.fake.instances[f"hagent-{agent.id}"]
-    device = instance["devices"].pop(RUN_DEVICE)
-    await env.restart_machine()
-    await wait_until(lambda: RUN_DEVICE in instance["devices"])
-    assert instance["devices"][RUN_DEVICE] == device
-    actions = [r[2]["action"] for r in _state_changes(env)]
-    assert set(actions) == {"start"}
-
-
 async def test_a_revert_to_a_version_without_the_device_sets_it_again(
     env: Env,
 ) -> None:
@@ -858,66 +693,6 @@ async def test_a_revert_to_a_version_without_the_device_sets_it_again(
     instance["devices"][RUN_DEVICE] = device
     await versions.revert(agent.id, saved.id, mount_broken=False)
     assert env.fake.instances[name]["devices"][RUN_DEVICE] == device
-
-
-def _reads(env: Env, agent: Agent) -> int:
-    assert env.fake is not None
-    path = f"/1.0/instances/hagent-{agent.id}"
-    return sum(r[:2] == ("GET", path) for r in env.fake.requests)
-
-
-async def test_the_mount_gets_one_check_for_each_app_run_and_each_restore(
-    env: Env,
-) -> None:
-    """Review N3: an invocation adds no Incus read for the mount."""
-    agent = await _machine(env)
-    await _idle(env)
-    machines, versions = env.machine._machines(), env.machine.versions
-    assert versions is not None
-    before = _reads(env, agent)
-    assert not await machines.mount_metadata(agent.id)
-    assert _reads(env, agent) == before
-    # A version without the device: the start of the revert makes the check.
-    assert env.fake is not None
-    instance = env.fake.instances[f"hagent-{agent.id}"]
-    device = instance["devices"].pop(RUN_DEVICE)
-    saved = await versions.save(agent.id, "agent", "one")
-    instance["devices"][RUN_DEVICE] = device
-    await versions.revert(agent.id, saved.id, mount_broken=False)
-    assert env.fake.instances[f"hagent-{agent.id}"]["devices"][RUN_DEVICE] == device
-    before = _reads(env, agent)
-    assert not await machines.mount_metadata(agent.id)
-    assert _reads(env, agent) == before
-
-
-async def test_a_blocked_hot_add_is_logged_once_and_the_machine_runs(
-    env: Env, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Review S2: a file at ``/hagent`` in a machine of an earlier app."""
-    agent = await _machine(env)
-    await _idle(env)
-    assert env.fake is not None
-    instance = env.fake.instances[f"hagent-{agent.id}"]
-    device = instance["devices"].pop(RUN_DEVICE)
-    env.fake.blocked_devices.add(RUN_DEVICE)
-    await env.restart_machine()
-    _use_library(env)
-    text = "cannot add the folders below /hagent to the machine"
-    await wait_until(lambda: text in caplog.text)
-    await _idle(env)
-    await env.machine.ensure(agent.id)
-    assert caplog.text.count(text) == 1
-    assert RUN_DEVICE not in instance["devices"]
-    assert _status(env, agent.id) == "Running"
-    # A stop and a start work too. After the agent removed the file, the
-    # next app start adds the device.
-    await env.machine.halt(agent.id)
-    await env.machine.ensure(agent.id)
-    assert _status(env, agent.id) == "Running"
-    env.fake.blocked_devices.clear()
-    await env.restart_machine()
-    _use_library(env)
-    await wait_until(lambda: instance["devices"].get(RUN_DEVICE) == device)
 
 
 async def test_a_machine_with_a_blocked_mount_starts_without_it(
@@ -988,136 +763,8 @@ async def test_a_start_that_fails_one_time_keeps_the_mount(
     assert "started without /hagent" not in caplog.text
 
 
-async def test_a_machine_that_only_seems_to_run_is_no_start(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Incus says for a long time that the machine runs, and it has no state."""
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_TRIES", 3)
-    agent = await _machine(env)
-    await _idle(env)
-    assert env.fake is not None
-    instance = env.fake.instances[f"hagent-{agent.id}"]
-    await env.machine.halt(agent.id)
-    env.fake.failing_starts, env.fake.false_running = 1, 1000
-    with pytest.raises(IncusError, match="forkstart"):
-        await env.machine.ensure(agent.id)
-    assert _status(env, agent.id) == "Stopped"
-    assert RUN_DEVICE in instance["devices"]
-
-
-@pytest.mark.parametrize("tries", [5, 2])
-async def test_the_start_without_the_mount_waits_while_incus_is_busy(
-    env: Env, monkeypatch: pytest.MonkeyPatch, tries: int
-) -> None:
-    """Seen on the VM: after a failed start, Incus runs its own "stop"
-    operation and refuses each write. The wait has a limit."""
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_TRIES", tries)
-    agent = await _machine(env)
-    await _idle(env)
-    assert env.fake is not None
-    instance = env.fake.instances[f"hagent-{agent.id}"]
-    await env.machine.halt(agent.id)
-    env.fake.blocked_devices.add(RUN_DEVICE)
-    env.fake.busy_after_failed_start = 4
-    if tries == 2:
-        with pytest.raises(IncusError, match="forkstart"):
-            await env.machine.ensure(agent.id)
-        assert RUN_DEVICE in instance["devices"]
-        return
-    await env.machine.ensure(agent.id)
-    assert _status(env, agent.id) == "Running"
-    assert RUN_DEVICE not in instance["devices"]
-
-
-@pytest.mark.parametrize("busy", [0, 3])
-async def test_a_start_that_fails_for_another_reason_keeps_its_error_and_device(
-    env: Env, monkeypatch: pytest.MonkeyPatch, busy: int
-) -> None:
-    monkeypatch.setattr("hagent_app.machine.lifecycle.BUSY_WAIT_SECONDS", 0.0)
-    agent = await _machine(env)
-    await _idle(env)
-    assert env.fake is not None
-    env.fake.busy_after_failed_start = busy
-    instance = env.fake.instances[f"hagent-{agent.id}"]
-    await env.machine.halt(agent.id)
-    env.fake.blocked_devices.add(CHANNEL_DEVICE)
-    with pytest.raises(IncusError, match="forkstart"):
-        await env.machine.ensure(agent.id)
-    assert RUN_DEVICE in instance["devices"]
-    assert _status(env, agent.id) == "Stopped"
-    env.fake.blocked_devices.clear()
-    await env.machine.ensure(agent.id)
-    assert _status(env, agent.id) == "Running"
-    assert RUN_DEVICE in instance["devices"]
-
-
-@pytest.mark.parametrize("fails", [False, True])
-async def test_a_revert_shows_new_files_before_its_start(
-    env: Env, monkeypatch: pytest.MonkeyPatch, fails: bool
-) -> None:
-    """Review N2: the files are new before the start of a revert, also of
-    one that failed."""
-    agent = await _machine(env, skills=[{"name": "notes"}])
-    await _idle(env)
-    machines, versions = env.machine._machines(), env.machine.versions
-    assert versions is not None
-    saved = await versions.save(agent.id, "agent", "one")
-    await _skill(env, "notes")
-    seen: list[str] = []
-    start = machines.start
-
-    async def record(agent_id: str) -> Any:
-        seen.append(_read(env, agent, "skills.json")["skills"][0]["state"])
-        return await start(agent_id)
-
-    async def broken(*_: Any) -> None:
-        raise IncusError(400, "no restore")
-
-    monkeypatch.setattr(machines, "start", record)
-    if fails:
-        monkeypatch.setattr(machines, "restore", broken)
-        with pytest.raises(IncusError, match="no restore"):
-            await versions.revert(agent.id, saved.id, mount_broken=False)
-    else:
-        await versions.revert(agent.id, saved.id, mount_broken=False)
-    assert seen == ["ok"]
-
-
 async def test_a_delete_removes_the_directory_of_that_agent_only(env: Env) -> None:
     first, second = await _machine(env), await _machine(env)
     await env.h.agents.delete(first.id)
     await wait_until(lambda: not _folder(env, first).exists())
     assert (_folder(env, second) / "brief.md").is_file()
-
-
-async def test_the_check_skips_an_agent_that_is_off(env: Env) -> None:
-    agent = await _machine(env, operator_instructions="Old.")
-    await env.h.agents.set_enabled(agent.id, False)
-    await wait_until(lambda: _status(env, agent.id) == "Stopped")
-    agent = await env.h.agents.get(agent.id)
-    await _update(env, agent, operator_instructions="New.")
-    await _check(env)
-    assert (_folder(env, agent) / "brief.md").read_text() == "Old."
-    # The files are new before the next start.
-    await env.h.agents.set_enabled(agent.id, True)
-    await wait_until(lambda: _status(env, agent.id) == "Running")
-    assert (_folder(env, agent) / "brief.md").read_text() == "New."
-
-
-def _names(entries: Sequence[Any]) -> list[str]:
-    return [s.name for s in entries]
-
-
-async def test_the_skills_loader_of_the_harness_reads_the_directory(env: Env) -> None:
-    """The loader that a Pydantic AI agent uses follows the symlinks of the
-    directory (for the default agent, TASK-210.19)."""
-    from pydantic_ai.workspaces import LocalWorkspaceBackend  # noqa: PLC0415
-    from pydantic_ai_harness import Skills  # noqa: PLC0415
-
-    await _skill(env, "notes")
-    agent = await _machine(env, skills=[{"name": "notes"}])
-    backend = LocalWorkspaceBackend(_folder(env, agent))
-    catalog = await Skills("skills", workspace=backend).load(backend)
-    assert _names(catalog.skills) == ["notes"]

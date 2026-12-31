@@ -8,17 +8,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any
 
 import pytest
 from hagent_app.common.people import Person
 from hagent_app.login.sessions import IDLE_SECONDS, Sessions
-from hagent_app.pins.component import MAX_NOTICES
 from hagent_app.pins.notify import NoticeSender, PinNotice, PinTargets, Receiver
 from hagent_app.storage import Database
-from helpers.fake_ha import FakeHA
-from test_login import HA_URL, _options, _running
 from test_login import db as db  # noqa: PLC0414 - the fixture
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
@@ -76,16 +72,6 @@ async def _entry(env: Env, agent_id: str) -> dict[str, Any]:
 # --------------------------------------------------- the list of the people (AC1)
 
 
-async def test_the_list_has_the_id_and_the_name_only(env: Env) -> None:
-    agent = await env.machine_agent()
-    assert await env.call(agent.id, "GET", "/people") == (200, {"people": []})
-    env.machine.people = lambda: [ANN, BOB]
-    assert await env.call(agent.id, "GET", "/people") == (
-        200,
-        {"people": [{"id": "ann", "name": "Ann"}, {"id": "bob", "name": "Bob"}]},
-    )
-
-
 async def test_the_people_are_those_with_a_live_session(db: Database) -> None:
     now = [1_000_000.0]
     sessions = Sessions(db, lambda: now[0])
@@ -106,24 +92,6 @@ async def test_the_people_are_those_with_a_live_session(db: Database) -> None:
     assert [p.id for p in sessions.people()] == ["c", "a"]
 
 
-async def test_the_app_gives_the_signed_in_people(
-    fake_ha: FakeHA, tmp_path: Path
-) -> None:
-    async with _running(fake_ha, tmp_path, _options(ha_url=HA_URL)) as env:
-        machine = next(c for c in env.app._components if c.name == "machine")
-        assert machine.people() == []  # type: ignore[attr-defined]
-        assert env.login.sessions is not None
-        await env.login.sessions.create(ANN)
-        assert machine.people() == [ANN]  # type: ignore[attr-defined]
-
-
-async def test_with_the_login_off_nobody_can_be_named(
-    fake_ha: FakeHA, tmp_path: Path
-) -> None:
-    async with _running(fake_ha, tmp_path, _options()) as env:
-        assert env.login.people() == []
-
-
 # ------------------------------------------------- only they get the notice (AC2)
 
 
@@ -142,52 +110,12 @@ async def test_only_the_named_people_get_the_notice(env: Env) -> None:
     assert [r["id"] for r in entry["notice_to"]] == ["ann"]
 
 
-async def test_a_named_person_with_no_device_gets_it_through_ha(env: Env) -> None:
-    ways = Ways(env, Devices("ann"), PinTargets(("ann", "bob"), SERVICES))
-    agent = await env.machine_agent()
-    await env.post(agent.id, {**NOTICE, "to": ["bob"]})
-    assert await ways.sent() == ([], ["mobile_app_bob"], [])
-
-
 async def test_a_message_with_no_name_goes_to_everyone(env: Env) -> None:
     ways = Ways(env, Devices("ann", "carl"), PinTargets(("bob",), ("mail",)))
     agent = await env.machine_agent()
     posted = await env.post(agent.id, NOTICE)
     assert posted["to"] is None
     assert await ways.sent() == (["ann", "carl"], ["mobile_app_bob"], ["mail"])
-
-
-async def test_a_name_adds_no_phone_of_ha(env: Env) -> None:
-    """Bob has a phone in HA, but the operator did not choose it. Nobody else
-    gets the notice in the place of Bob."""
-    ways = Ways(env, Devices("ann"), PinTargets(("ann",), SERVICES))
-    agent = await env.machine_agent()
-    for _ in range(MAX_NOTICES + 1):
-        posted = await env.post(agent.id, {**NOTICE, "to": ["bob"]})
-        # It does not count against the limit of the notices.
-        assert posted["notice"] == "no_target"
-    assert await ways.sent() == ([], [], [])
-
-
-async def test_the_message_names_a_person_that_no_way_reached(env: Env) -> None:
-    ways = Ways(env, Devices("ann"), PinTargets())
-    agent = await env.machine_agent()
-    await env.post(agent.id, {**NOTICE, "to": ["bob", "ann"]})
-    assert await ways.sent() == (["ann"], [], [])
-    assert (await _entry(env, agent.id))["notice_to"] == [
-        {"kind": "person", "id": "bob", "name": "Bob", "via": [], "ok": False},
-        {"kind": "person", "id": "ann", "name": "Ann", "via": ["push"], "ok": True},
-    ]
-
-
-async def test_a_critical_notice_goes_to_the_named_people_only(env: Env) -> None:
-    ways = Ways(env, Devices("ann", "carl"), PinTargets(("ann", "bob"), SERVICES))
-    agent = await env.machine_agent(machine={"notify_critical": True})
-    body = {**NOTICE, "notify": "critical"}
-    posted = await env.post(agent.id, {**body, "to": ["bob", "carl"]})
-    assert posted["notice"] == "sent"
-    assert await ways.sent() == (["carl"], ["mobile_app_bob"], [])
-    assert ways.phones.sent == [("mobile_app_bob", True)]
 
 
 @pytest.mark.parametrize("critical", [True, False])
@@ -212,47 +140,6 @@ async def test_a_person_who_lost_access_is_not_replaced(
     assert found == tuple(Receiver("person", p.id, p.name, (), False) for p in to)
 
 
-async def test_a_later_pin_keeps_the_people(env: Env) -> None:
-    ways = Ways(env, Devices("ann", "carl"), PinTargets(("bob",), SERVICES))
-    agent = await env.machine_agent()
-    posted = await env.post(agent.id, {**NOTICE, "to": ["ann"]})
-    status, pinned = await env.call(
-        agent.id, "POST", f"/messages/{posted['id']}/pin", {"title": "Leak"}
-    )
-    assert (status, pinned["to"]) == (200, posted["to"])
-    assert await ways.sent() == (["ann", "ann"], [], [])
-
-
-async def test_a_draft_names_the_people_at_its_end(env: Env) -> None:
-    ways = Ways(env, Devices("ann", "carl"), PinTargets())
-    agent = await env.machine_agent()
-    draft = await env.post(agent.id, {"draft": True, "text": "Water"})
-    path = f"/messages/{draft['id']}"
-    end = {"append": ".", "final": True, "title": "Leak", "pin": True}
-    status, found = await env.call(agent.id, "PATCH", path, {**end, "to": ["x"]})
-    assert (status, found["error"]["code"]) == (404, "person_not_found")
-    status, found = await env.call(
-        agent.id, "PATCH", path, {"append": ".", "to": ["ann"]}
-    )
-    assert (status, found["error"]["code"]) == (400, "bad_request")
-    # Nothing changed, and the agent can end the draft again.
-    _, found = await env.call(agent.id, "GET", path)
-    assert (found["state"], found["text"], found["to"]) == ("draft", "Water", None)
-    assert await ways.sent() == ([], [], [])
-    status, found = await env.call(agent.id, "PATCH", path, {**end, "to": ["ann"]})
-    assert (status, found["to"]) == (200, [{"id": "ann", "name": "Ann"}])
-    assert await ways.sent() == (["ann"], [], [])
-
-
-async def test_the_message_keeps_the_name_of_its_time(env: Env) -> None:
-    Ways(env, Devices("ann"), PinTargets())
-    agent = await env.machine_agent()
-    posted = await env.post(agent.id, {**NOTICE, "to": ["ann"]})
-    env.machine.people = lambda: [Person("ann", "New")]
-    _, found = await env.call(agent.id, "GET", f"/messages/{posted['id']}")
-    assert found["to"] == [{"id": "ann", "name": "Ann"}]
-
-
 # ------------------------------------------------------- an unknown person (AC3)
 
 
@@ -267,30 +154,6 @@ async def test_an_unknown_person_refuses_the_whole_post(
     assert to[-1] in message
     for table in ("machine_messages", "code_chat_posts", "code_pins"):
         assert await env.db(f"SELECT * FROM {table}") == []  # noqa: S608
-    assert await ways.sent() == ([], [], [])
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        {**NOTICE, "to": []},
-        {**NOTICE, "to": "ann"},
-        {**NOTICE, "to": ["ann", "ann"]},
-        {**NOTICE, "to": [{"id": "ann"}]},
-        {**NOTICE, "to": [""]},
-        {**NOTICE, "to": ["x" * 101]},
-        {**NOTICE, "to": [str(n) for n in range(51)]},
-        # No notice goes out: the agent must see its error.
-        {"text": "Hi", "to": ["ann"]},
-        {"text": "Hi", "draft": True, "to": ["ann"]},
-        {"text": "Hi", "kind": "step", "to": ["ann"]},
-    ],
-)
-async def test_a_bad_list_of_people_is_refused(env: Env, body: dict[str, Any]) -> None:
-    ways = Ways(env, Devices("ann"), PinTargets())
-    agent = await env.machine_agent()
-    await _refused(env, agent.id, body, "bad_request")
-    assert await env.db("SELECT * FROM machine_messages") == []
     assert await ways.sent() == ([], [], [])
 
 

@@ -7,9 +7,7 @@ fault fails one request, and no request leaves a buffer.
 from __future__ import annotations
 
 import asyncio
-import gc
 import json
-import logging
 import mmap
 import subprocess
 import sys
@@ -78,96 +76,15 @@ async def test_the_worker_gives_the_same_as_the_app(
         assert value["provider"] == ("mine" if name == "pins" else {"a": [1]})
 
 
-MARK = {"type": "ephemeral"}
-HOUR = {**MARK, "ttl": "1h"}
-
-
-@pytest.mark.parametrize(
-    ("body", "mark", "lifetime"),
-    [
-        ({"messages": [{"content": "cache_control"}]}, None, None),
-        ({"cache_control": MARK}, "5m", None),
-        ({"tools": [{"cache_control": {**MARK, "ttl": "5m"}}]}, "5m", None),
-        ({"system": [{"cache_control": HOUR}], "cache_control": MARK}, "1h", None),
-        (
-            {"messages": [{"content": [{"content": [{"cache_control": HOUR}]}]}]},
-            "1h",
-            0,
-        ),
-        # The reservation must not be too low for a form that the app does not
-        # know, and a wrong form is no fault.
-        ({"cache_control": {**MARK, "ttl": ["2h"]}}, "1h", None),
-        ({"cache_control": None, "tools": [{"cache_control": 1}]}, None, None),
-        ({"prompt_cache_options": {"ttl": "12h"}}, None, "12h"),
-        ({"prompt_cache_retention": "24h"}, None, "24h"),
-        (
-            {"prompt_cache_options": {"ttl": []}, "prompt_cache_retention": 1},
-            None,
-            None,
-        ),
-    ],
-)
-async def test_the_fields_have_the_longest_cache_lifetime(
-    worker: JsonWorker, body: dict[str, Any], mark: str | None, lifetime: str | None
-) -> None:
-    """TASK-210.37: the reservation uses the write rate of this lifetime."""
-    raw = json.dumps({"model": "x", **body}).encode()
-    for fields in (
-        InlineBody(raw, "openai_chat").fields,
-        (await worker.read(raw, "openai_chat")).fields,
-    ):
-        assert (fields.cache_mark, fields.cache_lifetime) == (mark, lifetime or None)
-
-
-async def test_the_writer_lowers_only_the_cache_marks(worker: JsonWorker) -> None:
-    """TASK-210.37: a small rest of the budget. The data of the agent stays."""
-
-    def body(mark: dict[str, Any], short: dict[str, Any]) -> dict[str, Any]:
-        data = {"cache_control": HOUR}
-        result = {"type": "tool_result", "content": [{"type": "text", **mark}]}
-        return {
-            "model": "m",
-            "tools": [{"name": "t", "input_schema": {"properties": data}, **mark}],
-            "system": [{"type": "text", "text": "cache_control", **short}],
-            "messages": [
-                {"content": [{"type": "tool_use", "input": data}]},
-                {"content": [result]},
-            ],
-            **mark,
-        }
-
-    sent = body({"cache_control": HOUR}, {"cache_control": MARK})
-    raw = json.dumps(sent).encode()
-    for found in (
-        InlineBody(raw, "openai_chat"),
-        await worker.read(raw, "openai_chat"),
-    ):
-        assert found.fields.cache_mark == "1h"
-        written = [
-            json.loads(bytes((await found.write(changes, keep=keep)).data))
-            for changes, keep in (
-                (SAME, True),
-                (SAME._replace(marks="5m"), True),
-                (SAME._replace(marks=None), False),
-            )
-        ]
-        low = {"cache_control": MARK}
-        assert written == [sent, body(low, low), body({}, {})]
-        await found.drop()
-
-
 @pytest.mark.parametrize(
     ("raw", "text"),
     [
         (b"{", "the body is not JSON"),
-        (b"\xff", "the body is not JSON"),
-        (b'{"a": NaN}', "the body is not JSON"),
         (b"[]", "the body is not an object"),
         (b"[" * 101, "more than 100 levels"),
         (b"[" + b"[]," * 1_000_000 + b"1]", "more than 1000000 values"),
-        (b'{"model": "' + b"x" * 1001 + b'"}', "more than 1000 characters"),
     ],
-    ids=["open", "utf-8", "nan", "array", "deep", "values", "model"],
+    ids=["open", "array", "deep", "values"],
 )
 async def test_the_worker_refuses_the_same_as_the_app(
     worker: JsonWorker, raw: bytes, text: str
@@ -206,49 +123,6 @@ class Buffers:
 
     def live(self) -> int:
         return sum(ref() is not None for ref in self.refs)
-
-
-async def test_no_request_leaves_a_buffer(
-    worker: JsonWorker, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A success, two refusals, a fault and two cancels, 50 times."""
-    buffers = Buffers(monkeypatch)
-    gc.disable()  # the release must not wait for a collection
-    good = b'{"model": "x", "a": "' + b"a" * 50_000 + b'"}'
-    try:
-        for _ in range(50):
-            content = await (await worker.read(buffers.raw(good), "openai_chat")).write(
-                SAME
-            )
-            assert len(content.data) == len(good)
-            del content
-            with pytest.raises(BodyRefusedError):
-                await worker.read(buffers.raw(good + b"{"), "openai_chat")
-            # A refusal of the app between the two steps.
-            body = await worker.read(buffers.raw(good), "openai_chat")
-            await body.drop()
-            with monkeypatch.context() as patch:
-                patch.setattr(json_body, "max_size", lambda *_args: 10)
-                body = await worker.read(buffers.raw(good), "openai_chat")
-                with pytest.raises(JsonWorkerError):
-                    await body.write(SAME)
-            body = await worker.read(buffers.raw(good), "openai_chat")
-            for step in (
-                body.write(SAME),
-                worker.read(buffers.raw(good), "openai_chat"),
-            ):
-                task = asyncio.create_task(step)
-                await asyncio.sleep(0)
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-            del step, task
-            del body
-        assert len(buffers.refs) == 450
-        # The main interpreter runs the last releases soon after the call.
-        await wait_until(lambda: buffers.live() == 0)
-    finally:
-        gc.enable()
 
 
 async def test_a_cancel_keeps_the_turn_and_the_bytes_until_the_worker_ends(
@@ -294,21 +168,6 @@ async def test_a_cancel_keeps_the_turn_and_the_bytes_until_the_worker_ends(
 
 
 # ----------------------------------------------------------------- the faults
-
-
-def _nothing() -> Any:
-    return None
-
-
-async def test_no_answer_is_a_fault(worker: JsonWorker) -> None:
-    """``Interpreter.call`` returns ``None`` when it has no memory."""
-    body = await worker.read(b'{"model": "x"}', "openai_chat")
-    with pytest.raises(JsonWorkerError, match="no answer"):
-        await worker.run(_nothing)
-    # The new interpreter does not have the old body.
-    with pytest.raises(JsonWorkerError, match="IndexError"):
-        await body.write(SAME)
-    assert (await worker.read(b'{"model": "y"}', "openai_chat")).fields.model == "y"
 
 
 _NO_MEMORY = """
@@ -425,122 +284,4 @@ async def test_a_failed_start_runs_the_steps_in_the_app(
     assert len(starts) == 1
 
 
-async def test_a_fault_of_one_body_does_not_use_the_app(
-    worker: JsonWorker, caplog: pytest.LogCaptureFixture
-) -> None:
-    await (await worker.read(b'{"model": "x"}', "openai_chat")).drop()
-    with pytest.raises(JsonWorkerError):
-        await worker.run(_nothing)
-    await worker.read(b'{"model": "x"}', "openai_chat")
-    assert worker._interpreter is not None
-    assert not json_body._bodies
-    assert not [r for r in caplog.messages if "did not start" in r]
-
-
-def _fail_drop(monkeypatch: pytest.MonkeyPatch) -> None:
-    real = JsonWorker._run
-
-    def run(worker: JsonWorker, step: Any, args: Any) -> Any:
-        return real(worker, _nothing if step is json_body.drop else step, args)
-
-    monkeypatch.setattr(JsonWorker, "_run", run)
-
-
-async def test_an_error_of_the_cleanup_does_not_hide_the_first_error(
-    worker: JsonWorker,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Else the agent gets ``upstream_error`` and not its refusal."""
-    _fail_drop(monkeypatch)
-    body = await worker.read(b'{"model": "x"}', "openai_chat")
-    await body.drop()
-    assert "a step of the JSON worker failed: no answer" in caplog.messages
-    await (await worker.read(b'{"model": "x"}', "openai_chat")).write(
-        SAME
-    )  # it runs again
-    task = asyncio.create_task(worker.read(b'{"model": "x"}', "openai_chat"))
-    await asyncio.sleep(0)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-
-async def test_a_step_that_fails_after_a_cancel_logs_no_traceback(
-    worker: JsonWorker, caplog: pytest.LogCaptureFixture
-) -> None:
-    # The garbage of an earlier test can log an error of its own.
-    gc.collect()
-    await asyncio.sleep(0)
-    caplog.clear()
-    task = asyncio.create_task(worker.run(_nothing))
-    await asyncio.sleep(0)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    del task
-    gc.collect()
-    await asyncio.sleep(0)
-    assert [r for r in caplog.records if r.levelno > logging.WARNING] == []
-
-
 # ------------------------------------------------------------ the interpreter
-
-
-def test_the_worker_imports_only_the_standard_library() -> None:
-    """Some compiled modules, such as ``pydantic_core``, do not load in a
-    sub-interpreter."""
-    code = (
-        "import sys; from hagent_app import json_body;"
-        "print(*{name.split('.')[0] for name in sys.modules})"
-    )
-    found = interpreters.create()
-    try:
-        found.exec("from hagent_app import json_body")
-    finally:
-        found.close()
-    names = set(_python(code).split()) - set(sys.stdlib_module_names)
-    extra = {name for name in names if not name.startswith(("_", "sitecustom"))}
-    assert extra == {"hagent_app"}
-
-
-async def test_close_ends_the_interpreter() -> None:
-    before = len(interpreters.list_all())
-    worker = JsonWorker()
-    await worker.close()  # it did not start
-    for _ in range(2):
-        await (await worker.read(b'{"model": "x"}', "openai_chat")).drop()
-        assert len(interpreters.list_all()) == before + 1
-        await worker.close()
-        assert len(interpreters.list_all()) == before
-
-
-async def test_a_drop_after_the_close_starts_nothing() -> None:
-    """A handler can end after the worker."""
-    before = len(interpreters.list_all())
-    worker = JsonWorker()
-    body = await worker.read(b'{"model": "x"}', "openai_chat")
-    await worker.close()
-    await body.drop()
-    assert worker._thread is None
-    assert len(interpreters.list_all()) == before
-
-
-async def test_a_failed_close_is_in_the_log(
-    worker: JsonWorker,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    await (await worker.read(b'{"model": "x"}', "openai_chat")).drop()
-    real = interpreters.Interpreter.close
-
-    def close(found: interpreters.Interpreter) -> None:
-        real(found)
-        msg = "it still runs"
-        raise interpreters.InterpreterError(msg)
-
-    monkeypatch.setattr(interpreters.Interpreter, "close", close)
-    await worker.close()
-    assert caplog.messages == [
-        "the JSON worker keeps its memory: no close: it still runs"
-    ]

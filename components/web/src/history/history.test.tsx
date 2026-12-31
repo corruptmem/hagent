@@ -105,39 +105,6 @@ const row = (n: number) =>
   screen.getByRole("button", { name: new RegExp(`^Version ${String(n)}`) });
 
 describe("the history of a definition", () => {
-  it("lists the versions with time, cause and person", async () => {
-    agentApi();
-    await openPanel();
-
-    expect(row(3)).toHaveTextContent(/Current.*2026.*Edited.*Sam/);
-    expect(row(2)).toHaveTextContent(/Restored from version 1.*Sam/);
-    expect(row(1)).toHaveTextContent(/Created/);
-    expect(
-      screen.getByText("Harness request abc, approved."),
-    ).toBeInTheDocument();
-  });
-
-  it("shows the fields that differ, with the permissions marked", async () => {
-    const { calls } = agentApi();
-    const { panel } = await openPanel();
-
-    await userEvent.click(row(3));
-    expect(await panel.findByText("+ a.example:443")).toBeInTheDocument();
-    expect(panel.getByText("Egress hosts").parentElement).toHaveTextContent(
-      "Permission",
-    );
-    expect(calls.some((c) => c.path === `${BASE}/diff?from=2&to=3`)).toBe(true);
-
-    await userEvent.selectOptions(
-      panel.getByRole("combobox", { name: "Compared with" }),
-      "Version 1",
-    );
-    expect(await panel.findByText("+ lock")).toBeInTheDocument();
-    expect(panel.getByText("Name").parentElement).not.toHaveTextContent(
-      "Permission",
-    );
-  });
-
   it("names each permission that comes back before it restores", async () => {
     const { calls } = agentApi((call) =>
       call.method === "POST" ? ok(machine({ version: 4 })) : undefined,

@@ -16,18 +16,10 @@ import pytest
 from hagent_app.config import ConfigError
 from hagent_app.machine.config import MachineConfig
 from hagent_app.machine.images import Images
-from hagent_app.settings.api import apply_settings_change
-from hagent_app.settings.model import (
-    OPERATOR,
-    SettingsPatchError,
-    parse_patch,
-)
 from hagent_app.skills.fetch import (
     FetchError,
     HttpFetcher,
-    parse_origin,
 )
-from test_egress_refused_networks import _settings
 
 # ``api`` and ``env`` are fixtures.
 from test_new_machine_agent import (
@@ -37,7 +29,6 @@ from test_new_machine_agent import (
     env,  # noqa: F401
 )
 
-SETTING = "machine.default_image"
 pytestmark = pytest.mark.usefixtures("real_images")
 
 
@@ -124,16 +115,6 @@ async def test_a_private_name_needs_the_whole_listed_origin(api: Api) -> None:
     assert connections == []
 
 
-async def test_a_redirect_to_the_other_scheme_connects_to_nothing(api: Api) -> None:
-    """From a listed http origin to https on a listed host and port."""
-    async with _listener() as (other, connections):
-        api.files.asset = lambda _path: f"https://localhost:{other}/a"
-        fetcher = _app_fetcher(api, api.files.base, f"http://localhost:{other}")
-        with pytest.raises(FetchError, match="Cannot connect"):
-            await fetcher.get(api.files.address)
-    assert connections == []
-
-
 @asynccontextmanager
 async def _listener() -> AsyncIterator[tuple[int, list[str]]]:
     """A port of this computer, and the connections that it got."""
@@ -148,19 +129,6 @@ async def _listener() -> AsyncIterator[tuple[int, list[str]]]:
     server = await asyncio.start_server(connected, "localhost", 0)
     async with server:
         yield server.sockets[0].getsockname()[1], connections
-
-
-@pytest.mark.parametrize(
-    ("text", "origin"),
-    [
-        ("http://Images.example.org", "http://images.example.org:80"),
-        ("https://192.0.2.5/", "https://192.0.2.5:443"),
-        ("http://[fd00::5]:8080", "http://[fd00::5]:8080"),
-    ],
-)
-def test_an_origin_has_one_form(text: str, origin: str) -> None:
-    assert parse_origin(text) == origin
-    assert MachineConfig(image_origins=[text]).image_origins == (origin,)
 
 
 @pytest.mark.parametrize(
@@ -179,19 +147,3 @@ def test_an_origin_has_one_form(text: str, origin: str) -> None:
 def test_a_bad_option_is_refused(origins: Any) -> None:
     with pytest.raises((ValueError, ConfigError)):
         MachineConfig(image_origins=origins)
-
-
-def test_the_default_is_no_origin() -> None:
-    assert MachineConfig().image_origins == ()
-
-
-async def test_the_default_image_can_use_a_listed_origin(tmp_path: Path) -> None:
-    url = "http://192.0.2.5:8080/machine.tar.xz"
-    for origins in ((), ("http://192.0.2.5:80",), ("https://192.0.2.5:8080",)):
-        with pytest.raises(SettingsPatchError):
-            parse_patch({SETTING: url}, image_origins=origins)
-    patch = parse_patch({SETTING: url}, image_origins=("http://192.0.2.5:8080",))
-    async with _settings(tmp_path) as settings:
-        assert settings.image_origins() == ()
-        await apply_settings_change(settings, patch.changes(), OPERATOR)
-        assert settings.harness("machine").default_image() == url

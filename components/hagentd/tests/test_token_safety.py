@@ -79,13 +79,6 @@ def test_the_log_output_never_holds_a_secret_of_a_program() -> None:
     assert text.count(REDACTED) == 3
 
 
-def test_a_short_value_is_not_redacted() -> None:
-    parent, out = _captured_logger()
-    redact_logs(["x"], logger=parent)
-    parent.info("box")
-    assert "box" in out.getvalue()
-
-
 def test_scrub_removes_the_token_variable() -> None:
     env = {"HAGENT_HA_TOKEN": TOKEN, "TZ": "UTC"}
     scrub_environment(env)

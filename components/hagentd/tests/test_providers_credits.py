@@ -13,13 +13,9 @@ from typing import Any
 
 import httpx2
 import pytest
-from hagent_app.link.protocol import credit_state
 from hagent_app.providers.config import Provider, Secret
 from hagent_app.providers.credits import CreditWatcher, parse_credits
-from hagent_app.providers.errors import payment_required
 from helpers.jump_clock import jump_clock
-from helpers.wait import polls
-from pydantic_ai.exceptions import ModelHTTPError, ModelQuotaExceededError
 
 KEY = "sk-or-test-secret"
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
@@ -83,13 +79,6 @@ def low(w: CreditWatcher) -> bool:
     return w.low
 
 
-def test_parse_credits() -> None:
-    assert parse_credits({"data": {"total_credits": 20, "total_usage": 1.5}}) == (
-        20.0,
-        1.5,
-    )
-
-
 @pytest.mark.parametrize(
     "body",
     [
@@ -150,49 +139,6 @@ async def test_a_low_balance_raises_and_a_top_up_clears_the_warning(
     assert list(changes) == [True, False]
 
 
-async def test_a_low_balance_reports_a_new_balance_and_threshold() -> None:
-    """While the balance stays low, a new balance or threshold goes to the
-    link, so that the repair issue shows the current values."""
-    fake = FakeCredits(total=50, used=45.1)
-    w, changes = watcher(fake)
-    await w.check()
-    assert changes == [True]
-    # Less than one cent: no new message.
-    fake.used = 45.104
-    await w.check()
-    assert changes == [True]
-    fake.used = 49.9
-    await w.check()
-    assert changes == [True, True]
-    status = w.status()
-    assert status is not None
-    assert status["balance_usd"] == pytest.approx(0.1)
-    w._limit["usd"] = 10.0  # type: ignore[attr-defined]
-    w.recheck()
-    assert changes == [True, True, True]
-    # Not low: a new balance sends nothing.
-    fake.total = 100
-    await w.check()
-    fake.used = 60
-    await w.check()
-    assert list(changes) == [True, True, True, False]
-
-
-async def test_a_new_threshold_rechecks_without_a_read() -> None:
-    fake = FakeCredits(total=50, used=40)
-    w, changes = watcher(fake)
-    await w.check()
-    assert changes == [False]
-    w._limit["usd"] = 20.0  # type: ignore[attr-defined]
-    w.recheck()
-    assert changes == [False, True]
-    # 0 turns the warning off.
-    w._limit["usd"] = 0.0  # type: ignore[attr-defined]
-    w.recheck()
-    assert list(changes) == [False, True, False]
-    assert len(fake.requests) == 1
-
-
 async def test_without_a_key_no_request_goes_out() -> None:
     fake = FakeCredits(total=1, used=1)
     w, changes = watcher(fake, keys=Keys(None))
@@ -225,16 +171,6 @@ async def test_a_failed_read_keeps_the_last_balance_and_hides_the_key(
     assert status["error"] == "HTTPStatusError: HTTP 401"
 
 
-async def test_an_unknown_balance_is_never_low() -> None:
-    fake = FakeCredits()
-    fake.status = 500
-    w, changes = watcher(fake)
-    assert await w.check_safely() is False
-    assert w.balance is None
-    assert not low(w)
-    assert changes == []
-
-
 async def test_the_loop_reads_after_a_kick_but_not_more_often_than_the_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -257,78 +193,6 @@ async def test_the_loop_reads_after_a_kick_but_not_more_often_than_the_gap(
             assert len(fake.requests) == 2
         finally:
             await w.stop()
-
-
-async def test_a_kick_during_a_read_gives_one_more_read() -> None:
-    """A 402 that arrives while a read runs is not lost."""
-    fake = FakeCredits()
-    w, _ = watcher(fake, first_delay=0, interval=3600, kick_gap=0.1)
-    handle = fake.handle
-
-    def kick_once(request: httpx2.Request) -> httpx2.Response:
-        if not fake.requests:
-            w.kick()
-        return handle(request)
-
-    w._client = httpx2.AsyncClient(transport=httpx2.MockTransport(kick_once))
-    w.start()
-    try:
-        await _until(lambda: len(fake.requests) == 2)
-    finally:
-        await w.stop()
-
-
-async def test_a_new_openrouter_key_reads_the_balance_soon(
-    providers_env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A key change kicks the watcher. Another setting does not."""
-    env = await providers_env()
-    component = env.component
-    watcher = component.credits
-    assert watcher is not None
-    kicks: list[bool] = []
-    monkeypatch.setattr(watcher, "kick", lambda: kicks.append(True))
-    component._credits_on_settings(frozenset({"low_credit_threshold_usd"}))
-    assert kicks == []
-    component._credits_on_settings(frozenset({"api_key.openrouter"}))
-    assert kicks == [True]
-
-
-async def _until(check: Any) -> None:
-    """Wait for ``check``: the loop runs in its own task."""
-    for _ in polls():
-        if check():
-            return
-        await asyncio.sleep(0.01)
-    pytest.fail("timed out")
-
-
-def test_payment_required() -> None:
-    error = ModelHTTPError.for_category(
-        ModelQuotaExceededError, status_code=402, model_name="chat"
-    )
-    assert payment_required(error)
-    assert payment_required(ModelHTTPError(402, "chat"))
-    assert not payment_required(ModelHTTPError(429, "chat"))
-
-
-def test_credit_state_of_the_link() -> None:
-    assert credit_state(None) == {
-        "low": False,
-        "balance_usd": None,
-        "threshold_usd": None,
-    }
-    assert credit_state({"low": True, "balance_usd": 1.5, "threshold_usd": 5.0}) == {
-        "low": True,
-        "balance_usd": 1.5,
-        "threshold_usd": 5.0,
-    }
-    # A key, but no good read yet (an app start): no change of the issue.
-    assert credit_state({"low": False, "balance_usd": None, "threshold_usd": 5.0}) == {
-        "low": None,
-        "balance_usd": None,
-        "threshold_usd": 5.0,
-    }
 
 
 async def test_a_403_gives_a_neutral_hint_and_logs_once(

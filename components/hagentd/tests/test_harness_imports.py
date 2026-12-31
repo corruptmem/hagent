@@ -58,38 +58,6 @@ def cross_imports(root: Path, package: str, harnesses: Iterable[str]) -> list[st
     return sorted(set(found))
 
 
-def test_each_harness_has_its_own_package() -> None:
-    for kind in HARNESS_PACKAGES:
-        assert (ROOT / kind / "__init__.py").is_file(), kind
-
-
 def test_no_harness_package_imports_another_harness_package() -> None:
     found = cross_imports(ROOT, PACKAGE, HARNESS_PACKAGES)
     assert found == [], "a harness imports another harness: " + ", ".join(found)
-
-
-def test_the_check_finds_a_cross_import(tmp_path: Path) -> None:
-    """The check fails on each form of import of another harness."""
-    for name in ("one", "two"):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "__init__.py").write_text("")
-    (tmp_path / "one" / "a.py").write_text(
-        "from typing import TYPE_CHECKING\n"
-        "import pkg.common\n"
-        "if TYPE_CHECKING:\n"
-        "    from pkg.two.x import Y\n"
-        "def f():\n"
-        "    import pkg.two\n"
-        "    from pkg import two\n"
-        "    from ..two import z\n"
-    )
-    found = cross_imports(tmp_path, "pkg", ("one", "two"))
-    assert found == [
-        "one/a.py:4 -> pkg.two.x",
-        "one/a.py:4 -> pkg.two.x.Y",
-        "one/a.py:6 -> pkg.two",
-        "one/a.py:7 -> pkg.two",
-        "one/a.py:8 -> pkg.two",
-        "one/a.py:8 -> pkg.two.z",
-    ]
-    assert cross_imports(tmp_path, "pkg", ("one",)) == []

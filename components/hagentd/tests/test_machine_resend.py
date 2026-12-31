@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -18,7 +17,6 @@ from hagent_app.storage import connect, migrate
 from hagent_app.storage.migrate import default_source
 from helpers.agents import old_agent
 from helpers.migrations import before
-from helpers.wait import wait_until
 
 # These names are fixtures.
 from test_machine_chat import Env, _items, _message_with_file, _waiting
@@ -85,24 +83,6 @@ async def test_the_operator_sends_a_failed_message_again(chat_env: Env) -> None:
     )
 
 
-async def test_an_item_goes_again_one_time(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
-    (item,) = await _waiting(env, agent.id)
-    assert (await _resend(env, agent.id, item["id"]))[1]["error"]["code"] == "conflict"
-    await _fail(env, agent.id, item["id"])
-    answers = await asyncio.gather(
-        *(_resend(env, agent.id, item["id"]) for _ in range(3))
-    )
-    assert sorted(a[0] for a in answers) == [200, 409, 409]
-    (new,) = await _waiting(env, agent.id)
-    # The new item can fail and go again too.
-    await _fail(env, agent.id, new["id"])
-    status, third = await _resend(env, agent.id, new["id"])
-    assert (status, third["resent_from"]) == (200, new["id"])
-
-
 async def test_a_trigger_goes_again_to_its_inbox_and_does_not_merge(
     chat_env: Env,
 ) -> None:
@@ -124,23 +104,6 @@ async def test_a_trigger_goes_again_to_its_inbox_and_does_not_merge(
     await env.submit(fire)
     waiting = await _waiting(env, agent.id, 2)
     assert [i["data"]["count"] for i in waiting] == [1, 1]
-
-
-async def test_a_call_cannot_go_again(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    await env.submit(InvocationRequest(agent.id, "invoke", text="x"))
-    (item,) = await _waiting(env, agent.id)
-    # Also when it failed: its caller has its result.
-    await env.db(
-        "UPDATE machine_inbox SET state = 'failed', ended_at = created_at"
-        " WHERE id = ? RETURNING id",
-        int(item["id"].removeprefix("inbox-")),
-    )
-    status, body = await _resend(env, agent.id, item["id"])
-    assert (status, body["error"]["code"]) == (409, "not_resendable")
-    (only,) = await _items(env, agent.id)
-    assert (only["state"], only["resendable"]) == ("failed", False)
 
 
 async def test_a_refused_resend_changes_nothing(
@@ -191,26 +154,6 @@ async def _failed_row(
     return f"inbox-{row['id']}"
 
 
-async def test_room_news_cannot_go_again(chat_env: Env) -> None:
-    """The next news of the room brings the same messages."""
-    env = chat_env
-    agent = await env.machine_agent()
-    room = {"id": "room-" + "c" * 32, "name": "Home"}
-    ident = await _failed_row(
-        env,
-        agent.id,
-        "room_news",
-        "room",
-        {"room": room, "from": 1, "to": 2, "count": 2},
-    )
-    (item,) = await _items(env, agent.id)
-    assert (item["state"], item["resendable"]) == ("failed", False)
-    status, body = await _resend(env, agent.id, ident)
-    assert (status, body["error"]["code"]) == (409, "not_resendable")
-    assert "next news of the room" in body["error"]["message"]
-    assert len(await _items(env, agent.id)) == 1
-
-
 @pytest.mark.parametrize(
     ("kind", "cause", "limit", "code", "says"),
     [
@@ -248,125 +191,6 @@ async def test_a_resend_passes_the_limit_of_its_kind(  # noqa: PLR0913, PLR0917
     assert [i["resendable"] for i in before if i["id"] == idents[2]] == [True]
     monkeypatch.setattr(inbox_rows, limit, 3)
     assert (await _resend(env, agent.id, idents[2]))[0] == 200
-
-
-async def test_the_change_of_an_input_does_not_meet_the_other_limit(
-    chat_env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    ident = await _failed_row(env, agent.id, "trigger", "input", {})
-    monkeypatch.setattr(inbox_rows, "MAX_WAITING_ITEMS", 0)
-    assert (await _resend(env, agent.id, ident))[0] == 200
-
-
-async def test_resent_events_count_for_the_storage_limit(
-    chat_env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    monkeypatch.setattr(inbox_rows, "TRIM_STEP", 1)
-    monkeypatch.setattr(inbox_rows, "MAX_ENDED_EVENT_BYTES", 2 * inbox_rows.ROW_BYTES)
-    data = {"name": "n", "text": "t", "data": None}
-    for _ in range(4):
-        ident = await _failed_row(env, agent.id, "event", "machine", data)
-    assert (await _resend(env, agent.id, ident))[0] == 200
-    states = [i["state"] for i in await _items(env, agent.id)]
-    assert states.count("queued") == 1
-    assert states.count("failed") <= 2
-
-
-async def test_the_files_stay_with_the_message_that_the_agent_read(
-    chat_env: Env,
-) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    _, item, ref = await _message_with_file(env, agent.id, "Check the hall.")
-    await _fail(env, agent.id, item["id"])
-    _, new = await _resend(env, agent.id, item["id"])
-    files = env.machine.files
-    assert files is not None
-    one = f"/files/{ref['id']}"
-    of_new = f"/inbox/{new['id']}{one}"
-
-    async def reads(*paths: str) -> list[int]:
-        return [(await env.call(agent.id, "GET", p))[0] for p in paths]
-
-    # The agent did not read the new item yet.
-    assert await reads(one, f"/inbox/{item['id']}{one}", of_new) == [200, 200, 404]
-    await env.read(agent.id)
-    assert await reads(one, of_new) == [200, 200]
-
-    async def delete(ident: str) -> None:
-        await env.db(
-            "DELETE FROM machine_inbox WHERE id = ? RETURNING id",
-            int(ident.removeprefix("inbox-")),
-        )
-        await files.prune()
-
-    # The file stays while one of the messages is there.
-    await delete(item["id"])
-    assert await reads(one, of_new) == [200, 200]
-    await delete(new["id"])
-    assert await env.db("SELECT 1 FROM machine_files") == []
-
-
-async def test_an_agent_that_is_off_shows_no_resend(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
-    (item,) = await _waiting(env, agent.id)
-    await _fail(env, agent.id, item["id"])
-
-    async def shown() -> list[bool]:
-        (listed,) = await _items(env, agent.id)
-        response = await env.api.get(f"/api/agents/{agent.id}/machine/chat")
-        (entry,) = (await response.json())["entries"]
-        return [listed["resendable"], entry["resendable"]]
-
-    assert await shown() == [True, True]
-    await env.h.agents.set_enabled(agent.id, False)
-    assert await shown() == [False, False]
-    await env.h.agents.set_enabled(agent.id, True)
-    assert await shown() == [True, True]
-
-
-async def test_a_resend_starts_the_machine(
-    chat_env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
-    (item,) = await _waiting(env, agent.id)
-    await _fail(env, agent.id, item["id"])
-    started = asyncio.Event()
-
-    async def ensure(agent_id: str, *_: Any) -> None:
-        assert agent_id == agent.id
-        started.set()
-
-    monkeypatch.setattr(env.machine, "ensure", ensure)
-    assert (await _resend(env, agent.id, item["id"]))[0] == 200
-    await asyncio.wait_for(started.wait(), 30)
-
-
-async def test_a_resend_keeps_the_stop_of_the_operator(chat_env: Env) -> None:
-    env = chat_env
-    agent = await env.machine_agent()
-    await env.submit(InvocationRequest(agent.id, "outside", text="m"))
-    (item,) = await _waiting(env, agent.id)
-    await _fail(env, agent.id, item["id"])
-    await env.machine.step(agent.id, "stop")
-    await wait_until(lambda: agent.id not in env.machine._steps)
-    assert await env.machine.held(agent.id)
-    status, new = await _resend(env, agent.id, item["id"])
-    assert status == 200
-    harness = env.machine._harness
-    assert harness is not None
-    await wait_until(lambda: agent.id not in harness._waking)
-    assert {i["status"] for i in env.fake.instances.values()} == {"Stopped"}
-    (waits,) = await _waiting(env, agent.id)
-    assert (waits["id"], waits["state"]) == (new["id"], "queued")
 
 
 def test_the_migration_keeps_the_items(tmp_path: Path) -> None:

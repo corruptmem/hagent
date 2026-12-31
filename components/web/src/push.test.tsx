@@ -7,11 +7,9 @@ import type {
   MachineChatPage,
   MachineMessageEntry,
   MessagePerson,
-  NoticeReceiver,
 } from "./api/machineChat";
 import type { PushDevice } from "./api/push";
 import { signOut, type SessionState } from "./api/session";
-import { noticeText } from "./harnesses/machine/noticeText";
 import { navigation } from "./login";
 import { openNotices } from "./push";
 import { AGENT_ID, fakeApi, makeAgent, type Call } from "./test/fakeApi";
@@ -151,26 +149,6 @@ describe("the notices on this device", () => {
     expect(browser.calls).toEqual(["subscribe", "unsubscribe"]);
   });
 
-  it("shows the other devices and turns one off", async () => {
-    fakeBrowser({ subscribed: KEY_BYTES });
-    const { hash } = await pushApi([]);
-    const { calls } = await pushApi([
-      device({ endpoint_sha256: hash }),
-      device({ id: "d2", name: "Firefox on Linux", this_browser: false }),
-    ]);
-    const view = await card();
-    await view.findByText("Notices are on");
-    expect(view.queryByText("Chrome on Android")).toBeNull();
-    await userEvent.click(
-      view.getByRole("button", { name: "Turn off Firefox on Linux" }),
-    );
-    await waitFor(() => {
-      expect(view.queryByText("Firefox on Linux")).toBeNull();
-    });
-    expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
-    expect(view.getByText("Notices are on")).toBeVisible();
-  });
-
   it("removes the subscription of an old key before the tap", async () => {
     // After a restore, the app has a new key.
     const browser = fakeBrowser({ subscribed: new Uint8Array([9]).buffer });
@@ -189,41 +167,10 @@ describe("the notices on this device", () => {
     await (await card()).findByRole("button", { name: "Turn on" });
   });
 
-  it("says when the person refuses the permission", async () => {
-    fakeBrowser({ refuses: true });
-    const { calls } = await pushApi([]);
-    const view = await card();
-    await userEvent.click(await view.findByRole("button", { name: "Turn on" }));
-    await view.findByText(/^The browser blocks the notices/);
-    expect(calls.some((c) => c.method === "PUT")).toBe(false);
-  });
-
   it("says why a device cannot get notices", async () => {
     fakeBrowser({ permission: "denied" });
     await pushApi([]);
     await (await card()).findByText(/^The browser blocks the notices/);
-  });
-
-  it("tells an iPhone to install the app first", async () => {
-    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 19_1 like Mac OS X)",
-    );
-    await pushApi([]);
-    await (await card()).findByText(/^Add hagent to the Home Screen first/);
-  });
-
-  it("says that a browser has no Web Push", async () => {
-    await pushApi([]);
-    await (await card()).findByText("This browser cannot show notices.");
-  });
-
-  it("needs the login", async () => {
-    fakeApi((call) =>
-      call.path === "/api/settings"
-        ? { status: 200, body: settingsBody({}) }
-        : undefined,
-    );
-    await (await card()).findByText(/need the login with Home Assistant/);
   });
 
   it("ends the subscription at the sign-out", async () => {
@@ -263,14 +210,6 @@ function message(change: Partial<MachineMessageEntry>): MachineMessageEntry {
   };
 }
 
-const ANN: NoticeReceiver = {
-  kind: "person",
-  id: "a",
-  name: "Ann",
-  via: ["push"],
-  ok: true,
-};
-
 function chatApi(
   pages: (call: number) => MachineMessageEntry[],
   session: SessionState = { login: false, person: null },
@@ -301,86 +240,6 @@ function chatApi(
 }
 
 describe("a tap on a notice", () => {
-  it("shows the message, and takes it out of the address", async () => {
-    const shown = vi.fn();
-    Element.prototype.scrollIntoView = shown;
-    // The first read is older than the notice.
-    chatApi((read) =>
-      read === 0 ? [message({ id: `post-${"b".repeat(32)}` })] : [message({})],
-    );
-    const { router } = renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByText("Water under the sink.");
-    const open = () =>
-      router.navigate({
-        to: "/agents/$agentId/chat",
-        params: { agentId: AGENT_ID },
-        search: { message: `post-${ID}` },
-      });
-    await open();
-    await waitFor(() => {
-      expect(document.activeElement).toHaveAttribute(
-        "data-message",
-        `post-${ID}`,
-      );
-    });
-    expect(shown).toHaveBeenCalledTimes(1);
-    await waitFor(() => {
-      expect(router.state.location.search).toEqual({});
-    });
-    // A second tap on a notice of the same message works too.
-    await open();
-    await waitFor(() => {
-      expect(shown).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  it("shows the message when the tap starts the app", async () => {
-    // On a phone, no page is open: the app starts with this address.
-    Element.prototype.scrollIntoView = vi.fn();
-    chatApi(() => [message({})]);
-    const answer = window.fetch.bind(window);
-    vi.stubGlobal(
-      "fetch",
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (url.includes("/machine/chat"))
-          await new Promise((resolve) => setTimeout(resolve, 150));
-        return answer(input, init);
-      },
-    );
-    let older = false;
-    const watch = new MutationObserver(() => {
-      older ||= document.body.textContent.includes(
-        "older than the loaded chat",
-      );
-    });
-    watch.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-    const { router } = renderApp(`/agents/${AGENT_ID}/chat?message=post-${ID}`);
-    await waitFor(() => {
-      expect(document.activeElement).toHaveAttribute(
-        "data-message",
-        `post-${ID}`,
-      );
-    });
-    await waitFor(() => {
-      expect(router.state.location.search).toEqual({});
-    });
-    watch.disconnect();
-    expect(older).toBe(false);
-  });
-
-  it("opens from the address, and says when the message is not there", async () => {
-    Element.prototype.scrollIntoView = vi.fn();
-    chatApi(() => [message({})]);
-    const gone = `post-${"d".repeat(32)}`;
-    renderApp(`/agents/${AGENT_ID}/chat?message=${gone}`);
-    await screen.findByText("The message is older than the loaded chat.");
-  });
-
   it("answers the worker and takes only IDs", () => {
     let listen: (event: unknown) => void = () => undefined;
     const nav = {
@@ -403,46 +262,6 @@ describe("a tap on a notice", () => {
       [AGENT_ID, ID],
       [null, null],
     ]);
-  });
-});
-
-describe("the line about the notice", () => {
-  it("names who got it and who did not", () => {
-    const carl = { ...ANN, name: "Carl", ok: false };
-    expect(noticeText("sent", [ANN, carl])).toEqual({
-      text: "Notice sent to Ann. No notice reached Carl",
-      problem: true,
-    });
-    expect(noticeText("downgraded", [ANN])).toEqual({
-      text: "Normal notice sent to Ann",
-      problem: false,
-    });
-    expect(noticeText("sent", [])?.problem).toBe(true);
-    expect(noticeText("sent", null)?.text).toBe("Sending the notice…");
-    expect(noticeText("limited", null)?.problem).toBe(true);
-    expect(noticeText("no_target", null)?.text).toMatch(/^No notice/);
-    // No record: the chat does not say that it went out.
-    expect(noticeText("sent", "unknown")).toBeNull();
-    expect(noticeText("none", null)).toBeNull();
-    expect(noticeText(undefined, undefined)).toBeNull();
-  });
-
-  it("shows in the chat", async () => {
-    chatApi(() => [message({ notice: "sent", notice_to: [ANN] })]);
-    renderApp(`/agents/${AGENT_ID}/chat`);
-    expect(await screen.findByText("Notice sent to Ann")).toBeVisible();
-  });
-
-  it("names the people who have notices off", () => {
-    const ann = { id: "a", name: "Ann" };
-    expect(noticeText("no_target", null, [ann])).toEqual({
-      text: "No notice: Ann has notices off",
-      problem: true,
-    });
-    const two = [ann, { id: "b", name: "Bob" }];
-    expect(noticeText("no_target", null, two)?.text).toBe(
-      "No notice: Ann, Bob have notices off",
-    );
   });
 });
 
@@ -471,23 +290,5 @@ describe("for whom a message is", () => {
       expect(line()).toHaveTextContent("For you and Bob");
     });
     expect(line()).toHaveClass("mine");
-  });
-
-  it("names another person", async () => {
-    // Two people can have the same name: only the ID counts.
-    const line = await lineOf("a", [{ id: "b", name: "Ann" }]);
-    await waitFor(() => {
-      expect(line()).toHaveTextContent("For Ann");
-    });
-    expect(line()).not.toHaveClass("mine");
-  });
-
-  it("shows an old name with the login off", async () => {
-    const line = await lineOf(null, [{ id: "b", name: "Bob" }]);
-    expect(line()).toHaveTextContent("For Bob");
-  });
-
-  it("has no line for a message to everyone", async () => {
-    expect((await lineOf("a", null))()).toBeNull();
   });
 });

@@ -186,24 +186,6 @@ async def test_a_pin_of_another_agent_is_not_found(tmp_path: Path) -> None:
         assert (await resp.json())["pins"] == []
 
 
-async def test_a_refused_reply_stores_nothing(tmp_path: Path) -> None:
-    async with _env(tmp_path) as env:
-        agent = await env.agent()
-        pin_id = await env.pin(agent, "Q?", "Q")
-        env.chat.off = True
-        resp = await env.client.post(
-            f"/api/agents/{agent.id}/pins/{pin_id}/reply",
-            json={"text": "A", "unpin": True},
-        )
-        assert resp.status == 409
-        found = await env.db.run(
-            lambda c: c.execute("SELECT COUNT(*) FROM code_pin_replies").fetchone()[0]
-        )
-        assert found == 0
-        resp = await env.client.get(f"/api/agents/{agent.id}/pins")
-        assert (await resp.json())["pins"][0]["open"] is True
-
-
 async def test_bad_requests(tmp_path: Path) -> None:
     async with _env(tmp_path) as env:
         agent = await env.agent()

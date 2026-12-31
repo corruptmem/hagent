@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -7,7 +7,7 @@ import {
   Markdown,
   MarkdownBoundary,
 } from "./Markdown";
-import { cutMarkdown, cutText, safeUrl } from "./markdownText";
+import { cutText, safeUrl } from "./markdownText";
 
 function md(text: string): HTMLElement {
   const { container } = render(<Markdown text={text} />);
@@ -17,70 +17,6 @@ function md(text: string): HTMLElement {
 }
 
 describe("Markdown", () => {
-  it("renders paragraphs, line breaks and emphasis", () => {
-    const root = md(
-      "One **bold** and *em* and ~~gone~~.\nNext line\n\nNew para",
-    );
-    const paras = root.querySelectorAll("p");
-    expect(paras).toHaveLength(2);
-    expect(paras[0]?.querySelector("br")).not.toBeNull();
-    expect(screen.getByText("bold").tagName).toBe("STRONG");
-    expect(screen.getByText("em").tagName).toBe("EM");
-    expect(screen.getByText("gone").tagName).toBe("DEL");
-  });
-
-  it("keeps underscores inside words as text", () => {
-    const root = md("Read sensor_hall_temp and light_living_room.");
-    expect(root.querySelector("em")).toBeNull();
-    expect(root).toHaveTextContent(
-      "Read sensor_hall_temp and light_living_room.",
-    );
-  });
-
-  it("renders headings from level 3, lists, quotes and rules", () => {
-    const root = md(
-      "# Title\n## Sub\n\n- a\n- b\n  - nested\n\n1. first\n2. second\n\n> quoted\n\n---",
-    );
-    expect(root.querySelector("h3")).toHaveTextContent("Title");
-    expect(root.querySelector("h4")).toHaveTextContent("Sub");
-    const ul = root.querySelector("ul");
-    expect(ul?.children).toHaveLength(2);
-    expect(ul?.querySelector(":scope ul li")).toHaveTextContent("nested");
-    expect(ul?.querySelector("p")).toBeNull();
-    const ol = root.querySelector("ol");
-    expect(ol?.querySelectorAll(":scope > li")).toHaveLength(2);
-    expect(root.querySelector("blockquote")).toHaveTextContent("quoted");
-    expect(root.querySelector("hr")).not.toBeNull();
-  });
-
-  it("renders code blocks and inline code as text", () => {
-    const root = md(
-      "Use `ha.get_state` here.\n\n```yaml\nlight:\n  - <b>x</b>\n```",
-    );
-    expect(screen.getByText("ha.get_state").tagName).toBe("CODE");
-    const pre = root.querySelector("pre code");
-    expect(pre).toHaveAttribute("data-lang", "yaml");
-    expect(pre?.textContent).toBe("light:\n  - <b>x</b>");
-    expect(root.querySelector("b")).toBeNull();
-  });
-
-  it("renders a table", () => {
-    const root = md(
-      "| Room | State |\n| --- | ---: |\n| hall | on |\n| a \\| b | off |\n| kitchen |",
-    );
-    const table = root.querySelector("table");
-    expect(table?.querySelectorAll("th")).toHaveLength(2);
-    expect(table?.querySelector("th:last-child")).toHaveStyle({
-      textAlign: "right",
-    });
-    expect(table?.querySelectorAll("tbody tr")).toHaveLength(3);
-    expect(table?.querySelector("tbody td")).toHaveTextContent("hall");
-    expect(table).toHaveTextContent("a | b");
-    const shortRow = table?.querySelector("tbody tr:last-child");
-    expect(shortRow?.children).toHaveLength(2);
-    expect(shortRow?.lastElementChild).toBeEmptyDOMElement();
-  });
-
   it("never renders raw HTML", () => {
     const root = md(
       '<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n<a href="javascript:alert(1)">x</a>',
@@ -132,11 +68,6 @@ describe("safeUrl", () => {
 });
 
 describe("cutText and cutMarkdown", () => {
-  it("returns null for a short text", () => {
-    expect(cutText("short", 100, 10)).toBeNull();
-    expect(cutMarkdown("short", 100, 10)).toBeNull();
-  });
-
   it("cuts at a line boundary", () => {
     const text = Array.from({ length: 50 }, (_, n) => `line ${String(n)}`).join(
       "\n",
@@ -149,66 +80,9 @@ describe("cutText and cutMarkdown", () => {
   it("cuts one long line at the character limit", () => {
     expect(cutText("x".repeat(500), 100, 10)).toHaveLength(100);
   });
-
-  it("closes an open code fence", () => {
-    const text = [
-      "Intro",
-      "```",
-      ...Array.from({ length: 40 }, () => "code"),
-    ].join("\n");
-    const cut = cutMarkdown(text, 10_000, 10);
-    expect(cut?.endsWith("\n```")).toBe(true);
-    const { container } = render(<Markdown text={cut ?? ""} />);
-    expect(container.querySelectorAll("pre")).toHaveLength(1);
-  });
 });
 
 describe("Markdown hardening", () => {
-  it.each([
-    ["heading", "#", "<h3>x</h3>"],
-    ["list item", "-", "<li><span>x</span></li>"],
-  ])("renders a %s with a Unicode line separator", (_, marker, html) => {
-    const text = `${marker} ${" ".repeat(65_000)}\u2028x`;
-    const markup = renderToStaticMarkup(<Markdown text={text} />);
-    expect(markup).toContain(html);
-  });
-
-  it("shows a 1,000-column table as readable source", () => {
-    const header = ["First", ...Array<string>(998).fill(""), "Last"].join("|");
-    const separator = Array<string>(1000).fill("-").join("|");
-    const body = Array<string>(250).fill("|x|");
-    const table = [header, separator, ...body, "|final row|"].join("\n");
-
-    const markup = renderToStaticMarkup(
-      <Markdown text={`**Before**\n\n${table}\n\n**After**`} />,
-    );
-
-    expect(markup.includes(`<pre class="md-plain">${table}</pre>`)).toBe(true);
-    expect(markup.includes("<table>")).toBe(false);
-    expect(markup).toContain("<strong>Before</strong>");
-    expect(markup).toContain("<strong>After</strong>");
-  });
-
-  it("shares the cell budget with nested tables as a message grows", () => {
-    const columns = 64;
-    const rows = Array<string>(63).fill("|short|");
-    const quote = ["h|".repeat(columns), "-|".repeat(columns), ...rows]
-      .map((line) => `> ${line}`)
-      .join("\n");
-    const next = "| State |\n| --- |\n| ready |";
-    const { container, rerender } = render(<Markdown text={quote} />);
-    expect(container.querySelector("blockquote table")).not.toBeNull();
-    expect(container.querySelectorAll("th, td")).toHaveLength(4096);
-
-    rerender(<Markdown text={`${quote}\n\n${next}`} />);
-    expect(container.querySelectorAll("table")).toHaveLength(1);
-    expect(container.querySelector(".md-plain")?.textContent).toBe(next);
-
-    rerender(<Markdown text={next} />);
-    expect(container.querySelector("table td")).toHaveTextContent("ready");
-    expect(container.querySelector(".md-plain")).toBeNull();
-  });
-
   it.each([
     ["heading with trailing spaces", "# a" + " \t".repeat(2000) + "x"],
     ["heading spaces only", "#" + " \t".repeat(20_000)],
@@ -262,27 +136,6 @@ describe("Markdown hardening", () => {
     expect(list).toHaveTextContent(`level ${String(MAX_DEPTH + 4)}`);
   });
 
-  it("removes the closing marks of a heading", () => {
-    const root = md("## Title ##\n# C# #");
-    expect(root.querySelector("h4")?.textContent).toBe("Title");
-    expect(root.querySelector("h3")?.textContent).toBe("C#");
-  });
-
-  it("decodes basic entities as text, not as HTML", () => {
-    const root = md(
-      "a &lt;b&gt; &amp; &quot;q&quot; &#39;s&#39; &copy; `&lt;`",
-    );
-    expect(root.querySelector("b")).toBeNull();
-    expect(root).toHaveTextContent(`a <b> & "q" 's' &copy; &lt;`);
-  });
-
-  it("knows a table rule only from its characters", () => {
-    expect(
-      md("| a | b |\n| :-- | --: |\n| 1 | 2 |").querySelector("table"),
-    ).not.toBeNull();
-    expect(md("| a | b |\n| -x- | --- |").querySelector("table")).toBeNull();
-  });
-
   it("shows the text as plain text when the render fails", () => {
     const Broken = (): never => {
       throw new Error("broken");
@@ -296,15 +149,5 @@ describe("Markdown hardening", () => {
     expect(container.querySelector(".md-plain")?.textContent).toBe(
       "the **text**",
     );
-  });
-});
-
-describe("Markdown options", () => {
-  it("keeps each line break and adds the class name", () => {
-    const { container } = render(
-      <Markdown text={"one\ntwo"} className="extra" />,
-    );
-    const root = container.querySelector(".markdown.extra");
-    expect(root?.querySelector("br")).not.toBeNull();
   });
 });

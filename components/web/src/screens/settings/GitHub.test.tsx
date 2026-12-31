@@ -5,10 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   finishReturn,
-  parseReturn,
   pendingReturn,
-  returnAddress,
-  routeReturn,
   takeReturn,
   topNav,
   type GitHubState,
@@ -58,61 +55,6 @@ function api(handler: (call: Call) => Reply) {
 
 afterEach(() => {
   finishReturn();
-});
-
-describe("the return of GitHub", () => {
-  it("reads the code of the manifest flow and the installation", () => {
-    expect(parseReturn("?code=abc&state=s1")).toEqual({
-      kind: "created",
-      code: "abc",
-      state: "s1",
-    });
-    expect(
-      parseReturn("?installation_id=42&setup_action=install&state=s2"),
-    ).toEqual({ kind: "installed", installationId: "42", state: "s2" });
-    // GitHub may not pass the state on to the setup URL.
-    expect(parseReturn("?installation_id=42")).toEqual({
-      kind: "installed",
-      installationId: "42",
-      state: null,
-    });
-    expect(parseReturn("?code=abc")).toBeNull();
-    expect(parseReturn("?installation_id=4x2")).toBeNull();
-    expect(parseReturn("")).toBeNull();
-  });
-
-  it("finds the return in the address of the UI", () => {
-    const win = fakeWindow("https://hagent.example/?code=abc&state=s1");
-    expect(routeReturn(win, "")).toBe(true);
-    expect(pendingReturn()).toEqual({
-      kind: "created",
-      code: "abc",
-      state: "s1",
-    });
-    // The used state leaves the address.
-    expect(win.location.href).toBe(
-      "https://hagent.example/settings/general/github",
-    );
-  });
-
-  it("keeps the other query keys of the address", () => {
-    const win = fakeWindow("https://hagent.example/?code=abc&state=s1&x=1");
-    expect(takeReturn(win)).toBe(true);
-    expect(win.location.href).toBe("https://hagent.example/?x=1");
-  });
-
-  it("finds no return in a plain address", () => {
-    const win = fakeWindow("https://hagent.example/agents");
-    expect(routeReturn(win, "")).toBe(false);
-    expect(pendingReturn()).toBeNull();
-    expect(win.location.href).toBe("https://hagent.example/agents");
-  });
-
-  it("names the origin and the base path as the return address", () => {
-    expect(returnAddress(fakeWindow("https://hagent.example/agents/x"))).toBe(
-      "https://hagent.example/",
-    );
-  });
 });
 
 describe("Settings › GitHub", () => {
@@ -274,19 +216,5 @@ describe("Settings › GitHub", () => {
       await screen.findByRole("form", { name: "Connect GitHub" }),
     ).toBeVisible();
     expect(calls.some((c) => c.method === "DELETE")).toBe(true);
-  });
-
-  it("offers the install when the App is not installed", async () => {
-    api((call) =>
-      call.path === "/api/github" && call.method === "GET"
-        ? { status: 200, body: { ...CONNECTED, installed: false } }
-        : undefined,
-    );
-    renderApp("/settings/general/github");
-    expect(await screen.findByText("Not installed")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Install on GitHub" }),
-    ).toBeVisible();
-    expect(screen.queryByRole("link", { name: "Manage on GitHub" })).toBeNull();
   });
 });

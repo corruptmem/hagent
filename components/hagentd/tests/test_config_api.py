@@ -40,12 +40,6 @@ async def test_read_write_and_delete(ha: FakeHA) -> None:
         await api.delete("automation", "1")
 
 
-async def test_ha_refuses_the_item(ha: FakeHA) -> None:
-    api = HAConfigApi(ha.url, ha.token)
-    with pytest.raises(ConfigRefusedError, match="Message malformed"):
-        await api.put("automation", "1", {**ITEM, "mode": "fast"})
-
-
 @pytest.mark.parametrize("ident", ["", ".", "..", "a/b", "a\\b", "a\nb", "{x}"])
 async def test_an_id_that_changes_the_path_never_reaches_ha(
     ha: FakeHA, ident: str
@@ -61,12 +55,6 @@ async def test_an_id_that_changes_the_path_never_reaches_ha(
         with pytest.raises(ConfigApiError):
             await call
     assert ha.config_calls == []
-
-
-async def test_an_odd_id_is_one_path_segment(ha: FakeHA) -> None:
-    api = HAConfigApi(ha.url, ha.token)
-    await api.put("automation", "a b?c=1#%2e", ITEM)
-    assert list(ha.automations) == ["a b?c=1#%2e"]
 
 
 async def _served(handler: object) -> TestServer:

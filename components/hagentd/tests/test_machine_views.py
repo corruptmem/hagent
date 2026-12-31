@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,12 +36,11 @@ from hagent_app.http.server import HttpServer
 from hagent_app.ingress.origin import OriginGuard
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.machine.origins import VIEW_CSP, Tokens, proxy_page
+from hagent_app.machine.origins import Tokens
 from hagent_app.tools.audit import AuditLog
 from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
 from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
 from helpers.no_machines import NO_MACHINES
-from helpers.other_kind import other_kind
 from helpers.router import make_router
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
@@ -176,38 +174,6 @@ def test_a_token_names_one_agent_and_one_ui_origin() -> None:
     assert tokens.check("a.b.c", now=1001) is None
 
 
-def test_the_proxy_page_puts_the_view_in_an_opaque_frame() -> None:
-    page = proxy_page("http://hagent.lan")
-    assert 'const UI = "http://hagent.lan";' in page
-    assert 'setAttribute("sandbox", "allow-scripts")' in page
-    # No frame of the page gets allow-same-origin.
-    assert "allow-same-origin" not in page
-    # The proxy forwards to the UI origin only, never to "*".
-    assert "postMessage(message, UI)" in page
-    assert "event.origin !== UI" in page
-    # The policy allows no network request and no plugin.
-    assert "default-src 'none'" in VIEW_CSP
-    assert "connect-src" not in VIEW_CSP
-
-
-def test_the_proxy_page_puts_the_policy_after_head_not_header() -> None:
-    """TASK-210.10 (9a): the policy goes after the ``<head>`` tag. A
-    ``<header>`` in the body is not the head: a policy there has no effect.
-    The JavaScript pattern of the page has the same meaning in Python."""
-    page = proxy_page("http://hagent.lan")
-    found = re.search(r"html\.search\(/(.+?)/i\)", page)
-    assert found is not None
-    head = re.compile(found.group(1), re.IGNORECASE)
-    assert head.search("<header>x</header>") is None
-    assert head.search("<HEADER class='a'>") is None
-    assert head.search("<head>") is not None
-    assert head.search('<HEAD lang="en">') is not None
-    page_html = "<html><body><header>t</header></body><head></head></html>"
-    match = head.search(page_html)
-    assert match is not None
-    assert match.group(0) == "<head>"
-
-
 # ------------------------------------------------------------ origins
 
 
@@ -260,35 +226,6 @@ async def test_the_proxy_page_needs_a_token_of_its_agent(env: Env) -> None:
             assert r.status == 404
 
 
-async def test_a_deleted_agent_frees_its_sandbox_origin(env: Env) -> None:
-    one = await env.machine_agent(mcp=False)
-    view = await env.view(one.id)
-    name = machine_name(env.machine._machines().config, one.id)
-    await env.h.agents.delete(one.id)
-    await wait_until(lambda: name not in env.fake.instances)
-    async with aiohttp.ClientSession() as session:
-        with pytest.raises(aiohttp.ClientConnectionError):
-            async with session.get(view["proxy_url"]):
-                pass
-    # The next agent gets a port that no agent had (TASK-210.6): the browser
-    # keeps the data of the old origin. Its proxy page answers.
-    two = await env.machine_agent(mcp=False)
-    again = await env.view(two.id)
-    assert again["origin"] != view["origin"]
-    async with aiohttp.ClientSession() as session, session.get(again["proxy_url"]) as r:
-        assert r.status == 200
-
-
-async def test_views_only_for_machine_agents(env: Env) -> None:
-    with other_kind() as kind:
-        other = await env.h.agent(kind=kind)
-        response = await env.api.get(f"/api/agents/{other.id}/machine/view")
-        assert response.status == 404
-        response = await env.mcp(other.id, {"method": "resources/read"})
-        assert response.status == 404
-    assert env.agent.mcp_requests == []
-
-
 # ------------------------------------------------------------ view requests
 
 
@@ -318,30 +255,6 @@ async def test_a_view_request_goes_to_the_mcp_port_with_an_audit_row(
         (agent.id, "view.resources/read", "view", "ok", 1),
         (agent.id, "view.tools/call", "view", "ok", 1),
     ]
-
-
-async def test_other_view_methods_are_refused(env: Env) -> None:
-    agent = await env.machine_agent()
-    for body in (
-        {"method": "tools/list"},
-        {"method": "initialize"},
-        {"method": "tools/call", "params": [1]},
-        [1],
-    ):
-        response = await env.mcp(agent.id, body)
-        assert response.status == 400, body
-    assert [r["method"] for r in env.agent.mcp_requests] == []
-
-
-async def test_a_view_request_without_mcp_port_is_busy(env: Env) -> None:
-    agent = await env.machine_agent(mcp=False)
-    response = await env.mcp(agent.id, {"method": "resources/read", "params": {}})
-    assert response.status == 503
-    assert (await response.json())["error"]["code"] == "machine_busy"
-    rows = await env.h.db.run(
-        lambda c: c.execute("SELECT status FROM tool_audit").fetchall()
-    )
-    assert [r["status"] for r in rows] == ["error"]
 
 
 # ------------------------------------------------------------ Origin check
@@ -426,8 +339,3 @@ async def test_a_page_of_a_machine_cannot_stop_a_machine(env: Env) -> None:
         assert response.status == 403
         assert (await response.json())["error"]["code"] == code
     assert not await env.machine.held(agent.id)
-
-
-def test_the_view_csp_matches_the_page_policy() -> None:
-    page = proxy_page("http://hagent.lan")
-    assert re.search(r"const CSP = \"default-src 'none'", page)

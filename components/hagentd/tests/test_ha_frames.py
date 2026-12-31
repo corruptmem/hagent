@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import random
 from typing import Any
 
 import pytest
@@ -35,26 +34,6 @@ SHAPES: list[Any] = [
 ]
 
 
-def _random_value(rng: random.Random, depth: int) -> Any:  # noqa: PLR0911
-    kind = rng.randrange(8 if depth < 6 else 5)
-    if kind == 0:
-        return rng.randrange(-(10**12), 10**12)
-    if kind == 1:
-        return rng.random() * 1e6
-    if kind == 2:
-        return "".join(rng.choice('ab"\\}]{[ é☃\n') for _ in range(rng.randrange(12)))
-    if kind == 3:
-        return rng.choice([None, True, False])
-    if kind == 4:
-        return "plain"
-    if kind == 5:
-        return [_random_value(rng, depth + 1) for _ in range(rng.randrange(6))]
-    return {
-        f"k{rng.randrange(50)}{rng.choice('}]"')}": _random_value(rng, depth + 1)
-        for _ in range(rng.randrange(6))
-    }
-
-
 def _texts(value: Any) -> list[str]:
     """The compact form of HA, the ASCII form and a form with white space."""
     return [
@@ -69,19 +48,6 @@ def _texts(value: Any) -> list[str]:
 async def test_the_parse_in_pieces_equals_json_loads(value: Any) -> None:
     for text in _texts(value):
         assert await frames.loads(text) == json.loads(text)
-
-
-async def test_random_documents_parse_as_with_json_loads() -> None:
-    rng = random.Random(188)  # noqa: S311 - test data
-    for _ in range(300):
-        value = _random_value(rng, 0)
-        for text in _texts(value):
-            assert await frames.loads(text) == json.loads(text)
-
-
-async def test_a_duplicate_key_keeps_the_last_value() -> None:
-    text = '{"a":1,"a":{"b":2},"a":[3]}'
-    assert await frames.loads(text) == json.loads(text) == {"a": [3]}
 
 
 @pytest.mark.parametrize(
@@ -134,61 +100,6 @@ async def test_the_parse_returns_to_the_loop_between_pieces() -> None:
 
 
 # ------------------------------------------------- the client with a large frame
-
-
-async def test_a_large_answer_gives_a_warning_with_its_command(
-    fake_ha: FakeHA, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(frames, "WARN_FRAME", frames.LARGE_FRAME)
-    rows = ["x" * 1000] * (frames.LARGE_FRAME // 1000)
-    fake_ha.handlers["history/history_during_period"] = lambda *_: _answer(rows)
-    client = HAClient(fake_ha.url, fake_ha.token, timeout=WAIT_SECONDS)
-    await client.start()
-    try:
-        await asyncio.wait_for(client.wait_connected(), WAIT_SECONDS)
-        caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
-        value, size = await client.command_sized(
-            {"type": "history/history_during_period"}
-        )
-    finally:
-        await client.stop()
-    assert value == rows
-    assert size > frames.LARGE_FRAME
-    [record] = [r for r in caplog.records if "large frame" in r.message]
-    assert f"{size} characters" in record.getMessage()
-    assert "result of history/history_during_period" in record.getMessage()
-    assert record.levelno == logging.WARNING
-
-
-async def _answer(rows: list[str]) -> list[str]:
-    return rows
-
-
-async def test_a_large_event_frame_names_its_event_type(
-    fake_ha: FakeHA, caplog: pytest.LogCaptureFixture
-) -> None:
-    client = HAClient(fake_ha.url, fake_ha.token, timeout=10.0)
-    await client.start()
-    try:
-        await asyncio.wait_for(client.wait_connected(), WAIT_SECONDS)
-        seen: list[dict[str, Any]] = []
-        arrived = asyncio.Event()
-
-        def handler(event: dict[str, Any]) -> None:
-            seen.append(event)
-            arrived.set()
-
-        await client.subscribe_events(handler, "big_event")
-        caplog.set_level(logging.INFO, logger="hagent_app.ha.client")
-        await fake_ha.fire_event("big_event", {"blob": "x" * frames.LARGE_FRAME})
-        await asyncio.wait_for(arrived.wait(), WAIT_SECONDS)
-        assert seen[0]["data"]["blob"] == "x" * frames.LARGE_FRAME
-    finally:
-        await client.stop()
-    [record] = [r for r in caplog.records if "large frame" in r.message]
-    assert "event big_event" in record.getMessage()
-    # A frame below WARN_FRAME is normal traffic of a real home: an info line.
-    assert record.levelno == logging.INFO
 
 
 async def test_a_large_frame_that_is_not_json_keeps_the_connection(

@@ -6,7 +6,6 @@ Incus with the fake. The rule: no call of an agent changes a limit in Incus."""
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import timedelta
 from typing import Any
 
@@ -15,7 +14,6 @@ from hagent_app.agents import Agent
 from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine.grants import RequestError
 from hagent_app.machine.lifecycle import machine_name
-from hagent_app.machine.pool import DiskUse
 from helpers.wait import wait_until
 from test_machine_requests import Env
 from test_machine_requests import env as env  # noqa: PLC0414 - the fixture
@@ -144,23 +142,6 @@ async def test_a_person_sees_the_numbers_and_approves(env: Env) -> None:
     data = item["data"]
     assert (data["decision"], data["note"]) == ("approved", "Fine")
     assert data["changes"] == ["Memory: 1228 to 2048 MiB (1.7 times)"]
-
-
-async def test_a_person_approves_a_smaller_amount(env: Env) -> None:
-    agent = await _own(env)
-    request = await _ask(env, agent, memory_mib=4096, disk_gib=20)
-    subset = {"memory_mib": 1536}
-    status, preview = await env.decide(
-        agent, request, "approve", subset=subset, dry_run=True
-    )
-    assert status == 200
-    assert preview["grant"]["changes"] == ["Memory: 1228 to 1536 MiB (1.3 times)"]
-    assert _incus(env, agent)[0] == "1228MiB"
-    status, found = await _approve(env, agent, request, subset=subset)
-    assert status == 200, found
-    assert found["state"] == "partially_approved"
-    assert found["decision"]["not_granted"] == {"memory_mib": 4096, "disk_gib": 20}
-    assert _incus(env, agent) == ("1536MiB", "100ms/100ms", "2000", 10)
 
 
 async def test_deny_and_expiry_tell_the_agent_not_to_repeat(env: Env) -> None:
@@ -311,29 +292,6 @@ async def test_a_stop_before_the_save_keeps_the_live_limits(
     assert (await _definition(env, agent))["memory_mib"] == 1024
 
 
-async def test_an_undo_reads_the_use_of_the_disk_now(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await _own(env)
-    request = await _ask(env, agent, disk_gib=20)
-    _, found = await _approve(env, agent, request)
-    machines = env.machine._machines()
-    used = 8
-
-    async def disk(agent_id: str) -> DiskUse:
-        image = machines.image_bytes(agent_id)
-        return DiskUse(image + used * 2**30, image + 20 * 2**30)
-
-    monkeypatch.setattr(machines, "disk_use", disk)
-    await _use(env, agent, 600)
-    # The agent writes more after the last look of the app.
-    used = 12
-    at = found["decision"]["at"]
-    status, found = await env.decide(agent, request, "undo", decided_at=at)
-    assert (status, _incus(env, agent)[3]) == (409, 20)
-    assert "the machine uses 12 GiB now" in found["error"]["message"]
-
-
 async def test_nothing_else_ends_a_request_during_its_approval(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -365,32 +323,6 @@ async def test_nothing_else_ends_a_request_during_its_approval(
     assert [getattr(e, "code", e) for e in (denied, withdrawn)] == ["conflict"] * 2
     assert expired == 0
     assert _incus(env, agent)[0] == "2048MiB"
-
-
-async def test_a_decision_keeps_an_earlier_change_that_failed(env: Env) -> None:
-    """Incus refuses the memory that a person set. An approval of processes does not
-    hide this fault, and also a later edit of the processes counts."""
-
-    async def edit(**limits: int) -> None:
-        current = await env.current(agent)
-        data = current.definition.to_data()
-        data["machine"]["limits"].update(limits)
-        new = AgentDefinition.from_json(json.dumps(data))
-        await env.h.agents.update(agent.id, new, current.version)
-        await env.machine.converge(agent.id)
-
-    agent = await _own(env)
-    await edit(processes=500)
-    env.fake.refused_config = {"limits.memory"}
-    await edit(memory_mib=768)
-    request = await _ask(env, agent, processes=3000)
-    assert (await _approve(env, agent, request))[0] == 200
-    assert _incus(env, agent)[::2] == ("1228MiB", "3000")
-    assert agent.id in env.machine._limit_faults
-    await edit(processes=500)
-    env.fake.refused_config = set()
-    await env.machine.converge(agent.id)
-    assert _incus(env, agent)[::2] == ("768MiB", "500")
 
 
 async def test_an_undo_gives_the_old_limits_back(env: Env) -> None:

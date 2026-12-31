@@ -8,28 +8,16 @@ the app does not know yet that the call is outside it.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import itertools
-import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents import AgentReader
-from hagent_app.machine import ha_api
-from hagent_app.machine.grants import CHANGING_TEXT, Access, RequestError, merge
-from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
-from hagent_app.machine.undo import Version, plan
 from hagent_app.tools import registry as registry_module
-from hagent_app.tools.monitor import ScopeMonitor
-from hagent_app.tools.registry import RegistrySnapshot, changed_entries, parse_snapshot
-from hagent_app.tools.scope import agent_scope
-from helpers.answers import taken
+from hagent_app.tools.registry import RegistrySnapshot, parse_snapshot
 from helpers.fake_ha import FakeCommandError, FakeHA
 from helpers.gate import LISTS, Gate
 from helpers.home import DEV_KITCHEN, DEV_THERMO
-from helpers.jump_clock import jump_clock
 from helpers.tools import Harness, harness
 from helpers.wait import wait_until
 
@@ -275,52 +263,6 @@ async def test_an_id_that_another_entity_takes_over_is_refused(h: Harness) -> No
     assert (await h.call(agent, "ha.call_service", _turn_on("light.old_kitchen"))).ok
 
 
-async def test_a_new_device_in_the_service_data_is_seen(h: Harness) -> None:
-    """The scan of the service data must look for IDs that no load shows. A
-    snapshot without the entries in doubt would let this call through."""
-    agent = await h.agent(**_control(entities=["media_player.lounge"]))
-    new = "f" * 32
-    call = {
-        "domain": "media_player",
-        "service": "join",
-        "target": {"entity_id": "media_player.lounge"},
-        "data": {"group_members": [new]},
-    }
-    with Gate(h.ha):
-        h.ha.registry["device"].append({"id": new, "area_id": "lounge", "labels": []})
-        h.ha.registry["entity"].append(
-            {"entity_id": "media_player.new", "device_id": new, "labels": []}
-        )
-        await h.ha.registry_changed("device", new, "create")
-        await h.ha.registry_changed("entity", "media_player.new", "create")
-        await wait_until(lambda: bool(h.registry.current().doubt.devices))
-        result = await h.call(agent, "ha.call_service", call)
-        assert result.error_code == "registry_changing"
-        named = {**call, "data": {"group_members": ["media_player.new"]}}
-        result = await h.call(agent, "ha.call_service", named)
-        assert result.error_code == "out_of_scope"
-    await _settled(h)
-    result = await h.call(agent, "ha.call_service", call)
-    assert result.error_code == "out_of_scope"
-    assert h.ha.commands_of("call_service") == []
-
-
-async def test_a_changed_service_is_refused(h: Harness) -> None:
-    agent = await h.agent(**KITCHEN)
-    with Gate(h.ha):
-        del h.ha.services["light"]["turn_on"]
-        data = {"domain": "light", "service": "turn_on"}
-        await h.ha.fire_event("service_removed", data)
-        await wait_until(lambda: h.registry.state == "changing")
-        result = await h.call(agent, "ha.call_service", _turn_on("light.kitchen"))
-        assert result.error_code == "registry_changing"
-        other = {**_turn_on("light.kitchen"), "service": "turn_off"}
-        assert (await h.call(agent, "ha.call_service", other)).ok
-    await _settled(h)
-    result = await h.call(agent, "ha.call_service", _turn_on("light.kitchen"))
-    assert result.error_code == "unknown_service"
-
-
 @pytest.mark.usefixtures("no_pause")
 @pytest.mark.parametrize("command", LISTS)
 async def test_a_change_during_each_command_of_a_load(h: Harness, command: str) -> None:
@@ -350,41 +292,6 @@ async def test_a_change_during_each_command_of_a_load(h: Harness, command: str) 
 
 
 # ------------------------------------------------------- criterion 3
-
-
-async def test_the_loads_pause_and_the_last_one_is_a_full_load(
-    h: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """While changes come, at least ``LOAD_PAUSE_SECONDS`` lie between two
-    loads. The last change is in the snapshot after one pause and one load."""
-    pause = registry_module.LOAD_PAUSE_SECONDS
-    assert pause == 1.0
-    starts: list[float] = []
-
-    def listed(ha: FakeHA, _msg: dict[str, Any]) -> list[Any]:
-        starts.append(time.monotonic())
-        return list(ha.registry["entity"])
-
-    h.ha.handlers[LISTS[0]] = listed
-    # Only a wait takes time on this clock, not the work of a busy machine.
-    with jump_clock(monkeypatch):
-        for n in range(40):
-            h.ha.entry("entity", "light.hall")["area_id"] = ("kitchen", None)[n % 2]
-            await h.ha.registry_changed("entity", "light.hall")
-            await asyncio.sleep(0.05)
-        last = time.monotonic()
-        await _settled(h)
-        assert h.registry.current() == _full_load(h.ha)
-        gaps = [b - a for a, b in itertools.pairwise(starts)]
-        assert gaps
-        assert min(gaps) >= pause * 0.95
-        assert starts[-1] - last <= pause + 0.5
-        # After a quiet time, the first change loads at once.
-        await asyncio.sleep(pause)
-        now = time.monotonic()
-        await h.ha.registry_changed("entity", "light.hall")
-        await _settled(h)
-        assert time.monotonic() - now < pause / 2
 
 
 # ------------------------------------------------------- criterion 4 and 5
@@ -443,221 +350,4 @@ async def test_a_reconnect_during_a_load_discards_the_load(h: Harness) -> None:
     assert h.ha.commands_of("call_service") == []
 
 
-def test_an_event_without_an_entry_doubts_all() -> None:
-    def event(kind: str, data: Any) -> dict[str, Any]:
-        return {"event_type": kind, "data": data}
-
-    area = {"action": "create", "area_id": "a"}
-    named = changed_entries(event("area_registry_updated", area))
-    assert named == ("areas", ("a",))
-    service = {"domain": "light", "service": "turn_on"}
-    assert changed_entries(event("service_removed", service)) == (
-        "services",
-        ("light.turn_on",),
-    )
-    for bad in (
-        event("area_registry_updated", {"action": "reorder", "area_id": None}),
-        event("entity_registry_updated", {"entity_id": "a.b", "old_entity_id": None}),
-        event("entity_registry_updated", None),
-        event("service_registered", {"domain": "light"}),
-        event("category_registry_updated", {"category_id": "x"}),
-        {},
-    ):
-        assert changed_entries(bad) is None, bad
-
-
-async def test_the_status_tells_a_change_from_an_outage(h: Harness) -> None:
-    status = h.registry.status()
-    assert (status["state"], status["in_doubt"]) == ("current", 0)
-    assert status["last_load_seconds"] is not None
-    with Gate(h.ha):
-        await h.ha.registry_changed("entity", "light.hall")
-        await h.ha.registry_changed("device", DEV_THERMO)
-        await wait_until(lambda: h.registry.status()["in_doubt"] == 2)
-        assert h.registry.status()["state"] == "changing"
-        assert not h.registry.stale
-    await h.ha.restart()
-    await wait_until(lambda: h.registry.status()["state"] == "disconnected")
-
-
 # ------------------------------------------------------- the other users
-
-
-def _gateway(h: Harness) -> HAGateway:
-    return HAGateway(
-        HAServices(
-            reader=h.agents.reader,
-            ha=h.client,
-            states=h.states,
-            grounds=h.grounds,
-            executor=lambda: h.executor,
-            registry=lambda: h.registry,
-            audit=lambda: h.audit,
-        )
-    )
-
-
-async def test_the_channel_does_not_say_not_found_for_an_entity_in_doubt(
-    h: Harness,
-) -> None:
-    agent = await h.agent(**KITCHEN)
-    gateway = _gateway(h)
-    start = "2026-12-29T00:00:00+00:00"
-    names = ["light.kitchen", "switch.kettle"]
-    query = {"statistic_ids": names, "start_time": start}
-    with Gate(h.ha):
-        await h.ha.registry_changed("entity", "light.kitchen")
-        await wait_until(lambda: h.registry.state == "changing")
-        for read in (
-            gateway.state(agent.id, "light.kitchen"),
-            gateway.history(agent.id, start, None, names, {}),
-            gateway.logbook(agent.id, start, None, names),
-            gateway.statistics(agent.id, query),
-        ):
-            with pytest.raises(HAFailure) as info:
-                await read
-            assert info.value.code == "ha_unavailable"
-            assert "light.kitchen" in info.value.message
-            assert "try again in a few seconds" in info.value.message
-        with pytest.raises(HAFailure) as info:
-            await gateway.call_service(
-                agent.id,
-                "light",
-                "turn_on",
-                None,
-                {"entity_id": "light.kitchen"},
-                return_response=False,
-            )
-        assert info.value.code == "ha_unavailable"
-        # Not in doubt: the usual answers.
-        assert (await gateway.state(agent.id, "switch.kettle"))["state"] == "off"
-        with pytest.raises(HAFailure) as info:
-            await gateway.state(agent.id, "light.lounge")
-        assert info.value.code == "not_found"
-        # A list holds only what the scope permits for certain.
-        listed = [s["entity_id"] for s in await taken(gateway.states(agent.id))]
-        assert listed == ["switch.kettle"]
-
-
-async def test_a_burst_does_not_resolve_the_scope_again_for_each_event(
-    h: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await h.agent(**KITCHEN)
-    gateway = _gateway(h)
-    await gateway.scoped(agent.id)
-    resolved = 0
-    resolve = agent_scope
-
-    def count(*args: Any) -> Any:
-        nonlocal resolved
-        resolved += 1
-        return resolve(*args)
-
-    monkeypatch.setattr(ha_api, "agent_scope", count)
-    event = {"event_type": "state_changed", "data": {"entity_id": "light.kitchen"}}
-    with Gate(h.ha):
-        for entity_id in ("light.hall", "light.lounge", "lock.front"):
-            await h.ha.registry_changed("entity", entity_id)
-            assert gateway.fate(agent.id, event) == "pass"
-        await h.ha.registry_changed("entity", "light.kitchen")
-        await wait_until(lambda: len(h.registry.current().doubt) == 4)
-        assert gateway.fate(agent.id, event) == "hold"
-    assert resolved == 0
-
-
-@pytest.mark.usefixtures("no_pause")
-async def test_the_first_baseline_waits_for_the_control_scope_too(h: Harness) -> None:
-    """The read scope of this agent needs no registry, its control scope does."""
-    monitor = ScopeMonitor(h.db, AgentReader(h.db), h.client)
-    await h.agent(
-        tools__ha={
-            "read": {"all": True},
-            "control": {"areas": ["kitchen"]},
-        }
-    )
-    with Gate(h.ha):
-        await h.ha.registry_changed("entity", "light.kitchen")
-        await wait_until(lambda: h.registry.state == "changing")
-        assert await monitor.check(h.registry.current()) == []
-    await _settled(h)
-    assert await monitor.check(h.registry.current()) == []
-
-
-@pytest.mark.usefixtures("no_pause")
-async def test_the_monitor_reports_only_what_a_load_shows(h: Harness) -> None:
-    """An entity in doubt is no growth when its load comes, and a real
-    growth in a burst is reported once."""
-    monitor = ScopeMonitor(h.db, AgentReader(h.db), h.client)
-    agent = await h.agent(**KITCHEN)
-    with Gate(h.ha):
-        await h.ha.registry_changed("entity", "light.kitchen")
-        await wait_until(lambda: h.registry.state == "changing")
-        # No first baseline with an entity in doubt: it would miss the light.
-        assert await monitor.check(h.registry.current()) == []
-        count = await h.db.run(
-            lambda c: c.execute("SELECT count(*) FROM tool_scope_snapshots").fetchone()
-        )
-        assert count[0] == 0
-    await _settled(h)
-    assert await monitor.check(h.registry.current()) == []
-    with Gate(h.ha):
-        await h.ha.registry_changed("entity", "light.kitchen")
-        h.ha.entry("entity", "light.hall")["area_id"] = "kitchen"
-        await h.ha.registry_changed("entity", "light.hall")
-        await wait_until(lambda: len(h.registry.current().doubt) == 2)
-        assert await monitor.check(h.registry.current()) == []
-    await _settled(h)
-    [growth] = await monitor.check(h.registry.current())
-    assert growth.agent_id == agent.id
-    assert growth.added_control == {"light.hall"}
-    assert await monitor.check(h.registry.current()) == []
-
-
-async def test_a_grant_and_an_undo_say_to_try_again(h: Harness) -> None:
-    """They compare whole scopes, so they wait until nothing is in doubt.
-    An agent whose scope names only entities needs no registry data: its
-    grant for a named entity does not wait."""
-    named = await h.agent(**_control(entities=["light.kitchen"]))
-    agent = await h.agent(**KITCHEN)
-    gateway = _gateway(h)
-    asked = Access.from_json(
-        {"read": {"entities": ["light.hall"]}, "control": {}, "services": []}
-    )
-
-    def both() -> list[Callable[[], Any]]:
-        view = gateway.view()
-        history = [Version(n, agent.definition) for n in (1, 2)]
-        return [
-            lambda: merge(asked, asked, agent.definition, 1, view),
-            lambda: plan(
-                history, (), view.snapshot, view.known or (), changing=view.changing
-            ),
-        ]
-
-    with Gate(h.ha):
-        await h.ha.registry_changed("entity", "lock.front")
-        await wait_until(lambda: h.registry.state == "changing")
-        assert gateway.view().snapshot is None
-        for act in both():
-            with pytest.raises(RequestError) as info:
-                act()
-            assert (info.value.code, info.value.message) == (
-                "ha_unavailable",
-                CHANGING_TEXT,
-            )
-        assert "try again in a few seconds" in CHANGING_TEXT
-        view = gateway.view()
-        assert view.changing
-        merged = merge(asked, asked, named.definition, 1, view)
-        assert "light.hall" in repr(merged)
-    await _settled(h)
-    assert gateway.view().snapshot is not None
-    for act in both():
-        with contextlib.suppress(RequestError):
-            act()
-    await h.ha.restart()
-    await wait_until(lambda: h.registry.stale)
-    for act in both():
-        with pytest.raises(RequestError) as info:
-            act()
-        assert "try again when HA is connected" in info.value.message

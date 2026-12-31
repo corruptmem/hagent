@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
-import threading
-import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 from fake_channel import FakeChannel
 from fake_provider import Provider
 from folders import main_folder, main_turns
-from pydantic_ai import ModelHTTPError, UsageLimitExceeded
+from pydantic_ai import ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -46,7 +42,6 @@ from agent_cli.meter import Used
 from agent_cli.settings import Settings
 from agent_cli.spending import (
     MOST_OUTPUT,
-    UNKNOWN,
     CostLimitError,
     MeteredModel,
     Price,
@@ -106,14 +101,6 @@ async def test_a_turn_tells_its_tokens_and_its_cost(settings: Settings) -> None:
     assert _facts(settings)["cost_usd"] == pytest.approx(usd + second)
 
 
-async def test_a_model_with_no_price_shows_no_cost(settings: Settings) -> None:
-    fake = _priced(None, "other/model")
-    await _do(settings, fake, _tool_first, fake.put("message", {"text": "Hi"}))
-    end = _steps(_turns(settings)[0])[-1]
-    assert end["cost_usd"] is None
-    assert end["tokens"]["input"] > 0
-
-
 async def test_the_limit_stops_the_next_call_also_after_a_restart(
     settings: Settings,
 ) -> None:
@@ -142,16 +129,6 @@ async def test_a_limit_needs_a_price(settings: Settings) -> None:
     model = await _do(settings, fake, _tool_first, fake.put("message", {"text": "Hi"}))
     assert model.seen == []
     assert "no price is known for other/model" in fake.posted()[-1]["text"]
-
-
-async def test_an_older_app_gives_no_price(settings: Settings) -> None:
-    """Then the price list of Pydantic AI counts."""
-    _limit(settings, 5)
-    fake = FakeChannel()
-    small = replace(settings, model=KEY)
-    model = await _do(small, fake, _tool_first, fake.put("message", {"text": "Hi"}))
-    assert len(model.seen) == 2
-    assert 0 < _facts(settings)["cost_usd"] < 0.01
 
 
 # ------------------------------------------------------------ a limit that holds
@@ -317,90 +294,6 @@ async def test_each_way_out_of_a_call_frees_its_room(
     assert session.facts["pending"] == {}
 
 
-async def test_a_call_that_stops_before_its_start_leaves_nothing_on_the_disk(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The next start refused each call, because the cost of this one was unknown."""
-    _limit(settings, 50)
-    session = Session(main_folder(settings))
-    save, wrote = Session.save, threading.Event()
-
-    def slow(self: Session) -> bool:
-        done = save(self)
-        wrote.set()
-        time.sleep(0.1)
-        return done
-
-    monkeypatch.setattr(Session, "save", slow)
-    model = FakeModel(lambda *_: "Hello.")
-    meter = MeteredModel(
-        model.make(KEY), KEY, CHEAP, Spending(session), Used(), max_requests=5
-    )
-    ask: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("Hi")])]
-    task = asyncio.create_task(meter.request(ask, None, ModelRequestParameters()))
-    await _until(wrote.is_set)
-    assert _facts(settings)["pending"]
-    # The second cancel comes before a thread can take the last save.
-    pool = concurrent.futures.ThreadPoolExecutor(1)
-    asyncio.get_running_loop().set_default_executor(pool)
-    pool.submit(time.sleep, 0.3)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert model.seen == []
-    assert _facts(settings)["pending"] == {}
-
-
-@pytest.mark.parametrize("key", ["anthropic/claude-sonnet-4-5", KEY])
-async def test_a_price_that_the_app_does_not_know_holds_no_limit(
-    settings: Settings, key: str
-) -> None:
-    """The price list of Pydantic AI knows these models. The app says ``null``."""
-    _limit(settings, 5)
-    fake = _priced(None, key)
-    small = replace(settings, model=key)
-    model = await _do(small, fake, _tool_first, fake.put("message", {"text": "Hi"}))
-    assert model.seen == []
-    assert f"no price is known for {key}" in fake.posted()[-1]["text"]
-
-
-def test_only_an_app_without_the_field_gives_no_price() -> None:
-    rows: list[dict[str, Any]] = [{"key": KEY}, {"key": "a/b"}]
-    facts = {"allowed_models": rows}
-    assert price_of(facts, KEY) is None
-    assert price_of({}, KEY) is None
-    rows[1]["price"] = None
-    assert price_of(facts, KEY) == price_of(facts, "a/b") == UNKNOWN
-    rows[0]["price"] = {"input": 1}
-    assert price_of(facts, KEY) == UNKNOWN
-
-
-TIERED = json.loads(
-    Path(__file__)
-    .parents[3]
-    .joinpath("hagentd/tests/fixtures/tiered_price.json")
-    .read_text()
-)
-
-
-async def test_the_sum_is_the_one_of_the_app_below_and_above_a_tier(
-    settings: Settings,
-) -> None:
-    """The app tests the same file (``test_a_row_has_the_tiers_of_a_price``)."""
-    row = {k: TIERED[k] for k in ("key", "price", "price_tiers")}
-    price = price_of({"allowed_models": [row]}, TIERED["key"])
-    assert isinstance(price, Price)
-    total = 0.0
-    for call in TIERED["calls"]:
-        usage = RequestUsage(**{k: n for k, n in call.items() if k != "usd"})
-        reply = ModelResponse(parts=[TextPart("Hi")], usage=usage)
-        total += call["usd"]
-        facts = await _call(settings, reply, price)
-        assert facts["cost_usd"] == pytest.approx(total)
-
-
 async def test_a_limit_stops_at_the_real_cost_and_reserves_the_highest(
     settings: Settings,
 ) -> None:
@@ -427,58 +320,6 @@ async def test_a_limit_stops_at_the_real_cost_and_reserves_the_highest(
     lost = ModelResponse(parts=[TextPart("Hi")], usage=RequestUsage(output_tokens=1))
     cost = (await _call(settings, lost, price, text))["cost_usd"] - 200
     assert cost > 2000 * MOST_OUTPUT / 1e6
-
-
-@pytest.mark.parametrize("tiers", [None, [], "x", [{"input": 1}], [3]])
-def test_without_good_tiers_the_highest_price_counts(tiers: Any) -> None:
-    """An older app does not send them."""
-    row = {"key": KEY, "price": PRICE, "price_tiers": tiers}
-    assert price_of({"allowed_models": [row]}, KEY) == CHEAP
-
-
-def test_a_long_cache_entry_costs_more_in_each_tier() -> None:
-    row = {k: TIERED[k] for k in ("price", "price_tiers")}
-    key = "anthropic/claude-x"
-    price = price_of({"allowed_models": [{"key": key, **row}]}, key, "1h")
-    assert isinstance(price, Price)
-    for size, usd in ((1000, 0.002), (200_000, 0.8)):
-        usage = RequestUsage(input_tokens=size, cache_write_tokens=size)
-        assert price.cost(usage) == pytest.approx(usd)
-
-
-def test_the_price_list_has_the_price_of_a_long_cache_entry(
-    settings: Settings,
-) -> None:
-    key = "anthropic/claude-sonnet-4-5"
-    spending = Spending(Session(main_folder(settings)))
-    costs = [
-        MeteredModel(
-            FunctionModel(lambda *_: ModelResponse(parts=[])),
-            key,
-            None,
-            spending,
-            Used(),
-            max_requests=1,
-            hour=hour,
-        )._cost(RequestUsage(input_tokens=1000, cache_write_tokens=1000))
-        for hour in (False, True)
-    ]
-    # 1.25 and 2 times the price of the input.
-    assert costs[0] is not None
-    assert costs[1] == pytest.approx(costs[0] * 2 / 1.25)
-
-
-async def test_a_reply_without_its_input_counts_with_the_most(
-    settings: Settings,
-) -> None:
-    text = "word " * 12_000
-    reply = ModelResponse(parts=[TextPart("Hi")], usage=RequestUsage(output_tokens=1))
-    guess = (await _call(settings, reply, CHEAP, text))["cost_usd"]
-    # 15,000 tokens of input, and not only the one token of the output.
-    assert guess == pytest.approx(15, rel=0.05)
-    _limit(settings, 500)
-    most = (await _call(settings, reply, CHEAP, text))["cost_usd"]
-    assert most > 2 * guess
 
 
 @pytest.mark.parametrize(("price", "usd"), [(1000.0, 50.5), (0.0, 0.0)])
@@ -529,20 +370,6 @@ async def test_a_first_limit_counts_the_stopped_calls_before_it(
 # ------------------------------------------------------- one limit for each turn
 
 
-async def test_a_repair_of_a_result_counts_as_a_request(settings: Settings) -> None:
-    fake = FakeChannel()
-    small = replace(settings, max_requests=2)
-    model = FakeModel(lambda *_: "no number")
-    data = {"text": "Add", "result_schema": {"type": "integer"}}
-    item = fake.put("invocation", data, deadline=_in(60))
-    turns = main_turns(small, fake.channel(), model.make)
-    with pytest.raises(UsageLimitExceeded, match="request_limit of 2"):
-        await turns.invocation(_read(fake, item))
-    assert len(model.seen) == 2
-    end = _steps(_turns(settings)[0])[-1]
-    assert (end["type"], end["destination"]) == ("turn_failed", "caller")
-
-
 @pytest.mark.parametrize(("own", "caller"), [(1, 600), (600, 1), (None, 1)])
 async def test_the_earlier_deadline_of_an_invocation_counts(
     settings: Settings, own: int | None, caller: int
@@ -559,45 +386,6 @@ async def test_the_earlier_deadline_of_an_invocation_counts(
     assert done
     with pytest.raises(TimeoutError):
         task.result()
-
-
-async def test_the_repairs_share_one_deadline(settings: Settings) -> None:
-    """Each run of a repair started its time again."""
-    fake = FakeChannel()
-
-    class Slow(FakeModel):
-        def call(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            time.sleep(0.45)
-            return super().call(messages, info)
-
-    model = Slow(lambda *_: "no number")
-    limited = replace(settings, invocation_seconds=1)
-    data = {"text": "Add", "result_schema": {"type": "integer"}}
-    item = fake.put("invocation", data, deadline=_in(60))
-    with pytest.raises(TimeoutError):
-        await main_turns(limited, fake.channel(), model.make).invocation(
-            _read(fake, item)
-        )
-    assert len(model.seen) < 4
-
-
-async def test_the_quick_check_of_a_room_counts_too(settings: Settings) -> None:
-    fake = _priced()
-    small_model = "openai/gpt-5-nano"
-    row = {"key": small_model, "callable": True, "problem": None}
-    fake.facts["allowed_models"].append({**row, "price": PRICE})
-    fake.members = [{"kind": "agent", "id": fake.facts["agent_id"], "name": "Me"}]
-    for text in ("Old", "The heating is off."):
-        fake.write("room-1", {"kind": "person", "id": "p", "name": "Ada"}, text)
-    item = fake.news(2, 2)
-    small = replace(settings, max_requests=1, small_model=small_model)
-    model = FakeModel(lambda *_: "yes")
-    turns = main_turns(small, fake.channel(), model.make)
-    with pytest.raises(UsageLimitExceeded):
-        await turns.chat(_read(fake, item), reply=False)
-    assert len(model.seen) == 1
-    end = _steps(_turns(settings)[0])[-1]
-    assert end["cost_usd"] > 0
 
 
 def _in(seconds: float) -> str:

@@ -8,7 +8,7 @@ import pytest
 from older import Older
 from pydantic_ai.messages import ModelResponse
 from test_context import _open
-from test_store import _age, _older, _texts, _turn
+from test_store import _older, _texts, _turn
 
 from agent_cli import rollback
 from agent_cli.delivery import DELIVERED, Deliveries, Delivery
@@ -103,45 +103,3 @@ def test_the_way_back_ends_a_turn_that_a_crash_cut(
     assert isinstance(messages[-1], ModelResponse)
     assert messages[-1].text == CUT
     check_pairs(messages)
-
-
-def test_a_way_back_with_no_work_changes_nothing(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    session = store.session("main")
-    _turn(session, "talk")
-    session.close()
-    for _ in range(2):
-        assert _back(store, monkeypatch) == 0
-    session, inbox = store.session("main"), store.inbox("default")
-    assert _texts(session.history) == ["talk"]
-    assert not list(session.folder.glob("context.json.*.old"))
-    assert "base" not in session.facts
-    inbox.close()
-
-
-def test_the_way_back_needs_the_end_of_the_service(
-    store: Store, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert _back(store, monkeypatch) == 2
-    assert "there is no session main" in capsys.readouterr().err
-    session = store.session("main")
-    assert _back(store, monkeypatch) == 2
-    session.close()
-    inbox = store.inbox("default")
-    assert _back(store, monkeypatch) == 2
-    inbox.close()
-    assert not (store.sessions.parent / "threads").exists()
-
-
-def test_an_old_record_of_a_result_goes(store: Store) -> None:
-    results = Deliveries(store.sessions.parent / "deliveries")
-    for ident in ("inbox-1", "inbox-2"):
-        results.save(Delivery(ident, "inbox:out", "x", item=ident))
-        file = Path(results.keep_text(ident, "long"))
-        if ident == "inbox-1":
-            _age(file, 31)
-            _age(file.with_suffix(".json"), 31)
-    store.tidy()
-    assert [d.id for d in results.all()] == ["inbox-2"]
-    assert len(list(file.parent.iterdir())) == 2

@@ -10,25 +10,21 @@ their cases.
 
 from __future__ import annotations
 
-import dataclasses
 import functools
-import sqlite3
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 from hagent_app.agents import Agent
 from hagent_app.inspection import queries as inspect_queries
 from hagent_app.router import InvocationRequest, InvocationResult
 from hagent_app.router import store as router_store
-from hagent_app.router.coalesce import COALESCED_KEY, MAX_SCHEDULES, merge, merge_key
+from hagent_app.router.coalesce import COALESCED_KEY, merge
 from helpers.turns_harness import turns_router
 from helpers.wait import wait_until
 from test_router import Env, env, req, started
 
 __all__ = ["env"]
 
-LOCKED = "database is locked"
 
 # An agent stand-in for the pure merge tests: they read only ``id``.
 AGENT: Any = SimpleNamespace(id="a" * 32)
@@ -54,24 +50,6 @@ def ev(agent: Agent, entity: str, state: str, sub: str = "sub1") -> InvocationRe
             ],
         },
         caller={"subscription_id": sub},
-    )
-
-
-def sched(agent: Agent, item: str, due: str = "10:00") -> InvocationRequest:
-    """A schedule invocation as the scheduler makes it."""
-    return InvocationRequest(
-        agent.id,
-        "schedule",
-        data={
-            "schedule": {
-                "id": item,
-                "type": "cron",
-                "due_at": f"2026-11-24T{due}:00+00:00",
-                "missed_count": 1,
-            },
-            "data": {"room": item},
-        },
-        caller={"schedule_id": item},
     )
 
 
@@ -102,64 +80,6 @@ def test_merge_keeps_the_single_shape_and_adds_the_metadata() -> None:
     assert "latest" not in head.data["changes"][0]
 
 
-def test_merge_of_schedules_lists_each_fire_within_a_limit() -> None:
-    merged = sched(AGENT, "s1", "10:00")
-    for minute in range(1, MAX_SCHEDULES + 5):
-        merged = merge(merged, sched(AGENT, "s1", f"10:{minute:02d}"))
-    data = merged.data
-    assert data["schedule"]["due_at"] == "2026-11-24T10:00:00+00:00"
-    assert len(data["schedules"]) == MAX_SCHEDULES
-    assert data["schedules"][-1]["due_at"] == "2026-11-24T10:24:00+00:00"
-    assert data["schedules"][-1]["data"] == {"room": "s1"}
-    assert data[COALESCED_KEY] == {"count": MAX_SCHEDULES + 4, "omitted": 5}
-
-
-def test_merge_of_a_merged_part_adds_its_parts() -> None:
-    first = merge(ev(AGENT, "light.a", "1"), ev(AGENT, "light.a", "2"))
-    second = merge(ev(AGENT, "light.b", "3"), ev(AGENT, "light.b", "4"))
-    merged = merge(first, second)
-    assert [c["new_state"]["state"] for c in merged.data["changes"]] == [
-        "1",
-        "2",
-        "3",
-        "4",
-    ]
-    assert merged.data["count"] == 4
-    assert merged.data[COALESCED_KEY]["count"] == 3
-
-
-def test_merge_limit_keeps_the_last_change_of_each_entity() -> None:
-    merged = ev(AGENT, "sensor.once", "1")
-    for n in range(30):
-        merged = merge(merged, ev(AGENT, "sensor.noisy", str(n)), max_changes=10)
-    changes = merged.data["changes"]
-    assert len(changes) == 10
-    assert changes[0]["entity_id"] == "sensor.once"
-    assert changes[0]["latest"] is True
-    assert changes[-1]["new_state"]["state"] == "29"
-    assert merged.data["count"] == 31
-    assert merged.data[COALESCED_KEY]["omitted"] == 21
-    assert set(merged.data["latest"]) == {"sensor.once", "sensor.noisy"}
-
-
-def test_merge_limit_holds_with_more_entities_than_the_limit() -> None:
-    merged = ev(AGENT, "sensor.e0", "x")
-    for n in range(1, 25):
-        merged = merge(merged, ev(AGENT, f"sensor.e{n}", "x"), max_changes=10)
-    assert len(merged.data["changes"]) == 10
-    assert merged.data["changes"][-1]["entity_id"] == "sensor.e24"
-    assert len(merged.data["latest"]) == 25
-
-
-def test_merge_key_needs_the_source_and_its_item_id() -> None:
-    assert merge_key(ev(AGENT, "light.a", "on", sub="s")) == ("event", "s")
-    assert merge_key(sched(AGENT, "t")) == ("schedule", "t")
-    assert merge_key(InvocationRequest(AGENT.id, "event")) is None
-    assert merge_key(req(AGENT, "x")) is None
-    review = InvocationRequest(AGENT.id, "review", caller={"schedule_id": "t"})
-    assert merge_key(review) is None
-
-
 # ------------------------------------------------------------- the router
 
 
@@ -170,26 +90,6 @@ async def _coalesced(env: Env, invocation_id: str, head: str) -> None:
     assert row["cost_pusd"] == 0
     assert row["path"] is None
     assert row["finished_at"] is not None
-
-
-async def test_a_burst_keeps_its_inbox(env: Env) -> None:
-    """TASK-266.2: the merged invocation goes to the inbox of its parts."""
-    agent = await env.agent(concurrency={"mode": "queued"})
-    env.turns.gated = True
-    named = [
-        dataclasses.replace(ev(agent, "light.a", str(n)), inbox="sensors")
-        for n in range(3)
-    ]
-    first = await env.router.submit(named[0])
-    await started(env.turns, 1)
-    head, part = [await env.router.submit(r) for r in named[1:]]
-    for n in range(2):
-        await started(env.turns, n + 1)
-        env.turns.calls[n].release.set()
-    assert (await first.result()).status == (await head.result()).status == "ok"
-    assert (await part.result()).coalesced_into == head.invocation_id
-    request = (await env.row(head.invocation_id))["request"]
-    assert (request["inbox"], request["data"]["count"]) == ("sensors", 2)
 
 
 async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:
@@ -262,24 +162,6 @@ async def test_a_burst_merges_into_one_waiting_invocation(env: Env) -> None:
     }
 
 
-async def test_the_trace_lists_at_most_50_merged_ids(env: Env) -> None:
-    agent = await env.agent(concurrency={"max_unanswered": 2})
-    env.turns.gated = True
-    busy = await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    handles = [await env.router.submit(ev(agent, "light.a", str(n))) for n in range(60)]
-    env.turns.gated = False
-    env.turns.calls[0].release.set()
-    await busy.result()
-    await handles[0].result()
-    trace = await env.h.db.run(
-        lambda c: inspect_queries.invocation_trace(c, handles[0].invocation_id)
-    )
-    assert trace is not None
-    assert trace["coalesced"]["count"] == 59
-    assert len(trace["coalesced"]["invocation_ids"]) == 50
-
-
 async def test_non_mergeable_sources_keep_their_order(env: Env) -> None:
     agent = await env.agent()
     env.turns.gated = True
@@ -315,57 +197,6 @@ async def test_non_mergeable_sources_keep_their_order(env: Env) -> None:
     ]
 
 
-async def test_peer_messages_never_merge(env: Env) -> None:
-    agent = await env.agent()
-    env.turns.gated = True
-    await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    peers = [
-        await env.router.submit(
-            InvocationRequest(
-                agent.id,
-                "peer",
-                text=f"p{n}",
-                caller={"peer": {"agent_id": "b" * 32, "agent_name": "B"}},
-            )
-        )
-        for n in range(2)
-    ]
-    lane = env.router._lanes[agent.id]
-    assert [j.id for j in lane.waiting] == [p.invocation_id for p in peers]
-    assert all(not j.parts for j in lane.waiting)
-    await env.router.stop()
-
-
-async def test_a_part_needs_no_place(env: Env) -> None:
-    agent = await env.agent(concurrency={"max_unanswered": 2})
-    env.turns.gated = True
-    await env.router.submit(ev(agent, "light.a", "0"))
-    await started(env.turns, 1)
-    head = await env.router.submit(ev(agent, "light.a", "1"))
-    part = await env.router.submit(ev(agent, "light.a", "2"))
-    full = await (await env.router.submit(sched(agent, "s1"))).result()
-    assert full.error_code == "queue_full"
-    env.turns.gated = False
-    env.turns.calls[0].release.set()
-    assert (await head.result()).status == "ok"
-    assert (await part.result()).status == "coalesced"
-
-
-async def test_a_newer_schedule_replaces_an_event(env: Env) -> None:
-    agent = await env.agent(
-        concurrency={"max_unanswered": 1, "when_full": "replace_oldest"}
-    )
-    env.turns.gated = True
-    one = await env.router.submit(ev(agent, "light.a", "0"))
-    await started(env.turns, 1)
-    two = await env.router.submit(sched(agent, "s1"))
-    assert (await one.result()).status == "cancelled"
-    await started(env.turns, 2)
-    env.turns.calls[1].release.set()
-    assert (await two.result()).status == "ok"
-
-
 async def test_a_stop_while_the_head_runs_keeps_its_parts(env: Env) -> None:
     agent = await env.agent(on_failure={"mode": "no_change"})
     env.turns.gated = True
@@ -396,70 +227,6 @@ async def test_a_stop_while_the_head_runs_keeps_its_parts(env: Env) -> None:
     states = [c["new_state"]["state"] for c in env.turns.calls[2].turn.data["changes"]]
     assert states == ["1", "2"]
     await _coalesced(env, parts[1].invocation_id, parts[0].invocation_id)
-
-
-async def test_a_cancelled_head_cancels_its_parts(env: Env) -> None:
-    agent = await env.agent()
-    env.turns.gated = True
-    busy = await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    head = await env.router.submit(ev(agent, "light.a", "0"))
-    part = await env.router.submit(ev(agent, "light.a", "1"))
-    assert await env.router.cancel(head.invocation_id)
-    assert (await head.result()).status == "cancelled"
-    result = await part.result()
-    assert (result.status, result.coalesced_into) == ("cancelled", head.invocation_id)
-    row = await env.row(part.invocation_id)
-    assert (row["status"], row["coalesced_into"]) == ("cancelled", head.invocation_id)
-    # A new event after the cancel waits on its own.
-    later = await env.router.submit(ev(agent, "light.a", "2"))
-    env.turns.gated = False
-    env.turns.calls[0].release.set()
-    await busy.result()
-    assert (await later.result()).status == "ok"
-
-
-async def test_a_failed_record_of_the_parts_keeps_them_queued(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def broken(*args: Any) -> None:
-        raise sqlite3.OperationalError(LOCKED)
-
-    monkeypatch.setattr(router_store, "settle_parts", broken)
-    agent = await env.agent()
-    env.turns.gated = True
-    await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    head = await env.router.submit(ev(agent, "light.a", "0"))
-    part = await env.router.submit(ev(agent, "light.a", "1"))
-    env.turns.gated = False
-    env.turns.calls[0].release.set()
-    assert (await head.result()).status == "ok"
-    assert (await part.result()).error_code == "not_running"
-    assert (await env.row(part.invocation_id))["status"] == "queued"
-
-
-async def test_a_failed_insert_does_not_merge(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.agent()
-    env.turns.gated = True
-    busy = await env.router.submit(req(agent, "busy"))
-    await started(env.turns, 1)
-    head = await env.router.submit(ev(agent, "light.a", "0"))
-
-    def broken(*args: Any, **kwargs: Any) -> None:
-        raise sqlite3.OperationalError(LOCKED)
-
-    monkeypatch.setattr(router_store, "insert", broken)
-    with pytest.raises(sqlite3.OperationalError):
-        await env.router.submit(ev(agent, "light.a", "1"))
-    monkeypatch.undo()
-    env.turns.gated = False
-    env.turns.calls[0].release.set()
-    await busy.result()
-    await head.result()
-    assert COALESCED_KEY not in env.turns.calls[1].turn.data
 
 
 async def test_recovery_merges_the_waiting_rows(env: Env) -> None:

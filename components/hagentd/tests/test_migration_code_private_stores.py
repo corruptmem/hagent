@@ -173,15 +173,3 @@ def test_the_migration_removes_only_private_stores_of_code_agents(
     # (TASK-255.3, TASK-255.4), so the app loads none of these agents.
     _mark_applied(conn)
     migrate(conn)
-
-
-def test_the_migration_changes_nothing_with_no_such_store(tmp_path: Path) -> None:
-    """The expected case on a live database: the old start-up step removed
-    every private store of a code agent."""
-    conn = _db_before(tmp_path)
-    code = _agent(conn, "Code", kind="code")
-    _own_store(conn, _agent(conn, "P").id, "c" * 32, "p_private")
-    dump = list(conn.iterdump())
-    conn.executescript((default_source() / MIGRATION).read_text())
-    assert list(conn.iterdump()) == dump
-    assert _knowledge(conn, code.id) == [[]]

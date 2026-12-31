@@ -595,11 +595,8 @@ the inspect component (TASK-243).
 **Import rule.** A harness imports the surface and the common package only.
 A test (`tests/test_harness_imports.py`) reads every import of the harness
 packages and fails on a cross import. A second test
-(`tests/test_harness_reach.py`) follows the imports that run when a module
-loads. It fails when a surface module loads a harness module, except a
-recorded edge. Its list `RECORDED` holds the edges that stay, each with a
-reason. A third test (`tests/test_harness_fake.py`) registers a fake
-harness and runs an agent of it through the surface: wake, chat and stop.
+(`tests/test_harness_fake.py`) registers a fake harness and runs an agent of
+it through the surface: wake, chat and stop.
 
 ### 6.4 Interpreter settings of the app process
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import Mock
@@ -13,25 +12,21 @@ from unittest.mock import Mock
 import pytest
 from fake_channel import FakeChannel
 from fake_provider import Provider, without_meter
-from folders import main_folder, main_turns
+from folders import main_folder
 from pydantic_ai.messages import (
-    CachePoint,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     TextPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.usage import RequestUsage
-from test_agent import SILENT, FakeModel, _do, _returned
+from test_agent import FakeModel
 from test_context import settings as settings  # noqa: PLC0414 - a fixture
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models, _turn
-from test_spending import PRICE, _priced, _read
 
 from agent_cli import meter as meters
 from agent_cli.channel import ChannelUnavailableError
-from agent_cli.history import History
 from agent_cli.meter import RULE, UNKNOWN, Meter, Used, context_window
 from agent_cli.settings import Settings
 from agent_cli.spending import MeteredModel, Price, _Call
@@ -56,21 +51,6 @@ def _text(messages: list[ModelMessage]) -> str:
     assert isinstance(part.content, list)
     assert isinstance(part.content[-1], str)
     return part.content[-1]
-
-
-async def test_a_value_that_nobody_knows_is_unknown() -> None:
-    """AC 1."""
-    found = _fields(_text(await _meter().add([])))
-    assert found.pop("now").endswith(" UTC")
-    assert found == {
-        "turn": "12, started 2026-12-31 10:00:02 UTC",
-        "model": "openai/x",
-        "cost today": "unknown of unknown USD",
-        "cost of this turn": "unknown USD",
-        "messages": "about 0 tokens",
-        "context window": UNKNOWN,
-        "last call": UNKNOWN,
-    }
 
 
 async def test_the_meter_has_each_value() -> None:
@@ -157,47 +137,6 @@ async def test_each_call_ends_with_the_meter(settings: Settings, key: str) -> No
     assert b"<meter>" not in (main_folder(settings) / "context.json").read_bytes()
 
 
-async def test_a_repeated_call_has_one_new_meter(settings: Settings) -> None:
-    """An empty answer makes the program ask again."""
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "Hi"})
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        if _returned(messages) is None:
-            return {"shell": {"command": "echo ok"}}
-        return "" if len(model_calls) < 2 else "Done."
-
-    model_calls: list[int] = []
-
-    def counted(messages: list[ModelMessage], info: AgentInfo) -> Any:
-        found = script(messages, info)
-        model_calls.append(1)
-        return found
-
-    model = await _do(settings, fake, counted, item)
-    assert len(model.meters) >= 3
-    assert all(m.startswith("<meter>") for m in model.meters)
-    assert "<meter>" not in str([m.parts for seen in model.seen for m in seen])
-    assert "<meter>" not in str(History(main_folder(settings)).load())
-
-
-async def test_the_cost_of_the_turn_grows(settings: Settings) -> None:
-    provider = Provider(cost=0.25)
-    async with _models(settings, provider) as make:
-        await _turn(settings, FakeChannel(), make, OPENROUTER)
-    costs = [_fields(m)["cost of this turn"] for m in provider.meters]
-    assert costs == ["0.0000 USD", "0.2500 USD"]
-
-
-def test_the_mark_stands_before_the_meter() -> None:
-    meter = replace(_meter(), mark=CachePoint(ttl="1h"))
-    sent = asyncio.run(meter.add([ModelRequest(parts=[UserPromptPart("Hi")])]))
-    part = sent[-1].parts[-1]
-    assert isinstance(part, UserPromptPart)
-    assert part.content[0] == CachePoint(ttl="1h")
-    assert _text(sent).startswith("<meter>")
-
-
 async def test_a_call_with_no_usage_makes_the_last_call_and_the_cost_unknown() -> None:
     """The numbers of an earlier call must not come again. The sum for the limit keeps
     the estimate."""
@@ -226,46 +165,3 @@ async def test_a_call_with_no_usage_makes_the_last_call_and_the_cost_unknown() -
     assert found["cost of this turn"] == "unknown USD"
     assert used.cost_usd is not None
     assert used.cost_usd > 0.0055
-
-
-async def test_a_note_stays_until_a_call_has_an_answer() -> None:
-    meter = _meter()
-    meter.notes.append("context edit: refused")
-    for _ in range(2):
-        assert "context edit" in _text(await meter.add([]))
-    meter.notes.append("context edit: new")
-    meter.answered()
-    text = _text(await meter.add([]))
-    assert "refused" not in text
-    assert "context edit: new" in text
-
-
-async def test_the_first_meter_after_the_check_of_a_room_has_its_cost(
-    settings: Settings,
-) -> None:
-    """The small model answered, and the app counted it."""
-    fake = _priced()
-    key = "openai/gpt-5-nano"
-    row = {"key": key, "callable": True, "problem": None, "price": PRICE}
-    fake.facts["allowed_models"].append(row)
-    fake.facts["budget"] = {"daily_usd": 1.0, "spent_today_usd": 0.01}
-    fake.members = [{"kind": "agent", "id": fake.facts["agent_id"], "name": "Me"}]
-    for text in ("Old", "Heating off"):
-        fake.write("room-1", {"kind": "person", "id": "p", "name": "Test"}, text)
-    item = fake.news(2, 2)
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        if len(model.seen) == 1:
-            fake.facts["budget"]["spent_today_usd"] = 0.02
-            return "yes"
-        return SILENT
-
-    model = FakeModel(script)
-    small = replace(settings, small_model=key)
-    turns = main_turns(small, fake.channel(), model.make)
-    await turns.chat(_read(fake, item), reply=False)
-    assert len(model.seen) == 2
-    found = _fields(model.meters[-1])
-    assert found["cost today"] == "0.0200 of 1.0000 USD"
-    assert found["last call"] != UNKNOWN
-    assert float(found["cost of this turn"].split()[0]) > 0

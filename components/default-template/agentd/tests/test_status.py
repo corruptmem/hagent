@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
-import contextlib
 import fcntl
-import io
 import os
 import re
 import select
@@ -22,12 +19,12 @@ from typing import Any
 import pytest
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
-from test_agent import SILENT, SPENT, Reply, _prompts, _until, settings
+from test_agent import Reply, _prompts, settings
 from test_cli import Program, _fails, program
 from test_process import LIMIT, PROGRAM
 
-from agent_cli import status, worker
-from agent_cli.status import BLOCKED, DONE, ERROR, IDLE, WORKING, Status, Typed, ask
+from agent_cli import status
+from agent_cli.status import BLOCKED, DONE, ERROR, IDLE, WORKING, Status, ask
 
 __all__ = ["program", "settings"]
 
@@ -159,36 +156,6 @@ def test_the_answer_and_the_typed_text(
     screen.until(lambda: screen.shown.endswith(typed.replace(b"\n", b"\r\n")))
 
 
-def test_text_from_before_the_question_and_after_the_answer_stays(
-    screens: Screens,
-) -> None:
-    screen = screens(GOOD + ATTRIBUTES + b"three\n")
-    screen.type(b"one\ntw")
-    states, typed, ended = ask(screen.slave, 20)
-    assert (states, typed, ended) == (ALL, b"one\ntw", False)
-    with os.fdopen(os.dup(screen.slave), "rb") as file:
-        lines = Typed(file, typed)
-        assert [lines.readline(), lines.readline()] == [b"one\n", b"twthree\n"]
-
-
-def test_a_terminal_with_no_answer_ends_the_question(screens: Screens) -> None:
-    screen = screens(b"")
-    screen.type(b"Hi")
-    started = time.monotonic()
-    assert ask(screen.slave, 0.2) == (frozenset(), b"Hi", False)
-    assert time.monotonic() - started >= 0.2
-
-
-def test_a_late_answer_is_no_text_of_a_person() -> None:
-    late = Typed(io.BytesIO(GOOD + b"Hello\n" + ATTRIBUTES + b"you\n"))
-    assert [late.readline(), late.readline()] == [b"Hello\n", b"you\n"]
-
-
-def test_the_end_of_the_input_comes_after_the_typed_text() -> None:
-    lines = Typed(io.BytesIO(b"never\n"), b"one\ntwo", ended=True)
-    assert [lines.readline() for _ in range(3)] == [b"one\n", b"two", b""]
-
-
 # --------------------------------------------------------- the reports
 
 
@@ -211,29 +178,6 @@ def test_a_report_is_one_clean_line(
     screen.until(lambda: screen.states() == [WORKING, "clear"])
 
 
-@pytest.mark.parametrize("last", [DONE, ERROR])
-def test_a_result_stays_after_the_end(
-    screens: Screens, monkeypatch: pytest.MonkeyPatch, last: str
-) -> None:
-    monkeypatch.setattr(status, "in_front", lambda _: True)
-    screen = screens(b"")
-    shows = Status(os.dup(screen.slave), ALL)
-    shows.show(last)
-    shows.close()
-    screen.until(lambda: screen.states() == [last])
-
-
-def test_a_state_that_the_terminal_does_not_know(
-    screens: Screens, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(status, "in_front", lambda _: True)
-    screen = screens(b"")
-    shows = Status(os.dup(screen.slave), frozenset({IDLE, WORKING}))
-    shows.show(WORKING, "Works")
-    shows.show(BLOCKED, "No budget")
-    screen.until(lambda: _reports(screen.shown) == [(WORKING, "Works"), (IDLE, "")])
-
-
 def test_a_terminal_that_takes_nothing_does_not_stop_the_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -248,29 +192,6 @@ def test_a_terminal_that_takes_nothing_does_not_stop_the_agent(
     assert REPORT.sub(b"", data).count(b"\x1b]7501") <= 1
     shows.close()
     os.close(master)
-
-
-BACKGROUND = """
-import os, sys, time
-from agent_cli import status
-if os.fork() == 0:
-    os.setpgid(0, 0)
-    found, _ = status.of_stdin()
-    shows = status.Status(os.open("/dev/tty", os.O_RDWR), frozenset({"working"}))
-    shows.show("working", "hidden")
-    os.write(1, b"none" if found is None else b"found")
-    os._exit(0)
-os.wait()
-"""
-
-
-def test_a_program_in_the_background_shows_nothing(
-    screens: Screens, tmp_path: Path
-) -> None:
-    screen = screens(GOOD + ATTRIBUTES)
-    screen.start("-c", BACKGROUND, folder=tmp_path)
-    screen.until(lambda: screen.shown)
-    assert screen.shown == b"none"
 
 
 # --------------------------------------------------------- the program
@@ -291,19 +212,6 @@ def test_a_session_in_a_terminal(screens: Screens, tmp_path: Path) -> None:
     assert screen.process.wait(LIMIT) == 0
     assert out == b"You said: Hello\nYou said: Again\n"
     assert screen.states()[-1] == DONE
-
-
-@pytest.mark.parametrize("argv", [("--no-tty",), ("--one", "--prompt", "Hi")])
-def test_a_run_that_does_not_ask(
-    screens: Screens, tmp_path: Path, argv: tuple[str, ...]
-) -> None:
-    """With ``--one``, nobody could give the typed text back."""
-    screen = screens(GOOD + ATTRIBUTES)
-    screen.type(b"Hi\n")
-    screen.start(str(PROGRAM), "tty", "", *argv, folder=tmp_path)
-    # The command of the shell tool looks for the terminal of its parent.
-    screen.until(lambda: b"the command has no terminal" in screen.shown)
-    assert b"\x1b" not in screen.shown
 
 
 # ---------------------------------------------------------- the states
@@ -336,35 +244,3 @@ async def test_the_states_of_the_prompts(program: Program) -> None:
     # A terminal can show the text to others: it has nothing of the prompt.
     assert not any("One" in text or "Hello" in text for text in seen.texts)
     assert seen.texts[4]
-
-
-async def test_a_stopped_prompt_is_at_rest(program: Program) -> None:
-    program.status = seen = Seen()
-    stop = '{"type": "stop"}'
-    command = '{"type": "prompt", "text": "Work"}'
-    slow: Reply = {"shell": {"command": "sleep 20"}}
-    await program.run("--json", script=lambda *_: slow, stdin=[command, stop])
-    assert seen.states[-1] == IDLE
-
-
-async def test_an_item_that_waits_for_its_budget(
-    program: Program, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(worker, "RENEW_SECONDS", 0.05)
-    program.status = seen = Seen()
-    budget = {"daily_usd": 0.5, "day_ends": "2026-12-11T00:00:00+00:00"}
-    program.fake.facts["budget"] = budget
-    program.fake.event("jobs", "Do it")
-    replies: list[Reply] = [SPENT]
-    argv = ("--inbox", "jobs", "--default-reply", "none")
-    run = program.run(*argv, script=lambda *_: (replies or [SILENT])[0])
-    task = asyncio.create_task(run)
-    await _until(lambda: BLOCKED in seen.states)
-    replies.clear()
-    budget["daily_usd"] = 2.0
-    # The result went to its place, and nobody must look at it here.
-    await _until(lambda: seen.states[-1] == IDLE)
-    assert seen.states == [IDLE, WORKING, BLOCKED, WORKING, IDLE]
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task

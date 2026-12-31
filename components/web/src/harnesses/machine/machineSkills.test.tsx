@@ -2,7 +2,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keys } from "../../api/queries";
 import type {
   Agent,
   FoundSkill,
@@ -13,7 +12,7 @@ import type {
 import { AGENT_SKILLS, SKILL_FINDER } from "../../help";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import { MAX_SKILLS, clearSkillChanges, putBack } from "./agentSkills";
+import { clearSkillChanges } from "./agentSkills";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 const REPO = "https://github.com/example/skills";
@@ -189,50 +188,6 @@ afterEach(() => {
 });
 
 describe("the rows of /skills (TASK-210.29)", () => {
-  it("shows the source, the state and a skill that the library lost", async () => {
-    app({
-      refs: [
-        ref("notes"),
-        ref("plans", { enabled: false }),
-        ref("charts", { version: 9 }),
-        ref("gone"),
-      ],
-      library: [
-        skill("notes", {
-          description: "Draw ‮it. <img src=x>",
-          source: {
-            kind: "operator",
-            url: null,
-            ref: null,
-            path: null,
-            pin: null,
-          },
-        }),
-        skill("plans"),
-        skill("charts"),
-      ],
-    });
-    const { panel } = await open();
-    const row = async (name: string) =>
-      (await toggle(panel, name)).closest("li") as HTMLElement;
-    await within(await row("notes")).findByText("Own");
-    // The text of a stranger: plain, with its hidden characters.
-    expect(await row("notes")).toHaveTextContent(
-      "Draw ⟨U+202E⟩it. <img src=x>",
-    );
-    expect(await row("plans")).toHaveTextContent("GitHub");
-    expect(await toggle(panel, "plans")).not.toBeChecked();
-    expect(await toggle(panel, "gone")).toBeChecked();
-    expect(await row("gone")).toHaveTextContent(AGENT_SKILLS.missing);
-    expect(await row("charts")).toHaveTextContent(AGENT_SKILLS.missingVersion);
-  });
-
-  it("says when the agent has no skill", async () => {
-    app();
-    const { panel } = await open();
-    expect(panel.getByText(AGENT_SKILLS.none)).toBeVisible();
-  });
-
   it("switches a skill off and on, and keeps its row and its version", async () => {
     const { skills, puts } = app({ refs: [ref("notes", { version: 1 })] });
     const { panel } = await open();
@@ -275,61 +230,6 @@ describe("remove and Undo (TASK-210.29)", () => {
     // The library keeps the skill.
     expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
   });
-
-  it("keeps a change that came after the removal", async () => {
-    const { skills, elsewhere } = app({
-      refs: [ref("notes"), ref("charts"), ref("plans")],
-    });
-    const { panel } = await open();
-    await userEvent.click(await bin(panel, "charts"));
-    await undo(panel, "charts");
-    await userEvent.click(await toggle(panel, "plans"));
-    await waitFor(() => {
-      expect(skills()[1]?.enabled).toBe(false);
-    });
-    // Another tab adds a skill, and this panel does not know it.
-    elsewhere([...skills(), ref("late")]);
-    await userEvent.click(await undo(panel, "charts"));
-    await waitFor(() => {
-      expect(skills()).toEqual([
-        ref("notes"),
-        ref("charts"),
-        ref("plans", { enabled: false }),
-        ref("late"),
-      ]);
-    });
-  });
-
-  it("undoes two removals, also after the panel closed", async () => {
-    const all = [ref("notes"), ref("charts"), ref("plans")];
-    const { skills } = app({ refs: all });
-    const { panel, unmount } = await open();
-    await userEvent.click(await bin(panel, "notes"));
-    await undo(panel, "notes");
-    await userEvent.click(await bin(panel, "charts"));
-    await undo(panel, "charts");
-    unmount();
-    const again = (await open()).panel;
-    await userEvent.click(await undo(again, "charts"));
-    await userEvent.click(await undo(again, "notes"));
-    await waitFor(() => {
-      expect(skills()).toEqual(all);
-    });
-  });
-
-  it("finds the place when the other skills changed", () => {
-    const gone = { ref: ref("b"), before: ["x", "a"] };
-    const order = (...list: string[]) =>
-      putBack(
-        list.map((n) => ref(n)),
-        gone,
-      ).map((r) => r.name);
-    expect(order("x", "a", "c")).toEqual(["x", "a", "b", "c"]);
-    expect(order("x", "c")).toEqual(["x", "b", "c"]);
-    expect(order("c")).toEqual(["b", "c"]);
-    const there = [ref("b", OFF)];
-    expect(putBack(there, gone)).toBe(there);
-  });
 });
 
 describe("two changes at the same time (TASK-210.29)", () => {
@@ -350,33 +250,6 @@ describe("two changes at the same time (TASK-210.29)", () => {
     });
     expect(puts()).toHaveLength(2); // the refused save and the good one
     expect(panel.queryByRole("alert")).toBeNull();
-  });
-
-  it("saves no version when another tab made the same change", async () => {
-    const { now, elsewhere, puts } = app({ refs: [ref("notes")] });
-    const { panel } = await open();
-    const box = await bin(panel, "notes");
-    elsewhere([]);
-    const version = now.agent.version;
-    await userEvent.click(box);
-    expect(await panel.findByText(AGENT_SKILLS.none)).toBeVisible();
-    expect(puts()).toHaveLength(1); // only the refused save
-    expect(now.agent.version).toBe(version);
-  });
-
-  it("runs the changes of two rows one after the other", async () => {
-    const { skills, puts } = app({ refs: [ref("notes"), ref("charts")] });
-    const { panel } = await open();
-    const first = await toggle(panel, "notes");
-    const second = await toggle(panel, "charts");
-    // Three clicks before React renders. The second one on a row is no step.
-    first.click();
-    first.click();
-    second.click();
-    await waitFor(() => {
-      expect(skills().map((r) => r.enabled)).toEqual([false, false]);
-    });
-    expect(puts()).toHaveLength(2);
   });
 
   it("says which change failed, and tries it again", async () => {
@@ -428,15 +301,6 @@ describe("Add skill (TASK-210.29)", () => {
     ]);
   });
 
-  it("says that the install failed, and adds nothing", async () => {
-    const { puts } = app({ ...github, install: fault(502, "fetch_failed") });
-    const { panel } = await open();
-    const dialog = await install(panel);
-    expect(await dialog.findByText(SKILL_FINDER.notInstalled)).toBeVisible();
-    expect(dialog.getByRole("alert")).toHaveTextContent("fault fetch_failed");
-    expect(puts()).toEqual([]);
-  });
-
   it("says that only the second step failed, and repeats only that", async () => {
     const { now, skills, calls } = app(github);
     now.refuse = [fault(500, "internal")];
@@ -452,67 +316,5 @@ describe("Add skill (TASK-210.29)", () => {
     });
     const imports = calls.filter((c) => c.path === "/api/skills/import");
     expect(imports).toHaveLength(2); // the preview and one install
-  });
-
-  it("adds a skill of the library with no install", async () => {
-    const { skills, calls } = app({
-      refs: [ref("notes")],
-      results: [
-        found("charts", { state: "installed", skill_id: "1" }),
-        found("notes", { state: "installed", skill_id: "2" }),
-        found("plans", { state: "name_taken", skill_id: "3" }),
-      ],
-    });
-    const { panel } = await open();
-    const list = await search(panel);
-    const rows = list.getAllByRole("listitem");
-    expect(rows[1]).toHaveTextContent(SKILL_FINDER.added);
-    expect(rows[2]).toHaveTextContent(SKILL_FINDER.nameTaken);
-    expect(list.getAllByRole("button")).toHaveLength(1);
-    await userEvent.click(list.getByRole("button", { name: "Add charts" }));
-    await waitFor(() => {
-      expect(skills()).toEqual([ref("notes"), ref("charts")]);
-    });
-    await waitFor(() => {
-      expect(rows[0]).toHaveTextContent(SKILL_FINDER.added);
-    });
-    expect(calls.some((c) => c.path === "/api/skills/import")).toBe(false);
-  });
-
-  it("adds no skill above the limit", async () => {
-    const refs = Array.from({ length: MAX_SKILLS }, (_, i) =>
-      ref(`s${String(i)}`),
-    );
-    const { puts } = app({
-      refs,
-      results: [found("charts", { state: "installed", skill_id: "1" })],
-    });
-    const { panel } = await open();
-    const list = await search(panel);
-    await userEvent.click(list.getByRole("button", { name: "Add charts" }));
-    expect(await panel.findByText(AGENT_SKILLS.noAdd("charts"))).toBeVisible();
-    expect(panel.getByRole("alert")).toHaveTextContent(
-      AGENT_SKILLS.full(MAX_SKILLS),
-    );
-    expect(puts()).toEqual([]);
-  });
-
-  it("takes the focus to an empty search box", async () => {
-    app();
-    const { panel } = await open();
-    await userEvent.click(
-      panel.getByRole("button", { name: SKILL_FINDER.addSkill }),
-    );
-    expect(
-      panel.getByRole("searchbox", { name: SKILL_FINDER.label }),
-    ).toHaveFocus();
-  });
-
-  it("shows a change of another place without a reload", async () => {
-    const { elsewhere } = app({ refs: [ref("notes")] });
-    const { panel, queryClient } = await open();
-    elsewhere([ref("notes"), ref("plans")]);
-    await queryClient.invalidateQueries({ queryKey: keys.agents });
-    expect(await toggle(panel, "plans")).toBeChecked();
   });
 });

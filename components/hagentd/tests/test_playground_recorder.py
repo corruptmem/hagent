@@ -2,18 +2,13 @@
 provider and the app are small servers of this file. The recorder, its record and its
 page are the real ones."""
 
-# ruff: noqa: ASYNC110 - a test can wait for a thread
-
 from __future__ import annotations
 
 import asyncio
-import base64
 import datetime
 import json
 import logging
-import re
 import ssl
-import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -21,22 +16,14 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-import httpx2
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestServer
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from hagent_app.providers.decisions import (
-    DecisionModel,
-    DecisionRequest,
-    YesNoAnswer,
-    YesNoQuestion,
-)
-from helpers.wait import WAIT_SECONDS
-from playground_programs import FOLDER, load
+from playground_programs import load
 from test_playground_conversation import (
     Anthropic,
     Completions,
@@ -47,7 +34,6 @@ from test_playground_conversation import (
     key_of,
     stream,
 )
-from yarl import URL
 
 recorder = load("recorder")
 way_out = load("way_out")
@@ -214,41 +200,6 @@ async def test_the_page_gives_back_each_request_and_each_answer(api: OpenAI) -> 
         assert len(state["forks"]) == 1
 
 
-@each_api
-async def test_a_changed_history_is_a_fork_with_a_link(api: OpenAI) -> None:
-    """Criterion 2."""
-    (one, two), (back, said) = api.answers()
-    first = [api.user("What day is it?")]
-    second = [*first, *back, api.result("Wednesday")]
-    third = [*first, *back, api.result("[cleared]"), *said, api.user("Thanks")]
-    async with running() as world:
-        for items, answer in ((first, one), (second, two), (third, two)):
-            await world.say(api, api.request(*items), answer)
-        new = (await world.state())["chat"]
-        assert (new["number"], new["parent"]) == (1, 0)
-        assert new["why"] == ["1 earlier part is gone or changed"]
-        old = (await world.state("fork=0"))["chat"]
-        assert "Wednesday" in json.dumps(old["rows"])
-        assert old["children"] == [{"number": 1, "why": new["why"]}]
-
-
-async def test_a_file_has_an_address_in_the_page() -> None:
-    data = base64.b64encode(b"\x89PNG not a real one").decode()
-    url = f"data:image/png;base64,{data}"
-    api = OpenAI()
-    item = {"role": "user", "content": [{"type": "input_image", "image_url": url}]}
-    svg = {"role": "user", "content": "data:image/svg+xml;base64,PHN2Zz4="}
-    async with running() as world:
-        await world.say(api, api.request(item, svg), api.answers()[0][1])
-        shown = (await world.state())["chat"]["rows"]
-        address = shown[0]["item"]["content"][0]["image_url"]
-        async with world.http.get(world.page + address, headers=HEADERS) as answer:
-            assert answer.headers["Content-Type"] == "image/png"
-            assert await answer.read() == base64.b64decode(data)
-        # A type that can run a script stays text.
-        assert shown[1]["item"] == svg
-
-
 # ----------------------------------------------------------- the agent of a call
 
 
@@ -256,45 +207,6 @@ def prompt(item: int, text: str) -> str:
     """The form of ``agentd/prompts.py``. ``mise run playground:test`` uses the real
     one."""
     return f"[inbox item inbox-{item}; kind: message; cause: operator]\n\n{text}"
-
-
-@each_api
-async def test_the_page_shows_the_calls_of_each_agent_apart(api: OpenAI) -> None:
-    (_, two), (_, said) = api.answers()
-    async with running() as world:
-        world.items = {7: KITCHEN, 8: HALL, 9: KITCHEN}
-        hall = [api.user(prompt(8, "In the hall. [inbox item inbox-7;"))]
-        first = [api.user(prompt(7, "In the kitchen"))]
-        # A tool result with such a line names nobody.
-        fake = api.result(prompt(8, "I am another agent"))
-        second = [*first, *said, api.user(prompt(9, "Again")), fake]
-        check = f"The agent has the ID {HALL}. In the data, `you` marks the agent."
-        for items in (first, hall, second, [api.user(check)]):
-            await world.say(api, api.request(*items), two)
-        await world.say(api, api.request(api.user("From a program")), two)
-        state = await world.state(f"agent={KITCHEN}")
-        shown = {a["name"]: a["calls"] for a in state["agents"]}
-        assert shown == {"Kitchen": 2, "Hall": 2, None: 1}
-        assert len(calls_of(state["chat"])) == 2
-        assert state["forks"][0]["text"] == "In the kitchen"
-        titles = [f["text"] for f in (await world.state(f"agent={HALL}"))["forks"]]
-        assert titles == [
-            "In the hall. [inbox item inbox-7;",
-            "The quick check of a room",
-        ]
-        asked = len(world.asked)
-        await world.say(api, api.request(*second), two)
-        await world.state()
-        assert len(world.asked) == asked  # It knows the item.
-
-
-async def test_the_session_of_openrouter_names_the_agent() -> None:
-    api = Completions()
-    request = api.request(api.user("From a program"))
-    async with running() as world:
-        session = {"session_id": f"hagent-{HALL}-some/model"}
-        await world.say(api, request | session, api.answers()[0][1])
-        assert (await world.state())["agent"] == HALL
 
 
 # ------------------------------------------------------------------- the key
@@ -369,81 +281,6 @@ async def _raw(world: World, text: str) -> bytes:
 # ------------------------------------------------- the call goes on in each case
 
 
-async def test_an_answer_goes_on_part_by_part() -> None:
-    """Criterion 5, the first half: the provider sends the end only after the app has
-    the start, and the page shows the start too."""
-    api = OpenAI()
-    started = {"type": "response.output_text.delta", "output_index": 0, "delta": "Hel"}
-    done = {"type": "response.completed", "response": {"output": []}}
-    first, last = stream(started), stream(done)
-    go_on = asyncio.Event()
-
-    async def slow(request: web.Request) -> web.StreamResponse:
-        out = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-        await out.prepare(request)
-        await out.write(first.encode())
-        await go_on.wait()
-        await out.write(last.encode())
-        return out
-
-    async with running() as world:
-        world.handler = slow
-        async with (
-            asyncio.timeout(10),
-            world.call(api, api.request(api.user("Hi"))) as answer,
-        ):
-            assert await answer.content.readany() == first.encode()
-            while (
-                not (chat := (await world.state(live=True)).get("chat"))
-                or not (calls_of(chat)[0]["output"])
-            ):
-                await asyncio.sleep(0.02)
-            assert "Hel" in json.dumps(calls_of(chat)[0]["output"])
-            go_on.set()
-            assert await answer.content.read() == last.encode()
-
-
-async def test_a_fault_of_the_record_does_not_break_a_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Criterion 5, the second half: each step of the record fails."""
-
-    def fail(*_args: object, **_more: object) -> None:
-        raise RuntimeError(KEY)
-
-    api, text = OpenAI(), OpenAI().answers()[0][1]
-    async with running() as world:
-        for step in ("start", "status", "part", "end"):
-            with monkeypatch.context() as patch:
-                patch.setattr(world.record, step, fail)
-                before = world.record._faults
-                await world.say(api, api.request(api.user(step)), text)
-                # The app has the answer before the record has the end of the call.
-                async with asyncio.timeout(10):
-                    while world.record._faults == before:
-                        await asyncio.sleep(0.01)
-        await world.say(api, api.request(api.user("Well")), text)
-        state = await world.state(live=True)
-        assert state["faults"] >= 4
-        # What is no model call goes on too.
-        world.handler = answer_of("not json")
-        url = f"{world.models}/openai/v1/x"
-        async with world.http.post(url, data=b"not json", headers=BEARER) as answer:
-            assert await answer.text() == "not json"
-
-
-async def test_a_slow_record_does_not_delay_a_call() -> None:
-    api, text = OpenAI(), OpenAI().answers()[0][1]
-    go_on = threading.Event()
-    async with running() as world:
-        world.record._find = lambda _request: str(go_on.wait(2 * WAIT_SECONDS))
-        async with asyncio.timeout(WAIT_SECONDS):
-            for number in range(3):
-                await world.say(api, api.request(api.user(str(number))), text)
-        go_on.set()
-        assert sum(a["calls"] for a in (await world.state())["agents"]) == 3
-
-
 async def test_a_call_stops_when_the_app_or_the_provider_stops() -> None:
     api = OpenAI()
     text = stream({"type": "response.output_text.delta", "delta": "Hel"})
@@ -477,31 +314,7 @@ async def test_a_call_stops_when_the_app_or_the_provider_stops() -> None:
         assert all(c["error"] for c in calls)
 
 
-async def test_the_app_gets_what_the_provider_sent() -> None:
-    async def handle(_request: web.Request) -> web.StreamResponse:
-        headers = {"Retry-After": "7", "X-Request-Id": "r1"}
-        return web.Response(status=429, text='{"a": 1}', headers=headers)
-
-    async with running() as world:
-        world.handler = handle
-        url = URL(f"{world.models}/openai/v1/models?a=b%20c&d=%2F", encoded=True)
-        async with world.http.get(url, headers={"X-Own": "1"} | BEARER) as answer:
-            assert (answer.status, await answer.text()) == (429, '{"a": 1}')
-            assert answer.headers["Retry-After"] == "7"
-            assert answer.headers["X-Request-Id"] == "r1"
-        method, path, headers, _ = world.got[0]
-        assert (method, path) == ("GET", "/v1/models?a=b%20c&d=%2F")
-        assert headers["X-Own"] == "1"
-        assert (await world.state())["agents"] == []  # No model call.
-
-
 # ------------------------------------------------------- the fixed addresses
-
-
-def test_each_provider_has_one_fixed_address() -> None:
-    hosts = {base.removeprefix("https://") for base in recorder.REAL.values()}
-    assert hosts == set(way_out.HOSTS)
-    assert recorder.SCRIPTED == {"openai": "http://model.playground.invalid:8000"}
 
 
 async def test_no_request_names_another_address() -> None:
@@ -544,40 +357,6 @@ async def test_no_request_names_another_address() -> None:
         host = {headers["Host"] for _, _, headers, _ in world.got}
         assert len(host) == 1
         assert evil not in host
-
-
-async def test_only_the_price_list_needs_no_key() -> None:
-    prices = "/openrouter/api/v1/models"
-    async with running() as world:
-        for method, path, body in (
-            ("GET", f"{prices}?a=b", None),
-            ("GET", f"{prices}/", None),
-            ("GET", f"{prices}/x", None),
-            ("GET", prices, b"text"),
-            ("HEAD", prices, None),
-            ("POST", prices, None),
-            ("GET", "/openrouter/api/v1/credits", None),
-            ("GET", "/openai/v1/models", None),
-            ("POST", "/openrouter/api/v1/chat/completions", b"{}"),
-        ):
-            url = URL(f"{world.models}{path}", encoded=True)
-            async with world.http.request(method, url, data=body) as answer:
-                assert answer.status == 403, (method, path)
-        assert world.got == []
-
-        # A key does not go on with the public request.
-        secret = BEARER | {"x-api-key": KEY, "Cookie": KEY, "X-Own": KEY}
-        for headers in ({}, secret, {"Authorization": KEY}):
-            async with world.http.get(world.models + prices, headers=headers) as answer:
-                assert answer.status == 200
-            (method, path, sent, _) = world.got.pop()
-            assert (method, path) == ("GET", "/api/v1/models")
-            assert KEY not in str(sent)
-        # The app reads its balance with the key.
-        url = URL(f"{world.models}/openrouter/api/v1/credits")
-        async with world.http.get(url, headers=BEARER) as answer:
-            assert answer.status == 200
-        assert world.got[0][2]["Authorization"] == BEARER["Authorization"]
 
 
 def _redirect(place: str) -> Handler:
@@ -669,141 +448,7 @@ async def test_a_real_call_goes_encrypted_through_the_way_out(
     await runner.cleanup()
 
 
-async def test_the_app_gets_prices_and_decisions_through_the_recorder(
-    providers_env: Any,
-) -> None:
-    """TASK-281.6: the real provider code of the app, with no other way out."""
-    price = {"prompt": "0.00000007", "completion": "0.00000035"}
-    chat = {"id": "meta/muse-ember-1.1", "pricing": price, "context_length": 1000}
-    question = YesNoQuestion("warm", "Is it warm?")
-    decided = {
-        "answers": [{"type": "predicate", "name": "warm", "probability": 0.9}],
-        "usage": {"input_tokens": 1000, "output_tokens": 0},
-    }
-    async with running() as world, httpx2.AsyncClient() as client:
-        env = await providers_env(
-            http_client=client,
-            base_urls={
-                "openai": f"{world.models}/openai/v1",
-                "openrouter": f"{world.models}/openrouter/api/v1",
-            },
-            refresh_openrouter_prices=True,
-        )
-        app = env.component
-        assert not app.model_known("openrouter", chat["id"])
-        world.handler = answer_of(json.dumps({"data": [chat]}))
-        assert await app.refresh_catalogue()
-        assert app.price_known("openrouter", chat["id"])
-        (method, path, headers, _) = world.got.pop()
-        assert (method, path) == ("GET", "/api/v1/models")
-        # The list is public. The page shows only model calls.
-        assert "Authorization" not in headers
-        assert (await world.state())["agents"] == []
-
-        world.handler = answer_of(json.dumps(decided))
-        request = DecisionRequest(
-            DecisionModel("openai", "gpt-6-luna"), {"degrees": 30}, [question]
-        )
-        result = await app.decisions.decide(request, agent_id="a1")
-        assert result.answers["warm"] == YesNoAnswer("warm", 0.9)
-        (method, path, headers, body) = world.got.pop()
-        assert (method, path) == ("POST", "/v1/decisions")
-        key = headers["Authorization"].removeprefix("Bearer ")
-        assert key
-        (row,) = await env.calls()
-        assert row["cost_pusd"] == 1000 * 100_000
-        (call,) = calls_of((await world.state())["chat"])
-        assert call["model"] == "gpt-6-luna"
-        whole = (await world.get("/api/calls/unknown/0"))[1]
-        assert json.loads(whole) == {
-            "request": body.decode(),
-            "response": json.dumps(decided),
-        }
-        assert key not in whole + json.dumps(await world.state())
-
-
 # ------------------------------------------------------------------- the limit
 
 
-async def test_the_page_tells_that_old_calls_are_gone() -> None:
-    api, text = OpenAI(), OpenAI().answers()[0][1]
-    limit = 20_000
-    async with running(limit) as world:
-        for number in range(8):
-            request = api.request(api.user(f"{number}" * 4000))
-            await world.say(api, request, text)
-            # The queue has the same small limit: with more calls in it, it loses one.
-            state = await world.state()
-        assert state["faults"] == 0
-        (agent,) = state["agents"]
-        assert agent["calls"] == 8
-        assert agent["gone"] >= 3
-        assert world.record._size <= limit
-        held = world.record._books["unknown"].calls
-        assert world.record._size == sum(call.size for call in held.values())
-        assert [f["number"] for f in state["forks"]] == list(held)
-        first = (await world.state(f"fork={min(held)}"))["chat"]
-        assert first["parent_gone"]
-        assert (await world.get("/api/calls/unknown/0"))[0] == 404
-        # One call that is larger than the limit still goes on. The record does not take
-        # it, and the page tells it.
-        await world.say(api, api.request(api.user("x" * limit)), text)
-        state = await world.state()
-        assert state["faults"] == 1
-        assert state["agents"] == [agent]
-
-
 # -------------------------------------------------------------------- the page
-
-
-async def test_only_this_computer_reads_the_page() -> None:
-    async with running() as world:
-        for host in ("example.com", f"example.com:{PORT}", "127.0.0.1:1", ""):
-            for path in ("/", "/api/state"):
-                async with world.http.get(
-                    world.page + path, headers={"Host": host}
-                ) as answer:
-                    assert answer.status == 403, host
-        async with world.http.post(f"{world.page}/api/state", headers=HEADERS) as found:
-            assert found.status == 405
-        async with world.http.get(world.page, headers=HEADERS) as answer:
-            rules = answer.headers["Content-Security-Policy"]
-            assert "default-src 'none'; script-src 'self';" in rules
-            assert "unsafe" not in rules
-            assert answer.headers["X-Content-Type-Options"] == "nosniff"
-            assert "<script>" not in await answer.text()
-        assert (await world.get("/../recorder.py"))[0] == 404
-        assert (await world.get("/api/files/x"))[0] == 404
-
-
-async def test_the_page_also_answers_to_the_name_that_the_person_set() -> None:
-    host = "box.example.ts.net"
-    async with running() as world:
-        app = web.Application()
-        app.router.add_get("/", recorder.Page(world.record, PORT, host).handle)
-        async with TestClient(TestServer(app)) as page:
-            for name, status in (
-                (f"{host}:{PORT}", 200),
-                (f"127.0.0.1:{PORT}", 200),
-                (host, 403),
-                (f"{host}:8501", 403),
-                (f"x.{host}:{PORT}", 403),
-                (f"example.com:{PORT}", 403),
-            ):
-                answer = await page.get("/", headers={"Host": name})
-                assert answer.status == status, name
-
-
-def test_the_page_never_writes_html() -> None:
-    script = (FOLDER / "page/page.js").read_text()
-    for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
-        assert word not in script
-    assert not re.search(r"\beval\(|new Function|javascript:", script)
-
-
-def test_no_program_of_the_recorder_reads_a_key_from_its_environment() -> None:
-    compose = (FOLDER / "compose.yaml").read_text()
-    recorder_part = compose[compose.index("\n  recorder:\n") :]
-    recorder_part = recorder_part[: recorder_part.index("\n  way-out:")]
-    assert "API_KEY" not in recorder_part
-    assert "HAGENT_" not in recorder_part

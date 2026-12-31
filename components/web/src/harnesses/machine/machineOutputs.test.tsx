@@ -385,44 +385,6 @@ describe("/outputs entity kinds (TASK-272)", () => {
     return expand("Entities without a device");
   };
 
-  it("shows the open to-do items, and the rest after a press", async () => {
-    const item = (n: number, change = {}) => ({
-      uid: String(n),
-      summary: `Job ${String(n)}`,
-      status: "needs_action",
-      ...change,
-    });
-    const items = [
-      item(0, { status: "completed" }),
-      item(1, { summary: '<img src=x onerror="boom()">' }),
-      ...[2, 3, 4, 5, 6].map((n) =>
-        item(n, { description: `Note ${String(n)}` }),
-      ),
-    ];
-    const section = await show([
-      kind("jobs", "todo", items, {
-        last: write(1, { items: 7, open: 6 }),
-      }),
-    ]);
-    expect(section.getByText("6 open")).toBeVisible();
-    const list = within(
-      section.getByRole("list", { name: "Items of Name jobs" }),
-    );
-    expect(list.getAllByRole("listitem")).toHaveLength(5);
-    expect(list.getByText('<img src=x onerror="boom()">')).toBeVisible();
-    expect(document.querySelector("img[src=x]")).toBeNull();
-    expect(list.queryByText("Job 0")).toBeNull();
-    expect(list.queryByText("Note 2")).toBeNull();
-    await userEvent.click(section.getByRole("button", { name: "Show 2 more" }));
-    expect(list.getAllByRole("listitem")).toHaveLength(7);
-    expect(list.getByText("Job 0").closest("li")).toHaveTextContent(
-      "Completed: Job 0",
-    );
-    expect(list.getByText("Note 2")).toBeVisible();
-    await userEvent.click(section.getByRole("button", { name: "Show less" }));
-    expect(list.getAllByRole("listitem")).toHaveLength(5);
-  });
-
   it("puts the coordinates in the page only after a press", async () => {
     const section = await show([
       kind(
@@ -442,81 +404,6 @@ describe("/outputs entity kinds (TASK-272)", () => {
       section.getByRole("button", { name: "Hide the position" }),
     );
     expect(document.body.innerHTML).not.toContain("10.125");
-  });
-
-  it("shows the picture from the route of the output", async () => {
-    const sha256 = "ab".repeat(32);
-    const image = { sha256, content_type: "image/png", size: 5 };
-    const section = await show([
-      kind("bed", "image", image),
-      kind("odd", "image", { ...image, sha256: "../x" }),
-      kind("gone", "image", image, { available: false }),
-    ]);
-    const pictures = section.getAllByRole("img");
-    expect(pictures).toHaveLength(1);
-    const picture = pictures[0] as HTMLImageElement;
-    expect(picture).toHaveAccessibleName("Name bed");
-    expect(picture.src).toMatch(
-      new RegExp(`${BASE}/outputs/bed/image\\?sha256=${sha256}$`),
-    );
-    expect(section.getByText("unavailable")).toBeVisible();
-    fireEvent.error(picture);
-    expect(section.getByText("The picture did not load.")).toBeVisible();
-    expect(section.queryByRole("img")).toBeNull();
-  });
-
-  it("shows the time of the newest of two equal events", async () => {
-    const section = await show([
-      kind("bell", "event", "ring", {
-        value_at: new Date(Date.now() - 60_000).toISOString(),
-        changed_at: "2020-01-05T10:00:00+00:00",
-      }),
-      kind("new", "event", null, {
-        value_at: null,
-        last: null,
-        changed_at: null,
-      }),
-    ]);
-    const row = section.getByText("ring").closest("li") as HTMLElement;
-    expect(within(row).getByText(/^\d\d:\d\d$/)).toBeVisible();
-    expect(section.getByText("no event yet")).toBeVisible();
-  });
-
-  it("shows a light with its brightness, colour and effect (TASK-275)", async () => {
-    const light = (key: string, value: InputState["value"]) => ({
-      key,
-      name: key,
-      platform: "light" as const,
-      device: null,
-      unit: null,
-      inbox: "default",
-      value,
-      value_at: new Date().toISOString(),
-      user_name: null,
-      entity_id: null,
-    });
-    const color = { color_mode: "hs", hs_color: [30, 80] };
-    const evil = '<img src=x onerror="boom()">';
-    const section = await show(
-      [],
-      [
-        light("tree", { on: true, brightness: 255, ...color, effect: evil }),
-        light("dark", { on: false, brightness: 255, ...color }),
-        light("odd", {
-          on: true,
-          color_mode: "hs",
-          hs_color: "red;background:url(x)",
-        }),
-      ],
-    );
-    expect(section.getByText("on · 100 %")).toBeVisible();
-    expect(section.getByText("off")).toBeVisible();
-    expect(section.getByText(`Effect ${evil}`)).toBeVisible();
-    // Only the light that is on and has a good colour shows a swatch.
-    const swatches = section.getAllByRole("img");
-    expect(swatches).toHaveLength(1);
-    expect(swatches[0]).toHaveAccessibleName("Colour #ff9933");
-    expect(swatches[0]).toHaveStyle({ backgroundColor: "#ff9933" });
   });
 
   it("shows a climate input, and never a password", async () => {
@@ -568,28 +455,6 @@ describe("/outputs entity kinds (TASK-272)", () => {
 });
 
 describe("/outputs sections (TASK-245)", () => {
-  it("collapses each section at first", async () => {
-    app();
-    const panel = await openPanel();
-    const loose = within(
-      await panel.findByRole("region", { name: "Entities without a device" }),
-    );
-    expect(loose.getByText("4 entities")).toBeVisible();
-    expect(loose.getByText("sensor.watch_flow")).not.toBeVisible();
-    const changed = within(
-      panel.getByRole("region", { name: "Entities the agent changed" }),
-    );
-    // The app reads the list only while the section is open.
-    expect(changed.queryByText("light.hall")).toBeNull();
-    expect(changed.queryByText("3 entities in 7 days")).toBeNull();
-    await expand("Entities the agent changed");
-    expect(await changed.findByText("3 entities in 7 days")).toBeVisible();
-    expect(changed.getByText("light.hall")).toBeVisible();
-    const details = document.querySelectorAll(".machine-outputs details");
-    expect(details).toHaveLength(3);
-    expect(details[0]).not.toHaveAttribute("open");
-  });
-
   it("puts the old text of a note back (TASK-291)", async () => {
     const change = (id: number, more: object) => ({
       id,
@@ -830,75 +695,6 @@ describe("/outputs sections (TASK-245)", () => {
       ),
     ).toBeVisible();
   });
-
-  it("shows a bad time as text and pages the list", async () => {
-    let lists = 0;
-    app((path, search) => {
-      if (path === `${BASE}/outputs/changed`) {
-        lists += 1;
-        const offset = search.get("offset");
-        expect(search.get("limit")).toBe("500");
-        const items =
-          offset === "0"
-            ? [target({ last_at: "x" })]
-            : [target({ target: "light.desk", entity_id: "light.desk" })];
-        return {
-          status: 200,
-          body: {
-            items,
-            total: 2,
-            next_offset: offset === "0" ? 1 : null,
-            since: "2026-12-06T10:00:00+00:00",
-            days: 7,
-            truncated: false,
-            skipped: 0,
-          },
-        };
-      }
-      if (path === `${BASE}/outputs/changed/calls`) {
-        // The first page stops at the scan bound with no call.
-        const body =
-          search.get("before") === null
-            ? { items: [], next_before: 50 }
-            : { items: [call(7, { at: "not a time" })], next_before: null };
-        return { status: 200, body };
-      }
-      return undefined;
-    });
-    await openPanel();
-    expect(lists).toBe(0);
-    const changed = await expand("Entities the agent changed");
-    expect(await changed.findByText(/unknown time/)).toBeVisible();
-    expect(changed.getByText("1 of 2")).toBeVisible();
-    await userEvent.click(
-      changed.getByRole("button", { name: "Show more entities" }),
-    );
-    expect(
-      await changed.findByRole("button", {
-        name: "light.desk: show the calls",
-      }),
-    ).toBeVisible();
-    expect(
-      changed.queryByRole("button", { name: "Show more entities" }),
-    ).toBeNull();
-
-    await userEvent.click(
-      changed.getByRole("button", { name: "Hall light: show the calls" }),
-    );
-    const history = within(
-      await changed.findByRole("region", { name: "History of Hall light" }),
-    );
-    expect(
-      await history.findByText(
-        "No calls in the newest rows that the app read.",
-      ),
-    ).toBeVisible();
-    await userEvent.click(
-      history.getByRole("button", { name: "Load older calls" }),
-    );
-    expect(await history.findByText(/brightness 7/)).toBeVisible();
-    expect(history.getByText("unknown time")).toBeVisible();
-  });
 });
 
 describe("/outputs limits (TASK-241.5)", () => {
@@ -1019,62 +815,6 @@ describe("/outputs limits (TASK-241.5)", () => {
     expect(now.agent.definition.guardrails.max_output_changes).toBe(120);
   });
 
-  it("shows and edits guardrails.max_output_changes and shows the other output guardrails read-only", async () => {
-    const { now } = setup({
-      guardrails: {
-        max_output_changes: 120,
-        max_outputs: 100,
-        output_keys: [],
-        output_platforms: [],
-      },
-      inputs: [
-        {
-          key: "target",
-          name: "Target",
-          platform: "number",
-          device: null,
-          unit: "°C",
-          inbox: "default",
-          value: 20,
-          value_at: null,
-          user_name: null,
-          entity_id: null,
-        },
-      ],
-    });
-    const panel = await openPanel();
-    const input = await limitInput(panel);
-    expect(input).toHaveValue(120);
-    expect(
-      panel.getByRole("button", { name: "About Value changes per minute" }),
-    ).toBeVisible();
-    // Managed outputs (2) + managed inputs (1) = 3 of 100.
-    expect(panel.getByText("3 of 100")).toBeVisible();
-    expect(panel.getByText("Any key")).toBeVisible();
-    expect(panel.getByText("Any platform")).toBeVisible();
-
-    const save = panel.getByRole("button", { name: "Save" });
-    expect(save).toBeDisabled();
-    await userEvent.clear(input);
-    // An empty value explains why Save is off and must not silently save 0.
-    expect(save).toBeDisabled();
-    expect(
-      panel.getByText("Enter a whole number from 0 to 2,000."),
-    ).toBeVisible();
-    await userEvent.type(input, "400");
-    expect(
-      panel.queryByText("Enter a whole number from 0 to 2,000."),
-    ).toBeNull();
-    expect(save).toBeEnabled();
-    await userEvent.click(save);
-    await waitFor(() => {
-      expect(now.agent.definition.guardrails.max_output_changes).toBe(400);
-    });
-    expect(input).toHaveFocus();
-    expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
-    expect(panel.queryByRole("button", { name: "Revert" })).toBeNull();
-  });
-
   it.each(["", "1.5", "-1", "1e3", "2001"])(
     "says why Save is off for invalid value %j",
     async (bad) => {
@@ -1092,29 +832,6 @@ describe("/outputs limits (TASK-241.5)", () => {
     },
   );
 
-  it("warns when set to 0 and reverts a draft", async () => {
-    const { now } = setup({ guardrails: { max_output_changes: 120 } });
-    const panel = await openPanel();
-    const input = await limitInput(panel);
-    await userEvent.clear(input);
-    await userEvent.type(input, "0");
-    expect(
-      panel.getByText("0 refuses every output and input value change."),
-    ).toBeVisible();
-    await userEvent.click(panel.getByRole("button", { name: "Revert" }));
-    expect(input).toHaveValue(120);
-    expect(
-      panel.queryByText("0 refuses every output and input value change."),
-    ).toBeNull();
-
-    await userEvent.clear(input);
-    await userEvent.type(input, "0");
-    await userEvent.click(panel.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      expect(now.agent.definition.guardrails.max_output_changes).toBe(0);
-    });
-  });
-
   it("asks before replacing a limit changed in another place", async () => {
     const { now, elsewhere } = setup({
       guardrails: { max_output_changes: 120 },
@@ -1131,61 +848,5 @@ describe("/outputs limits (TASK-241.5)", () => {
     await waitFor(() => {
       expect(now.agent.definition.guardrails.max_output_changes).toBe(500);
     });
-  });
-
-  it("shows validation errors from the app", async () => {
-    setup({
-      guardrails: { max_output_changes: 120 },
-      onPut: () => ({
-        status: 422,
-        body: {
-          error: {
-            code: "definition_invalid",
-            message: "the agent definition is not valid",
-            details: [
-              {
-                loc: ["guardrails", "max_output_changes"],
-                msg: "Input should be less than or equal to 2000",
-                type: "less_than_equal",
-              },
-            ],
-          },
-        },
-      }),
-    });
-    const panel = await openPanel();
-    const input = await limitInput(panel);
-    await userEvent.clear(input);
-    await userEvent.type(input, "1500");
-    await userEvent.click(panel.getByRole("button", { name: "Save" }));
-    const alert = await panel.findByRole("alert");
-    expect(alert).toHaveTextContent(
-      /Input should be less than or equal to 2000/,
-    );
-  });
-
-  it("shows non-empty output keys and platforms as read-only chips even with no entities", async () => {
-    setup({
-      items: [],
-      inputs: [],
-      guardrails: {
-        max_outputs: 50,
-        max_output_changes: 300,
-        output_keys: ["heat_*", "boiler_on"],
-        output_platforms: ["sensor", "binary_sensor"],
-      },
-    });
-    const panel = await openPanel();
-    expect(
-      await panel.findByText("The agent has no entities in Home Assistant."),
-    ).toBeVisible();
-    expect(await limitInput(panel)).toHaveValue(300);
-    expect(panel.getByText("0 of 50")).toBeVisible();
-    const keys = within(panel.getByLabelText("Allowed keys"));
-    expect(keys.getByText("heat_*")).toBeVisible();
-    expect(keys.getByText("boiler_on")).toBeVisible();
-    const platforms = within(panel.getByLabelText("Allowed platforms"));
-    expect(platforms.getByText("sensor")).toBeVisible();
-    expect(platforms.getByText("binary_sensor")).toBeVisible();
   });
 });

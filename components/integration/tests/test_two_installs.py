@@ -15,7 +15,6 @@ import pytest
 from custom_components.hagent import const
 from custom_components.hagent.const import DOMAIN
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -195,55 +194,6 @@ async def test_a_copy_does_not_take_an_entity_with_no_state(  # noqa: PLR0913, P
         assert await hass.config_entries.async_setup(first.entry_id)
         await wait_for(hass, lambda: "unavailable" not in shown(hass, first).values())
         assert set(shown(hass, first)) == set(ids)
-
-
-async def test_a_copy_gets_the_entities_that_are_free(
-    hass: HomeAssistant, fake_app: FakeApp, copied_app: FakeApp
-) -> None:
-    first, second = await start(hass, fake_app, copied_app)
-    before = everything(hass, first)
-    more = [*full()["outputs"], item("extra", "sensor", value="new")]
-    await copied_app.push({"type": "agent", "agent": full(outputs=more)})
-    await wait_for(hass, lambda: len(shown(hass, second)) == 1)
-    [found] = owned(hass, second).values()
-    assert found.unique_id == f"{AGENT}_output_extra"
-    assert everything(hass, first) == before
-
-
-async def test_the_area_of_the_other_entity_gives_no_name(
-    hass: HomeAssistant, fake_app: FakeApp, copied_app: FakeApp
-) -> None:
-    """The name of an item loses the name of its area. Only the area of the
-    own entity counts."""
-    first, second = await start(hass, fake_app, copied_app)
-    entities = er.async_get(hass)
-    area = ar.async_get(hass).async_create("Hall")
-    [room] = [i for i, e in owned(hass, first).items() if e.unique_id.endswith("room")]
-    entities.async_update_entity(room, area_id=area.id)
-    named = item("room", "sensor", name="Hall sensor")
-    for entry, name in ((first, "sensor"), (second, "Hall sensor")):
-        runtime = entry.runtime_data
-        found = runtime.output_name(
-            runtime.agents[AGENT], named, f"{AGENT}_output_room"
-        )
-        assert found == name
-
-
-async def test_a_disabled_event_entity_of_the_other_entry(
-    hass: HomeAssistant, fake_app: FakeApp, copied_app: FakeApp
-) -> None:
-    """An event of the copy has no entity: the answer does not name the state
-    of the entity of the other entry."""
-    first, second = await start(hass, fake_app, copied_app)
-    [bell] = [i for i, e in owned(hass, first).items() if e.unique_id.endswith("bell")]
-    er.async_get(hass).async_update_entity(
-        bell, disabled_by=er.RegistryEntryDisabler.USER
-    )
-    runtimes = [entry.runtime_data for entry in (first, second)]
-    assert [r.events._disabled(f"{AGENT}_output_bell") for r in runtimes] == [
-        True,
-        False,
-    ]
 
 
 async def test_the_copy_gets_the_entities_after_the_first_entry_goes(

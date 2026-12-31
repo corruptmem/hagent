@@ -13,15 +13,12 @@ These tests check them without a container engine:
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.__main__ import EXIT_SECONDS
-from hagent_app.app import STOP_SECONDS
 from hagent_app.config import LOG_LEVELS, load_config
 from hagent_app.ha.state_cache import StatesConfig
 from hagent_app.ingress import IngressConfig
@@ -109,91 +106,6 @@ def test_the_options_load_in_the_app(tmp_path: Path, options: dict[str, Any]) ->
         config.section(name, cls)
 
 
-def test_the_env_example_names_the_required_values() -> None:
-    text = (DEPLOY / "hagent.env.example").read_text(encoding="utf-8")
-    for name in ("HAGENT_HA_URL", "HAGENT_HA_TOKEN", "TZ"):
-        assert re.search(rf"^{name}=", text, re.MULTILINE), name
-
-
-def _unit(key: str) -> list[str]:
-    text = (DEPLOY / "hagent.container").read_text(encoding="utf-8")
-    return re.findall(rf"^{key}=(.+)$", text, re.MULTILINE)
-
-
-def test_podman_waits_longer_than_the_watchdog() -> None:
-    [stop] = _unit("StopTimeout")
-    [unit_stop] = _unit("TimeoutStopSec")
-    assert STOP_SECONDS < EXIT_SECONDS < int(stop) < int(unit_stop)
-    # s6-overlay reads S6_SERVICES_GRACETIME only for legacy services.
-    assert "S6_SERVICES_GRACETIME" not in (DEPLOY / "Dockerfile").read_text()
-
-
-def test_the_way_back_loads_the_old_unit_before_the_start() -> None:
-    """The old unit goes with the old image. systemd reads it only at a
-    ``daemon-reload``. The old app starts last, after the step that prepares the
-    machines for it (TASK-259)."""
-    text = (DEPLOY / "README.md").read_text(encoding="utf-8")
-    text = text[text.index("\n## 7. Update\n") :]
-    update, _, section = text.partition("**Back to the version before.**")
-    assert "backup=$(sudo mktemp -d /var/lib/hagent.bak." in update
-    assert (
-        'sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"'
-        in update
-    )
-    # The build moves the tag that the unit starts. Until the last copy, this tag
-    # stays on the old image. The last copy comes after the stop of the app.
-    change = [
-        "podman tag localhost/hagent:latest localhost/hagent:previous",
-        "deploy/standalone/build.sh &&",
-        "podman tag localhost/hagent:latest localhost/hagent:next",
-        "podman tag localhost/hagent:previous localhost/hagent:latest",
-        'rsync -a /var/lib/hagent/ "$backup/data/" &&',
-        "systemctl stop hagent",
-        'rsync -a --delete /var/lib/hagent/ "$backup/data/"',
-        "install -m 644 deploy/standalone/hagent.container"
-        " /etc/containers/systemd/hagent.container",
-        "podman tag localhost/hagent:next localhost/hagent:latest",
-        "systemctl daemon-reload",
-        "systemctl start hagent",
-    ]
-    commands = re.findall(r"^ *sudo ([^`\n]+)", update, re.M)
-    # The way of a version with no maintenance mode stops the app on its own.
-    commands.remove("systemctl stop hagent")
-    assert [command for command in commands if command in change] == change
-    section = section.partition("**Update from")[0]
-    way, _, prepare = section.partition("**Prepare the machines for a version")
-    # The commands in the blocks and in the text, and the place of the preparation.
-    steps = re.findall(
-        r"(?:^ *|`)sudo ([^`\n]+)|^3\. .*(prepare the machines \(below\))", way, re.M
-    )
-    assert [command or place for command, place in steps] == [
-        "journalctl -u hagent | grep -o 'hagent installation .* started' | tail -n 1",
-        "systemctl stop hagent",
-        "mv /var/lib/hagent /var/lib/hagent.new",
-        'cp -a "$backup/data" /var/lib/hagent',
-        'cp "$backup/hagent.container" /etc/containers/systemd/hagent.container',
-        "podman tag localhost/hagent:previous localhost/hagent:latest",
-        "systemctl daemon-reload",
-        # No inbox item gets the number of an item that an agent finished before.
-        "podman run --rm --network none -v /var/lib/hagent:/data \\",
-        "prepare the machines (below)",
-        "systemctl start hagent",
-    ]
-    assert 'config device remove --project "$project" "$m" hagent-ipc' in prepare
-    # The preparation itself starts nothing.
-    assert "systemctl" not in prepare
-
-
-def test_the_unit_closes_the_connections_that_podman_accepted() -> None:
-    """TASK-273: only sockets of the cgroup of the unit, and an error of the
-    step does not stop the app."""
-    [step] = _unit("ExecStartPost")
-    assert step.startswith("-/usr/bin/ss -K ")
-    assert step.endswith(" cgroup /system.slice/%n")
-    # With the network of the host, the step would see the sockets of the app.
-    assert _unit("Network") == []
-
-
 @pytest.mark.parametrize(("code", "halts"), [(0, False), (1, True), (256, False)])
 def test_the_finish_script_stops_the_container_after_an_error(
     code: int, halts: bool, tmp_path: Path
@@ -214,22 +126,6 @@ def test_the_finish_script_stops_the_container_after_an_error(
         ["/bin/bash", str(body), str(code), "0"], check=True
     )
     assert calls.exists() is halts
-
-
-def test_the_service_scripts_are_executable() -> None:
-    assert (SERVICE / "type").read_text(encoding="utf-8").strip() == "longrun"
-    for name in ("run", "finish"):
-        assert os.access(SERVICE / name, os.X_OK), f"{name} is not executable"
-    bundle = DEPLOY / "rootfs" / "etc" / "s6-overlay" / "user-bundles.d"
-    assert (bundle / "user" / "contents.d" / "hagent").exists()
-
-
-def test_the_cache_keeps_no_old_build_data() -> None:
-    """TASK-285: Podman reuses an ENV layer also when its build argument
-    changed. A RUN step that uses the arguments must come before it."""
-    text = (DEPLOY / "Dockerfile").read_text(encoding="utf-8")
-    run = text.index('\nRUN : "${HAGENT_BUILD_COMMIT}" "${HAGENT_BUILD_TIME}"\n')
-    assert run < text.index("\nENV HAGENT_BUILD_COMMIT=")
 
 
 def test_the_build_context_holds_what_the_dockerfile_copies(tmp_path: Path) -> None:

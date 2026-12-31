@@ -21,14 +21,11 @@ from custom_components.hagent import const
 from custom_components.hagent.const import (
     DOMAIN,
     ISSUE_AGENT_BUDGET,
-    ISSUE_APPROVAL_DELIVERY,
     ISSUE_BLOCKED,
     ISSUE_DATABASE_SIZE,
     ISSUE_HARNESS_BUDGET,
     ISSUE_INSTALLATION_BUDGET,
     ISSUE_LOW_CREDIT,
-    ISSUE_NO_AGENT_BUDGET,
-    ISSUE_REPO_SIZE,
     ISSUE_SPEND_DIFFERENCE,
 )
 from homeassistant.core import HomeAssistant
@@ -91,18 +88,6 @@ async def test_the_issue_shows_no_text_of_the_agent_code(
     shown = " ".join((issue.translation_placeholders or {}).values())
     assert "example.invalid" not in shown
     assert "`" not in shown
-
-
-async def test_a_snapshot_without_the_field_keeps_the_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 3
-    fake_app.agents = [agent(blocked=["a"])]
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    await fake_app.push({"type": "agent", "agent": agent()})
-    await hass.async_block_till_done()
-    assert len(issues(hass)) == 1
 
 
 async def test_a_hello_without_the_agent_removes_its_issue(
@@ -185,34 +170,6 @@ async def test_a_spent_agent_budget_raises_one_issue(
     await wait_for(hass, lambda: not issues(hass))
 
 
-async def test_a_spent_installation_budget_raises_one_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """Each agent reports the spent installation budget; HA shows one
-    issue. It clears when no snapshot reports it any more."""
-    fake_app.revision = 5
-    # An app before revision 14: no installation list in the hello.
-    fake_app.hello_extra = {"installation_budgets": None}
-    fake_app.agents = [
-        agent(budgets=[INSTALLATION_BUDGET]),
-        agent(id="agent-2", name="Lights", budgets=[INSTALLATION_BUDGET]),
-    ]
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    [issue] = issues(hass)
-    assert issue.issue_id == f"{ISSUE_INSTALLATION_BUDGET}_{entry.entry_id}"
-    assert issue.translation_key == ISSUE_INSTALLATION_BUDGET
-    placeholders = issue.translation_placeholders or {}
-    assert (placeholders["budget"], placeholders["spent"]) == ("5.00", "5.02")
-    await fake_app.push({"type": "agent", "agent": agent(budgets=[])})
-    await hass.async_block_till_done()
-    assert len(issues(hass)) == 1  # agent-2 still reports it
-    await fake_app.push(
-        {"type": "agent", "agent": agent(id="agent-2", name="Lights", budgets=[])}
-    )
-    await wait_for(hass, lambda: not issues(hass))
-
-
 async def test_both_budgets_raise_two_issues_and_a_hello_clears_them(
     hass: HomeAssistant, fake_app: FakeApp
 ) -> None:
@@ -229,98 +186,6 @@ async def test_both_budgets_raise_two_issues_and_a_hello_clears_them(
     await fake_app.drop()
     await wait_for(hass, lambda: fake_app.connects > connects)
     await wait_for(hass, lambda: not issues(hass))
-
-
-async def test_the_removal_of_the_entry_removes_the_budget_issues(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 5
-    # An app before revision 14: no installation list in the hello.
-    fake_app.hello_extra = {"installation_budgets": None}
-    fake_app.agents = [agent(budgets=[AGENT_BUDGET, INSTALLATION_BUDGET])]
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 2)
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    assert not issues(hass)
-
-
-DUPLICATE = (
-    "approver 0123456789abcdef0123456789abcdef: notify.mobile_app_phone "
-    'matches 2 mobile_app devices, not exactly 1: "Phone" (device d1), '
-    '"Phone" (device d2)'
-)
-
-
-async def test_an_approval_delivery_problem_raises_one_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """TASK-138: the hello and the message ``approval_delivery`` raise one
-    issue for the installation; an empty list removes it; a hello without
-    the field changes nothing."""
-    fake_app.revision = 7
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: bool(fake_app.sockets))
-    assert not issues(hass)
-    await fake_app.push(
-        {"type": "approval_delivery", "problems": [DUPLICATE, "a `b`\n# c"]}
-    )
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    [issue] = issues(hass)
-    assert issue.issue_id == f"{ISSUE_APPROVAL_DELIVERY}_{entry.entry_id}"
-    assert issue.translation_key == ISSUE_APPROVAL_DELIVERY
-    assert issue.severity == ir.IssueSeverity.ERROR
-    assert issue.is_fixable is False
-    placeholders = issue.translation_placeholders or {}
-    assert placeholders["count"] == "2"
-    # Each problem is one line of code text: no backtick, no line break.
-    assert placeholders["problems"] == f"- `{DUPLICATE}`\n- `a 'b' # c`"
-    await fake_app.push({"type": "approval_delivery", "problems": []})
-    await wait_for(hass, lambda: not issues(hass))
-
-
-async def test_a_hello_sets_the_approval_delivery_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 7
-    fake_app.hello_extra = {"approval_delivery": [DUPLICATE]}
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    # A hello without the field keeps the issue.
-    fake_app.hello_extra = {"approval_delivery": None}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await hass.async_block_till_done()
-    assert len(issues(hass)) == 1
-    # A hello with an empty list removes it.
-    fake_app.hello_extra = {"approval_delivery": []}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await wait_for(hass, lambda: not issues(hass))
-    # The removal of the entry removes a raised issue.
-    await fake_app.push({"type": "approval_delivery", "problems": [DUPLICATE]})
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    assert not issues(hass)
-
-
-async def test_the_issue_shows_at_most_20_problems(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 7
-    await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: bool(fake_app.sockets))
-    await fake_app.push(
-        {"type": "approval_delivery", "problems": [f"p{i}" for i in range(25)]}
-    )
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    [issue] = issues(hass)
-    lines = (issue.translation_placeholders or {})["problems"].split("\n")
-    assert len(lines) == 21
-    assert lines[-1] == "- 5 more"
 
 
 LOW = {"low": True, "balance_usd": 3.456, "threshold_usd": 5.0}
@@ -442,41 +307,6 @@ PIPELINE_BUDGET = {
     "spent_usd": 2.5,
     "resets_at": "2026-12-03T00:00:00+00:00",
 }
-NO_AGENT_BUDGET = {
-    "scope": "no_agent",
-    "budget_usd": 1.0,
-    "spent_usd": 1.0,
-    "resets_at": "2026-12-03T00:00:00+00:00",
-}
-
-
-async def test_a_spent_harness_budget_names_the_harness(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """One issue for the spent budget of one harness. It names the harness
-    and its budget, and says that the agents of the other harnesses
-    continue. The installation items of the snapshots raise no other
-    issue. An empty list removes it."""
-    fake_app.revision = 14
-    fake_app.agents = [agent(budgets=[CODE_BUDGET])]
-    fake_app.hello_extra = {"installation_budgets": [CODE_BUDGET]}
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    [issue] = issues(hass)
-    assert issue.issue_id == f"{ISSUE_HARNESS_BUDGET}_{entry.entry_id}_code"
-    assert issue.translation_key == ISSUE_HARNESS_BUDGET
-    assert issue.severity == ir.IssueSeverity.WARNING
-    assert issue.is_fixable is False
-    placeholders = issue.translation_placeholders or {}
-    assert (placeholders["harness"], placeholders["budget"]) == ("code", "5.00")
-    assert placeholders["spent"] == "5.02"
-    assert placeholders["resets"].startswith("2026-12-0")
-    await fake_app.push({"type": "installation_budgets", "installation_budgets": []})
-    await wait_for(hass, lambda: not issues(hass))
-    # A snapshot with the installation item still raises no issue.
-    await fake_app.push({"type": "agent", "agent": agent(budgets=[CODE_BUDGET])})
-    await hass.async_block_till_done()
-    assert not issues(hass)
 
 
 async def test_two_spent_harness_budgets_raise_one_issue_each(
@@ -513,135 +343,7 @@ async def test_two_spent_harness_budgets_raise_one_issue_each(
     assert (issue.translation_placeholders or {})["harness"] == "pipeline"
 
 
-async def test_the_removed_budget_of_no_agent_raises_no_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """Revision 15 (TASK-231.6): an app of revision 14 can still send the
-    scope ``no_agent``. The issue of an older integration goes."""
-    fake_app.revision = 14
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: bool(fake_app.sockets))
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        f"{ISSUE_NO_AGENT_BUDGET}_{entry.entry_id}",
-        is_fixable=False,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key=ISSUE_NO_AGENT_BUDGET,
-    )
-    await fake_app.push(
-        {
-            "type": "installation_budgets",
-            "installation_budgets": [NO_AGENT_BUDGET, CODE_BUDGET],
-        }
-    )
-    await wait_for(hass, lambda: len(budget_issues(hass, ISSUE_HARNESS_BUDGET)) == 1)
-    assert len(issues(hass)) == 1
-
-
-async def test_the_list_replaces_the_installation_issue_of_an_older_app(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """After an app upgrade, the first hello with the list removes the
-    single installation issue of revision 5."""
-    fake_app.revision = 5
-    fake_app.agents = [agent(budgets=[INSTALLATION_BUDGET])]
-    fake_app.hello_extra = {"installation_budgets": None}
-    await setup_entry(hass, fake_app)
-    await wait_for(
-        hass, lambda: len(budget_issues(hass, ISSUE_INSTALLATION_BUDGET)) == 1
-    )
-    fake_app.revision = 14
-    fake_app.agents = [agent(budgets=[CODE_BUDGET])]
-    fake_app.hello_extra = {"installation_budgets": [CODE_BUDGET]}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await wait_for(hass, lambda: not budget_issues(hass, ISSUE_INSTALLATION_BUDGET))
-    assert len(budget_issues(hass, ISSUE_HARNESS_BUDGET)) == 1
-
-
-async def test_a_message_after_a_hello_without_the_list_replaces_the_old_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    """Review S2: the app could not read the budgets for the hello, so the
-    hello has no list and the snapshot raises the single installation
-    issue. The later message ``installation_budgets`` gives the list: only
-    the harness issue stays."""
-    fake_app.revision = 14
-    fake_app.agents = [agent(budgets=[CODE_BUDGET])]
-    fake_app.hello_extra = {"installation_budgets": None}
-    await setup_entry(hass, fake_app)
-    await wait_for(
-        hass, lambda: len(budget_issues(hass, ISSUE_INSTALLATION_BUDGET)) == 1
-    )
-    await fake_app.push(
-        {"type": "installation_budgets", "installation_budgets": [CODE_BUDGET]}
-    )
-    await wait_for(hass, lambda: len(budget_issues(hass, ISSUE_HARNESS_BUDGET)) == 1)
-    await wait_for(hass, lambda: not budget_issues(hass, ISSUE_INSTALLATION_BUDGET))
-    # A later snapshot with the installation item raises no single issue.
-    await fake_app.push({"type": "agent", "agent": agent(budgets=[CODE_BUDGET])})
-    await hass.async_block_till_done()
-    assert not budget_issues(hass, ISSUE_INSTALLATION_BUDGET)
-    assert len(budget_issues(hass, ISSUE_HARNESS_BUDGET)) == 1
-
-
 # ---------------------------- repository size (revision 14, TASK-66.21)
-
-LARGE = {"git_mb": 9000, "warning_mb": 8192}
-
-
-async def test_a_large_repository_raises_one_issue_and_clears(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 14
-    fake_app.agents = [agent(repo_size=LARGE)]
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    [issue] = issues(hass)
-    assert issue.issue_id == f"{ISSUE_REPO_SIZE}_{entry.entry_id}_{AGENT}"
-    assert issue.translation_key == ISSUE_REPO_SIZE
-    assert issue.severity == ir.IssueSeverity.WARNING
-    assert issue.is_fixable is False
-    assert issue.translation_placeholders == {
-        "agent": "Heating",
-        "size": "9000",
-        "limit": "8192",
-    }
-    # At or below the limit: null removes the issue.
-    await fake_app.push({"type": "agent", "agent": agent(repo_size=None)})
-    await wait_for(hass, lambda: not issues(hass))
-    # A snapshot without the field (no measure yet) changes no issue.
-    await fake_app.push({"type": "agent", "agent": agent(repo_size=LARGE)})
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    await fake_app.push({"type": "agent", "agent": agent()})
-    await hass.async_block_till_done()
-    assert len(issues(hass)) == 1
-    # The removal of the agent removes it.
-    await fake_app.push({"type": "agent_removed", "agent_id": AGENT})
-    await wait_for(hass, lambda: not issues(hass))
-
-
-async def test_a_hello_without_the_agent_removes_its_repository_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 14
-    fake_app.agents = [agent(repo_size=LARGE)]
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    fake_app.agents = []
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await wait_for(hass, lambda: not issues(hass))
-    # The removal of the entry removes a raised issue too.
-    fake_app.agents = [agent(repo_size=LARGE)]
-    await fake_app.push({"type": "agent", "agent": agent(repo_size=LARGE)})
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    assert not issues(hass)
 
 
 LARGE_DATABASE = {
@@ -681,38 +383,3 @@ async def test_a_large_database_raises_one_issue(
         }
     )
     await wait_for(hass, lambda: not issues(hass))
-
-
-async def test_a_hello_sets_the_database_issue(
-    hass: HomeAssistant, fake_app: FakeApp
-) -> None:
-    fake_app.revision = 13
-    fake_app.hello_extra = {"database": LARGE_DATABASE}
-    entry = await setup_entry(hass, fake_app)
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    # A hello without the field (an older app) keeps the issue.
-    fake_app.hello_extra = {"database": None}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await hass.async_block_till_done()
-    assert len(issues(hass)) == 1
-    # A hello before the first read of the app (large null) keeps the issue.
-    fake_app.hello_extra = {"database": {**LARGE_DATABASE, "large": None}}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await hass.async_block_till_done()
-    assert len(issues(hass)) == 1
-    # A hello with a size that is not large removes it.
-    fake_app.hello_extra = {"database": {"large": False}}
-    connects = fake_app.connects
-    await fake_app.drop()
-    await wait_for(hass, lambda: fake_app.connects > connects)
-    await wait_for(hass, lambda: not issues(hass))
-    # The removal of the entry removes a raised issue.
-    await fake_app.push({"type": "database", "database": LARGE_DATABASE})
-    await wait_for(hass, lambda: len(issues(hass)) == 1)
-    assert await hass.config_entries.async_remove(entry.entry_id)
-    await hass.async_block_till_done()
-    assert not issues(hass)

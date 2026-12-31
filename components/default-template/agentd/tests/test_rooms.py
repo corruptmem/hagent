@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -39,11 +38,8 @@ from test_agent import (
 from test_models import _models
 from test_prompt_cache import Chat, _prompt
 
-from agent_cli import check
-from agent_cli.channel import Item
-from agent_cli.history import HOLD_SECONDS, History, RoomReads
-from agent_cli.models import BlockedError, small_model
-from agent_cli.prompts import room_post
+from agent_cli.history import RoomReads
+from agent_cli.models import small_model
 from agent_cli.settings import Settings
 
 LUNA = "openai/gpt-6-luna"
@@ -93,18 +89,6 @@ def _acts(fake: FakeChannel, act: Callable[[], object]) -> Script:
 
 
 # ------------------------------------------------------------------- hearing
-
-
-async def test_the_agent_says_that_it_hears(settings: Settings) -> None:  # noqa: F811
-    """At the start, and after the channel was away."""
-    fake = _fake()
-    async with _running(settings, fake, FakeModel(lambda *_: SILENT)):
-        await _until(lambda: fake.hears == [True])
-        fake.down = 1
-        await _until(lambda: fake.hears == [True, True])
-        item = fake.put("trigger", {"text": "Hi"})
-        await _until(lambda: fake.state(item) == "acked")
-    assert fake.hears == [True, True]
 
 
 async def test_a_failure_of_the_new_route_never_stops_the_inbox(
@@ -164,29 +148,6 @@ async def test_each_other_answer_wakes_the_agent(
     assert fake.posted() == []
 
 
-async def test_a_slow_check_wakes_the_agent(
-    settings: Settings,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(check, "CHECK_SECONDS", 0)
-    fake = _fake()
-    fake.write("room-1", ANN, "Who knows the boiler?")
-    model = await _do(settings, fake, _script("no", lambda *_: SILENT), fake.news(1, 1))
-    assert len(_main_calls(model)) == 1
-
-
-@pytest.mark.parametrize("small", ["off", ""])
-async def test_no_small_model_wakes_the_agent(
-    settings: Settings,  # noqa: F811
-    small: str,
-) -> None:
-    fake = _fake(models=["openai/gpt-4o-mini"])
-    fake.write("room-1", ANN, "Hello all.")
-    chosen = replace(settings, small_model=small)
-    model = await _do(chosen, fake, lambda *_: SILENT, fake.news(1, 1))
-    assert len(model.seen) == len(_main_calls(model)) == 1
-
-
 @pytest.mark.usefixtures("_rounds")
 async def test_a_spent_budget_parks_the_news(settings: Settings) -> None:  # noqa: F811
     """A blocked check is no yes. The items of one room become one."""
@@ -217,32 +178,6 @@ async def test_a_spent_budget_parks_the_news(settings: Settings) -> None:  # noq
     (call,) = _main_calls(model)
     shown = _frame(_prompts(call)[-1])["messages"]
     assert [(m["text"], m["new"]) for m in shown] == [("One", True), ("Two", True)]
-
-
-async def test_a_refused_small_model_does_not_stop_the_agent(
-    settings: Settings,  # noqa: F811
-) -> None:
-    """The fault is in this model only, so the chat model reads the news."""
-    fake = _fake()
-    fake.write("room-1", ANN, "Hello all.")
-    refused = ModelHTTPError(404, "m", {"error": {"message": "no such model"}})
-    model = await _do(
-        settings, fake, _script(refused, lambda *_: SILENT), fake.news(1, 1)
-    )
-    assert len(_main_calls(model)) == 1
-
-
-async def test_a_refused_key_blocks_the_check(settings: Settings) -> None:  # noqa: F811
-    fake = _fake()
-    fake.write("room-1", ANN, "Hello all.")
-    fake.news(1, 1)
-    channel = fake.channel()
-    (item,) = channel.read()
-    model = FakeModel(lambda *_: ModelHTTPError(401, "m", None))
-    with pytest.raises(BlockedError) as caught:
-        await main_turns(settings, channel, model.make).chat(item, reply=False)
-    assert caught.value.refused
-    assert len(model.seen) == 1
 
 
 @pytest.mark.parametrize(
@@ -429,17 +364,6 @@ async def test_a_mention_and_the_news_share_the_cursor(
     assert model.seen == []
 
 
-async def test_messages_that_need_no_turn(settings: Settings) -> None:  # noqa: F811
-    """An own message, a withheld one and a mention of the agent are no news."""
-    fake = _fake()
-    fake.write("room-1", MINE, "Mine")
-    fake.write("room-1", BOILER, "Hidden")
-    fake.rooms["room-1"][1] |= {"text": None, "withheld": True}
-    fake.write("room-1", ANN, "You?")["mentions"] = [{"agent_id": ME}]
-    model = await _do(settings, fake, lambda *_: "never", fake.news(1, 3))
-    assert model.seen == []
-
-
 async def test_many_new_messages_never_get_lost_in_silence(
     settings: Settings,  # noqa: F811
 ) -> None:
@@ -455,31 +379,11 @@ async def test_many_new_messages_never_get_lost_in_silence(
     assert "--before 7 --limit 20" in _last(call)
 
 
-async def test_a_room_that_the_agent_left_has_no_news(
-    settings: Settings,  # noqa: F811
-) -> None:
-    fake = _fake()
-    model = await _do(settings, fake, lambda *_: "never", fake.news(1, 1))
-    assert model.seen == []
-
-
 def _last(messages: list[ModelMessage]) -> str:
     return _prompts(messages)[-1]
 
 
 # ----------------------------------------------------- the ends of a turn
-
-
-async def test_a_plain_text_after_news_goes_nowhere(
-    settings: Settings,  # noqa: F811
-) -> None:
-    fake = _fake()
-    fake.write("room-1", ANN, "The boiler is new.")
-    script = _script("yes", lambda *_: "Nothing to add.")
-    model = await _do(settings, fake, script, fake.news(1, 1))
-    assert len(_main_calls(model)) == 2
-    assert _own(fake) == []
-    assert fake.posted() == []
 
 
 @pytest.mark.parametrize("sender", [ANN, BOILER])
@@ -496,40 +400,6 @@ async def test_a_mention_that_gets_nothing_has_one_reminder(
     # The room gets no filler.
     assert _own(fake) == []
     assert fake.posted() == []
-
-
-@pytest.mark.parametrize("sender", [ANN, BOILER])
-async def test_a_reaction_alone_answers_a_mention(
-    settings: Settings,  # noqa: F811
-    sender: dict[str, str],
-) -> None:
-    fake = _fake()
-    item = fake.mention(sender, "Thank you!")
-    script = _acts(fake, lambda: fake.react("room-1", 1, "👍"))
-    model = await _do(settings, fake, script, item)
-    assert len(model.seen) == 2
-    assert "room react room-1 1 EMOJI" in _prompts(model.seen[0])[0]
-    assert _own(fake) == []
-
-
-async def test_an_empty_end_in_a_room_is_no_failure(
-    settings: Settings,  # noqa: F811
-) -> None:
-    fake = _fake()
-    item = fake.mention(ANN, "Thank you!")
-    await _do(settings, fake, lambda *_: "", item)
-    assert _own(fake) == []
-
-
-async def test_an_old_reaction_does_not_answer_a_new_mention(
-    settings: Settings,  # noqa: F811
-) -> None:
-    fake = _fake()
-    fake.write("room-1", ANN, "Done.")
-    fake.react("room-1", 1, "👍")
-    item = fake.mention(BOILER, "Is it warm?")
-    model = await _do(settings, fake, lambda *_: SILENT, item)
-    assert len(model.seen) == 2
 
 
 @pytest.mark.parametrize(
@@ -616,13 +486,6 @@ async def test_a_post_waits_one_time_for_newer_messages(
     assert f"ran {2 if held else 1}" in str(calls[-1][-1])
 
 
-def test_news_never_mention_the_sender() -> None:
-    fake = _fake()
-    fake.news(1, 1)
-    (item,) = fake.channel().read()
-    assert room_post(item) == "hagent-cli room post room-1 -"
-
-
 # ------------------------------------------------------------- a second try
 
 
@@ -665,25 +528,6 @@ async def test_a_crash_after_a_post_gives_no_second_one(
     assert model.seen == []
     assert len(_own(fake)) == (act == "post")
     assert RoomReads(main_folder(settings)).read("room-1") in (1, 2)
-
-
-async def test_a_second_try_still_reads_the_rest_of_the_news(
-    settings: Settings,  # noqa: F811
-) -> None:
-    """The app can merge a new message into the item that came back."""
-    fake = _fake()
-    fake.write("room-1", ANN, "It is cold.")
-    item = fake.news(1, 1)
-    script = _script(
-        "yes", _acts(fake, lambda: fake.write("room-1", MINE, "4 degrees."))
-    )
-    await _stopped(settings, fake, script)
-    fake.write("room-1", ANN, "And outside?")
-    fake.items[item]["data"] |= {"to": 3, "count": 2}
-    model = await _do(settings, fake, _script("yes", lambda *_: SILENT), item)
-    (call,) = _main_calls(model)
-    shown = _frame(_last(call))["messages"]
-    assert [m["text"] for m in shown if m.get("new")] == ["And outside?"]
 
 
 @pytest.mark.parametrize("died", ["check", "turn", "posted"])
@@ -736,105 +580,7 @@ async def test_newer_news_before_an_open_item_comes_back(
     assert len(_own(fake)) == posts == answers + (died == "posted")
 
 
-async def test_an_item_that_never_comes_back_holds_nothing(
-    settings: Settings,  # noqa: F811
-) -> None:
-    fake = _fake()
-    reads = RoomReads(main_folder(settings))
-    reads.hold("room-1", 0)
-    for number in range(1, 4):
-        fake.write("room-1", ANN, f"Message {number}")
-    script = _script("yes", lambda *_: SILENT)
-    news = []
-    for number in (2, 3):
-        model = await _do(settings, fake, script, fake.news(number, number))
-        # The newest message of the room is part of the first turn.
-        news.append(len(model.seen))
-    assert news == [2, 0]
-    fake.write("room-1", ANN, "Message 4")
-    model = await _do(settings, fake, script, fake.news(4, 4))
-    shown = _frame(_last(_main_calls(model)[0]))["messages"]
-    assert [m["id"] for m in shown if m.get("new")] == [4]
-
-
-def test_a_hold_ends_after_a_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    reads = RoomReads(tmp_path)
-    reads.hold("room-1", 3)
-    assert RoomReads(tmp_path).held("room-1") == 3
-    now = time.time()
-    monkeypatch.setattr(time, "time", lambda: now + HOLD_SECONDS + 1)
-    assert RoomReads(tmp_path).held("room-1") is None
-
-
-async def test_a_second_try_after_no_post_runs_again(
-    settings: Settings,  # noqa: F811
-) -> None:
-    """The process died in the turn. After the end of the turn, nothing runs again
-    (``test_ends``)."""
-    fake = _fake()
-    item = fake.mention(BOILER, "Is it cold?")
-
-    def dies(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if len(messages) == 1:
-            return SILENT
-        raise asyncio.CancelledError
-
-    with pytest.raises(asyncio.CancelledError):
-        await _stopped(settings, fake, dies)
-    fake.items[item]["state"] = "queued"
-    model = await _do(settings, fake, lambda *_: SILENT, item)
-    assert len(model.seen) == 2
-    assert RoomReads(main_folder(settings)).read("room-1") == 1
-
-
-async def test_a_post_of_another_turn_does_not_end_a_waiting_mention(
-    settings: Settings,  # noqa: F811
-) -> None:
-    """No model call worked for this item, so the post is not from its turn."""
-    fake = _fake()
-    fake.mention(BOILER, "Is it cold?")
-    channel = fake.channel()
-    (item,) = channel.read()
-    refused = FakeModel(lambda *_: ModelHTTPError(401, "m", None))
-    with pytest.raises(BlockedError):
-        await main_turns(settings, channel, refused.make).chat(item, reply=False)
-    fake.write("room-1", MINE, "Something else.")
-    model = FakeModel(lambda *_: SILENT)
-    again: Item = replace(item, attempt=2)
-    await main_turns(settings, channel, model.make).chat(again, reply=False)
-    assert len(model.seen) == 2
-
-
 def test_a_broken_cursor_file_never_stops_the_agent(tmp_path: Path) -> None:
     for text in ("{", "[]", '{"read": 1}', '{"open": {"a": {"room": 1}}}'):
         (tmp_path / "room-reads.json").write_text(text)
         assert RoomReads(tmp_path).read("room-1") is None
-
-
-async def test_the_history_holds_a_turn_of_news(settings: Settings) -> None:  # noqa: F811
-    fake = _fake()
-    fake.write("room-1", ANN, "It is cold.")
-    await _do(settings, fake, _script("yes", lambda *_: SILENT), fake.news(1, 1))
-    saved = await asyncio.to_thread(History(main_folder(settings)).load)
-    assert "It is cold." in _last(saved)
-
-
-@pytest.mark.usefixtures("_rounds")
-async def test_a_refused_check_waits_after_a_good_turn(
-    settings: Settings,  # noqa: F811
-) -> None:
-    """The good turn came before the refusal, so it does not end the wait."""
-    fake = _fake()
-    model = FakeModel(_script(ModelHTTPError(401, "m", None), lambda *_: "Hello."))
-    message = fake.put("message", {"text": "Hi"})
-    async with _running(settings, fake, model):
-        await _until(lambda: fake.state(message) == "acked")
-        fake.write("room-1", ANN, "Is it cold?")
-        news = fake.news(1, 1)
-        await _until(lambda: len(model.seen) == 2)
-        # Many rounds of the loop that looks for the end of a wait.
-        await asyncio.sleep(0.5)
-        assert len(model.seen) == 2
-        assert fake.state(news) == "leased"

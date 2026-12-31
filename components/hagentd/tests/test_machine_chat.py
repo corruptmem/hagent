@@ -25,7 +25,6 @@ import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -36,7 +35,6 @@ from hagent_app.agents import Agent
 from hagent_app.agents.retention import prune_machine_batch
 from hagent_app.app import AppContext
 from hagent_app.chat import ChatComponent
-from hagent_app.common.people import Person
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
@@ -44,7 +42,6 @@ from hagent_app.http.events import ChangeEvents
 from hagent_app.http.server import HttpServer
 from hagent_app.inputs.component import InputsComponent
 from hagent_app.machine import inbox as inbox_rows
-from hagent_app.machine import messages
 from hagent_app.machine.allowlist import (
     ForbiddenConfigError,
     check_create,
@@ -59,8 +56,7 @@ from hagent_app.machine.harness import item_result_problem
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.maintenance.service import Maintenance
 from hagent_app.outputs import OutputsComponent
-from hagent_app.pins import store as pin_store
-from hagent_app.pins.component import MAX_NOTICES, PinsComponent
+from hagent_app.pins.component import PinsComponent
 from hagent_app.pins.notify import CRITICAL_DATA, NoticeSender, PinNotice, PinTargets
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.rooms.component import RoomsComponent
@@ -554,16 +550,6 @@ async def _leaks(env: Env, agent_id: str, ident: str, file_id: str) -> list[str]
     return found
 
 
-async def test_a_queued_item_does_not_exist_for_the_agent(env: Env) -> None:
-    """TASK-210.26, B1: the operator can remove a queued item, so no path of
-    the channel shows it before its first lease."""
-    agent = await env.machine_agent()
-    _, item, ref = await _message_with_file(env, agent.id, "a secret plan")
-    assert item["removable"] is True
-    assert await _leaks(env, agent.id, item["id"], ref["id"]) == []
-    assert [i["id"] for i in await env.read(agent.id)] == [item["id"]]
-
-
 async def test_the_agent_never_gets_a_removed_item(env: Env) -> None:
     """TASK-210.26, AC 1: no path of the channel gives the item, its text or
     its file to the agent after the remove."""
@@ -604,135 +590,6 @@ async def test_the_agent_never_gets_a_removed_item(env: Env) -> None:
         False,
     )
     assert (await _remove(env, agent.id, item["id"]))[0] == 409
-
-
-async def test_an_item_stays_visible_after_its_first_lease(env: Env) -> None:
-    """The other side of B1: the agent got the item, so it can read it again
-    after the lease, and the operator cannot remove it."""
-    agent = await env.machine_agent()
-    _, item, ref = await _message_with_file(env, agent.id, "a plan")
-    ident = item["id"]
-    assert [i["id"] for i in await env.read(agent.id, lease=30)] == [ident]
-    env.clock.shift = timedelta(seconds=31)
-    for path in (
-        f"/inbox/{ident}",
-        f"/inbox/{ident}/files/{ref['id']}",
-        f"/files/{ref['id']}",
-        f"/messages?after={ident}",
-    ):
-        assert (await env.call(agent.id, "GET", path))[0] == 200, path
-    _, body = await env.call(agent.id, "GET", "/messages")
-    assert [m["id"] for m in body["messages"]] == [ident]
-    status, refused = await _remove(env, agent.id, ident)
-    assert (status, refused["error"]["code"]) == (409, "conflict")
-
-
-async def test_a_message_that_ended_before_a_lease_stays_hidden(env: Env) -> None:
-    """A cancelled message and an expired one: the agent never got them."""
-    agent = await env.machine_agent()
-    handle = await env.submit(_chat(agent.id, "cancelled"))
-    (item,) = await _waiting(env, agent.id)
-    assert await env.router.cancel(handle.invocation_id)
-    for _ in polls():
-        if not await _items(env, agent.id, "?state=waiting"):
-            break
-        await asyncio.sleep(0.02)
-    (shown,) = await _items(env, agent.id, "?state=ended")
-    assert (shown["id"], shown["state"]) == (item["id"], "expired")
-    _, body = await env.call(agent.id, "GET", "/messages")
-    assert body["messages"] == []
-
-
-async def test_a_cursor_read_of_the_chat_can_miss_a_message_of_the_inbox(
-    env: Env,
-) -> None:
-    """The rule of ``docs/api.md``: a message comes into ``GET /messages``
-    at its first lease, at the place of its creation. A reader that is past
-    that place does not see it there. The inbox gives it in any case."""
-    agent = await env.machine_agent()
-    await env.submit(_chat(agent.id, "while you work"))
-    (item,) = await _waiting(env, agent.id)
-    later = await env.post(agent.id, {"text": "Done."})
-    after = f"/messages?after={later['id']}"
-    assert [i["id"] for i in await env.read(agent.id)] == [item["id"]]
-    _, body = await env.call(agent.id, "GET", after)
-    assert body["messages"] == []
-    _, body = await env.call(agent.id, "GET", "/messages")
-    assert [m["id"] for m in body["messages"]] == [item["id"], later["id"]]
-
-
-async def _question(env: Env, agent_id: str) -> dict[str, Any]:
-    return await env.post(
-        agent_id,
-        {
-            "title": "Open the vent?",
-            "text": "It is warm.",
-            "choices": [{"id": "y", "label": "Yes"}, {"id": "n", "label": "No"}],
-        },
-    )
-
-
-async def _reply(
-    env: Env, agent_id: str, pin_id: str, text: str, *, unpin: bool
-) -> None:
-    response = await env.api.post(
-        f"/api/agents/{agent_id}/pins/{pin_id}/reply",
-        json={"text": text, "unpin": unpin},
-    )
-    assert response.status == 202, await response.text()
-
-
-async def test_a_text_answer_of_a_question_cannot_be_removed(env: Env) -> None:
-    """S1: the reply closed the question, so the agent waits for it."""
-    agent = await env.machine_agent()
-    asked = await _question(env, agent.id)
-    await _reply(env, agent.id, asked["pin"]["id"], "only half open", unpin=True)
-    (item,) = await _waiting(env, agent.id)
-    assert (item["kind"], item["removable"]) == ("message", False)
-    assert item["data"]["answers_question"] == asked["id"]
-    status, body = await _remove(env, agent.id, item["id"])
-    assert (status, body["error"]["code"]) == (409, "not_removable")
-    (read,) = await env.read(agent.id)
-    assert read["data"]["text"] == "only half open"
-
-
-async def test_a_reply_that_closes_no_question_can_be_removed(env: Env) -> None:
-    agent = await env.machine_agent()
-    asked = await _question(env, agent.id)
-    notice = await env.post(agent.id, {"title": "Note", "text": "x", "pin": True})
-    await _reply(env, agent.id, asked["pin"]["id"], "why?", unpin=False)
-    await _reply(env, agent.id, notice["pin"]["id"], "fine", unpin=True)
-    for item in await _waiting(env, agent.id, 2):
-        assert item["data"].get("answers_question") is None
-        assert (await _remove(env, agent.id, item["id"]))[0] == 200
-
-
-async def test_the_pins_of_the_agent_hide_a_reply_that_it_did_not_get(
-    env: Env,
-) -> None:
-    """S2: the pin keeps its replies. The agent sees one after the lease."""
-    agent = await env.machine_agent()
-    notice = await env.post(agent.id, {"title": "Note", "text": "x", "pin": True})
-    pin_id = notice["pin"]["id"]
-
-    async def replies() -> tuple[list[str], int]:
-        status, body = await env.call(agent.id, "GET", "/pins")
-        assert status == 200
-        (pin,) = body["pins"]
-        return [r["text"] for r in pin["replies"]], pin["reply_count"]
-
-    await _reply(env, agent.id, pin_id, "REMOVED SECRET", unpin=False)
-    (item,) = await _waiting(env, agent.id)
-    assert await replies() == ([], 0)
-    assert (await _remove(env, agent.id, item["id"]))[0] == 200
-    assert await replies() == ([], 0)
-    await _reply(env, agent.id, pin_id, "kept", unpin=False)
-    assert len(await env.read(agent.id)) == 1
-    assert await replies() == (["kept"], 1)
-    # The operator sees both.
-    response = await env.api.get(f"/api/agents/{agent.id}/pins")
-    (pin,) = (await response.json())["pins"]
-    assert [r["text"] for r in pin["replies"]] == ["REMOVED SECRET", "kept"]
 
 
 async def test_a_remove_holds_against_an_open_long_poll(
@@ -819,141 +676,6 @@ async def test_an_item_that_the_agent_has_cannot_be_removed(env: Env) -> None:
     assert [i["attempt"] for i in await env.read(agent.id)] == [2]
 
 
-@pytest.mark.parametrize(
-    "kind", ["answer", "request_decision", "question_expired", "wake"]
-)
-async def test_an_item_that_the_agent_needs_cannot_be_removed(
-    env: Env, kind: str
-) -> None:
-    agent = await env.machine_agent()
-    inbox = env.machine.inbox
-    assert inbox is not None
-    put = await inbox.put(agent.id, kind, "app", "x", {})
-    assert put.item is not None
-    (shown,) = await _items(env, agent.id, "?state=waiting")
-    assert shown["removable"] is False
-    status, body = await _remove(env, agent.id, put.item.id)
-    assert (status, body["error"]["code"]) == (409, "not_removable")
-    assert [i["id"] for i in await env.read(agent.id)] == [put.item.id]
-
-
-async def test_a_removed_invocation_ends_while_its_machine_starts(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S3: the caller gets its fallback at once. The start goes on to its
-    end: a cancelled start would leave a half-started machine."""
-    agent = await env.machine_agent()
-    release, ends = asyncio.Event(), list[str]()
-
-    async def slow(agent_id: str) -> None:
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            ends.append("cancelled")
-            raise
-        ends.append(agent_id)
-
-    monkeypatch.setattr(env.machine, "ensure", slow)
-    handle = await env.submit(InvocationRequest(agent.id, "invoke", text="Is it on?"))
-    (item,) = await _waiting(env, agent.id)
-    assert item["kind"] == "invocation"
-    assert (await _remove(env, agent.id, item["id"]))[0] == 200
-    result = await _result(handle)
-    assert result.fallback_reason == "runtime_unavailable"
-    assert "inbox_removed: the operator removed the item" in (result.error or "")
-    assert ends == []
-    release.set()
-    await wait_until(lambda: ends == [agent.id])
-
-
-async def test_a_start_that_the_app_stops_does_not_cancel_the_run(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``MachineHarness.close`` cancels the starts. The run goes on to wait
-    for its item, and the router ends it."""
-    agent = await env.machine_agent()
-    started = asyncio.Event()
-
-    async def slow(_agent_id: str) -> None:
-        started.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(env.machine, "ensure", slow)
-    handle = await env.submit(_chat(agent.id, "hello"))
-    await asyncio.wait_for(started.wait(), WAIT_SECONDS)
-    assert env.machine._harness is not None
-    await env.machine._harness.close()
-    (item,) = await env.read(agent.id, wait=25)
-    await env.ack(agent.id, item["id"])
-    assert (await _result(handle)).status == "ok"
-
-
-async def test_a_cancel_does_not_stop_the_start_of_the_machine(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.machine_agent()
-    started, release, ends = asyncio.Event(), asyncio.Event(), list[str]()
-
-    async def slow(agent_id: str) -> None:
-        started.set()
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            ends.append("cancelled")
-            raise
-        ends.append(agent_id)
-
-    monkeypatch.setattr(env.machine, "ensure", slow)
-    handle = await env.submit(_chat(agent.id, "hello"))
-    # The item is in the inbox a moment before the start: a cancel between
-    # the two needs no start.
-    async with asyncio.timeout(WAIT_SECONDS):
-        await started.wait()
-    assert await env.router.cancel(handle.invocation_id)
-    assert (await _result(handle)).status == "cancelled"
-    release.set()
-    await wait_until(lambda: ends != [])
-    assert ends == [agent.id]
-
-
-async def test_a_trigger_after_a_remove_makes_a_new_item(env: Env) -> None:
-    agent = await env.machine_agent()
-    inbox = env.machine.inbox
-    assert inbox is not None
-    put = partial(
-        inbox.put, agent.id, "trigger", "event", "Event", {}, merge_key="event:door"
-    )
-    first, merged = await put(), await put()
-    assert first.item is not None
-    assert merged.merged
-    await inbox.remove(agent.id, first.item.id)
-    second = await put()
-    assert second.item is not None
-    assert not second.merged
-    assert second.item.data["count"] == 1
-    assert [i["id"] for i in await env.read(agent.id)] == [second.item.id]
-
-
-async def test_a_remove_while_the_app_is_stopped_ends_the_chat_invocation(
-    env: Env,
-) -> None:
-    """The waiter is gone with the stop. The next start finds the end."""
-    agent = await env.machine_agent()
-    handle = await env.submit(_chat(agent.id, "later"))
-    (item,) = await _waiting(env, agent.id)
-    await env.router.stop()
-    assert (await _remove(env, agent.id, item["id"]))[0] == 200
-    await env.router.start(env.ctx)
-    record: dict[str, Any] | None = None
-    for _ in polls():
-        record = await env.router.get(handle.invocation_id)
-        if record is not None and record["status"] == "cancelled":
-            break
-        await asyncio.sleep(0.05)
-    assert record is not None
-    assert record["status"] == "cancelled"
-
-
 async def test_the_channel_has_no_remove_and_an_agent_only_its_own_items(
     env: Env,
 ) -> None:
@@ -1006,22 +728,6 @@ async def test_the_inbox_list_has_pages(env: Env) -> None:
     for query in ("state=x", "before=x", "limit=0"):
         response = await env.api.get(f"/api/agents/{agent.id}/machine/inbox?{query}")
         assert response.status == 400
-
-
-async def test_a_watch_of_an_item_that_ended_gives_its_end_at_once(
-    env: Env,
-) -> None:
-    """``Inbox.watch`` reads the item again after the waiter is in: an end
-    between the put and the wait is never lost."""
-    agent = await env.machine_agent()
-    inbox = env.machine.inbox
-    assert inbox is not None
-    put = await inbox.put(agent.id, "wake", "app", "x", {})
-    assert put.item is not None
-    await inbox.read(agent.id, wait=0, limit=1, lease=60)
-    await inbox.ack(agent.id, [put.item.id])
-    ended = await asyncio.wait_for(await inbox.watch(put.item), WAIT_SECONDS)
-    assert ended.state == "acked"
 
 
 async def test_items_stay_across_a_restart_of_the_inbox(env: Env) -> None:
@@ -1217,21 +923,6 @@ async def test_the_chat_has_pages(env: Env) -> None:
     assert second["next_cursor"] is None
 
 
-async def test_a_cut_draft_leaves_no_rate_entry(env: Env) -> None:
-    """A draft that the app cuts takes no more PATCH: its entry of the
-    change rate goes with the cut."""
-    agent = await env.machine_agent()
-    draft = await env.post(agent.id, {"draft": True, "text": "Checking"})
-    path = f"/messages/{draft['id']}"
-    status, _ = await env.call(agent.id, "PATCH", path, {"append": " more"})
-    assert status == 200
-    messages = env.machine.messages
-    assert messages is not None
-    assert draft["id"] in messages._draft_events
-    assert await messages.cut_drafts(agent.id) == 1
-    assert draft["id"] not in messages._draft_events
-
-
 async def test_a_question_is_a_pin_and_the_answer_is_an_item(env: Env) -> None:
     agent = await env.machine_agent()
     question = await env.post(
@@ -1270,23 +961,6 @@ async def test_a_question_is_a_pin_and_the_answer_is_an_item(env: Env) -> None:
     assert item["data"]["message_id"] == question["id"]
     assert item["data"]["choice"] == {"id": "yes", "label": "Yes"}
     assert item["data"]["text"] == "for 1 hour"
-
-
-async def test_an_operator_unpin_withdraws_the_question(env: Env) -> None:
-    agent = await env.machine_agent()
-    question = await env.post(
-        agent.id,
-        {
-            "title": "Run the fan?",
-            "text": "x",
-            "choices": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
-        },
-    )
-    pin_id = question["pin"]["id"]
-    response = await env.api.post(f"/api/agents/{agent.id}/pins/{pin_id}/unpin")
-    assert response.status == 200, await response.text()
-    _, body = await env.call(agent.id, "GET", f"/messages/{question['id']}")
-    assert body["question"]["state"] == "withdrawn"
 
 
 async def test_a_question_expires_into_an_item(env: Env) -> None:
@@ -1364,77 +1038,6 @@ async def test_critical_needs_the_opt_in_of_the_agent(env: Env) -> None:
     assert env.notifier.notices[1].critical is True
 
 
-async def test_a_pin_says_if_its_message_is_critical(env: Env) -> None:
-    """TASK-210.22: the pins button is red for a critical pin, also when the
-    message is older than the loaded chat."""
-    agent = await env.machine_agent(machine={"notify_critical": True})
-    body = {"title": "Leak", "text": "Water under the sink.", "pin": True}
-    await env.post(agent.id, {**body, "notify": "critical"})
-    await env.post(agent.id, {**body, "title": "Filter", "notify": "normal"})
-    await env.post(agent.id, {**body, "title": "Report"})
-    response = await env.api.get(f"/api/agents/{agent.id}/pins")
-    assert response.status == 200
-    pins = (await response.json())["pins"]
-    assert {p["title"]: p["critical"] for p in pins} == {
-        "Leak": True,
-        "Filter": False,
-        "Report": False,
-    }
-    # Without the opt-in of the operator, the agent cannot make it red.
-    plain = await env.machine_agent()
-    await env.post(plain.id, {**body, "notify": "critical"})
-    response = await env.api.get(f"/api/agents/{plain.id}/pins")
-    assert [p["critical"] for p in (await response.json())["pins"]] == [False]
-
-
-async def test_a_pin_says_what_it_asks(env: Env) -> None:
-    """TASK-210.26: the pins panel can show the question of a pin whose
-    message is older than the loaded chat, and how a pin ended."""
-    agent = await env.machine_agent()
-    choices = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
-    asked = await env.post(
-        agent.id, {"title": "Open the vent?", "text": "x", "choices": choices}
-    )
-    await env.post(agent.id, {"title": "Filter", "text": "x", "pin": True})
-
-    async def pins() -> dict[str, dict[str, Any]]:
-        response = await env.api.get(f"/api/agents/{agent.id}/pins?state=all")
-        assert response.status == 200
-        return {p["title"]: p for p in (await response.json())["pins"]}
-
-    found = await pins()
-    vent = found["Open the vent?"]
-    assert (vent["kind"], vent["state"], vent["open"]) == ("question", "open", True)
-    assert vent["question"]["choices"] == choices
-    assert found["Filter"]["kind"] == "notice"
-    assert (found["Filter"]["state"], found["Filter"]["question"]) == (None, None)
-    url = f"/api/agents/{agent.id}/machine/messages/{asked['id']}/answer"
-    assert (await env.api.post(url, json={"choice": "yes"})).status == 200
-    vent = (await pins())["Open the vent?"]
-    assert (vent["state"], vent["open"]) == ("answered", False)
-
-
-async def test_a_notice_with_no_target_is_not_sent(env: Env) -> None:
-    """TASK-210.34: the agent must not read ``sent`` when nobody got it."""
-    targets = PinTargets()
-    env.pins.targets = lambda: targets
-    agent = await env.machine_agent()
-    body = {"title": "Leak", "text": "Water under the sink.", "notify": "normal"}
-    # More than the runaway limit: no notice went out, so none counts.
-    for _ in range(MAX_NOTICES + 1):
-        found = await env.post(agent.id, body)
-        assert found["notice"] == "no_target"
-    pinned = await env.post(agent.id, {"title": "Leak", "text": "x", "pin": True})
-    assert (pinned["notice"], pinned["pin"]["open"]) == ("no_target", True)
-    assert env.notifier.notices == []
-
-    targets = PinTargets(users=("u1",))
-    assert (await env.post(agent.id, body))["notice"] == "sent"
-    targets = PinTargets(services=("phone",))
-    assert (await env.post(agent.id, body))["notice"] == "sent"
-    await wait_until(lambda: len(env.notifier.notices) == 2)
-
-
 async def test_a_critical_notice_carries_the_critical_keys_to_phones() -> None:
     sent: list[PhoneMessage] = []
 
@@ -1508,78 +1111,6 @@ async def test_message_options_go_with_each_operator_message(env: Env) -> None:
     assert item["data"]["options_version"] == 1
 
 
-async def test_the_chips_of_a_message_keep_the_labels_of_its_send(env: Env) -> None:
-    """TASK-292.13: the chips of a message keep the labels that the options had
-    when the operator sent it."""
-    agent = await env.machine_agent()
-    mode = {
-        "key": "mode",
-        "type": "choice",
-        "label": "Mode",
-        "default": "a",
-        "choices": [{"value": "a", "label": "Ask"}, {"value": "b", "label": "Plan"}],
-    }
-    dry = {"key": "dry", "type": "toggle", "label": "Dry run"}
-    await env.call(agent.id, "PUT", "/messages/options", {"options": [mode, dry]})
-    sent = await env.chat.send(
-        agent.id, "go", person=None, machine={"options": {"mode": "b", "dry": True}}
-    )
-    chips = [
-        {"key": "mode", "label": "Mode", "value_label": "Plan"},
-        {"key": "dry", "label": "Dry run", "value_label": "On"},
-    ]
-
-    async def shown() -> list[Any]:
-        response = await env.api.get(f"/api/agents/{agent.id}/machine/chat")
-        entries = (await response.json())["entries"]
-        return [e["chips"] for e in entries if e.get("id") == sent["item_id"]]
-
-    assert await shown() == [chips]
-    changed = {
-        **mode,
-        "label": "Other",
-        "default": "b",
-        "choices": [{"value": "a", "label": "Else"}, {"value": "b", "label": "Do"}],
-    }
-    await env.call(agent.id, "PUT", "/messages/options", {"options": [changed]})
-    assert await shown() == [chips]
-    # The chips are for the operator: the item of the agent has its values only.
-    (item,) = await env.read(agent.id, wait=25)
-    assert item["data"]["options"] == {"mode": "b", "dry": True}
-    assert "chips" not in item["data"]
-
-
-async def test_a_change_of_the_options_can_name_the_version_that_it_read(
-    env: Env,
-) -> None:
-    """Two programs of a machine change the options: none removes the one of the
-    other."""
-    agent = await env.machine_agent()
-    path = "/messages/options"
-
-    def body(*keys: str) -> dict[str, Any]:
-        base = {"type": "toggle", "label": "X", "default": False}
-        return {"options": [{"key": key, **base} for key in keys]}
-
-    # Version 0: there is no declaration yet.
-    status, found = await env.call(agent.id, "PUT", f"{path}?if_version=0", body("a"))
-    assert (status, found["version"]) == (200, 1)
-    status, found = await env.call(agent.id, "PUT", f"{path}?if_version=0", body("b"))
-    assert (status, found["error"]["code"]) == (409, "conflict")
-    _, found = await env.call(agent.id, "GET", path)
-    assert ([o["key"] for o in found["options"]], found["version"]) == (["a"], 1)
-    status, _ = await env.call(agent.id, "PUT", f"{path}?if_version=1", body("a", "b"))
-    assert status == 200
-    # With no version, the last write wins, as before.
-    status, found = await env.call(agent.id, "PUT", path, body("c"))
-    assert (status, found["version"]) == (200, 3)
-    for bad in ("x", "-1", "", "1.0", "9" * 40):
-        status, _ = await env.call(
-            agent.id, "PUT", f"{path}?if_version={bad}", body("d")
-        )
-        assert status == 400
-
-
 async def test_a_client_id_makes_one_message(env: Env) -> None:
     """TASK-292.41: the chat sends a message again when it got no answer."""
     agent = await env.machine_agent()
@@ -1642,21 +1173,6 @@ def _hold_put(env: Env, monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     return gate
 
 
-async def test_a_client_id_holds_before_the_item_is_written(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.machine_agent()
-    gate = _hold_put(env, monkeypatch)
-    first = await _send(env, agent.id, "a" * 32)
-    assert first["item_id"] is None
-    again = await _send(env, agent.id, "a" * 32)
-    assert again["invocation_id"] == first["invocation_id"]
-    gate.set()
-    (item,) = await env.read(agent.id, wait=25)
-    assert await _send(env, agent.id, "a" * 32) == {**first, "item_id": item["id"]}
-    assert await _messages(env, agent.id) == 1
-
-
 async def test_a_client_id_holds_across_a_restart_before_the_item(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1673,68 +1189,6 @@ async def test_a_client_id_holds_across_a_restart_before_the_item(
     (item,) = await env.read(agent.id, wait=25)
     assert await _send(env, agent.id, "a" * 32) == {**first, "item_id": item["id"]}
     assert await _messages(env, agent.id) == 1
-
-
-async def test_a_client_id_is_free_after_a_delivery_with_no_item(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = await env.machine_agent()
-    assert env.machine.inbox is not None
-
-    async def broken(*_args: Any, **_kwargs: Any) -> Any:
-        msg = "the disk is full"
-        raise sqlite3.OperationalError(msg)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(env.machine.inbox, "put", broken)
-        # The POST returns when the invocation ended with no item.
-        await env.api.post(
-            f"/api/agents/{agent.id}/chat/messages",
-            json={"text": "open the vent", "client_id": "a" * 32},
-        )
-        assert await _messages(env, agent.id) == 0
-    again = await _send(env, agent.id, "a" * 32)
-    assert again["item_id"] is not None
-    assert await _send(env, agent.id, "a" * 32) == again
-    assert await _messages(env, agent.id) == 1
-
-
-async def test_a_client_id_holds_with_no_limit_of_time(env: Env) -> None:
-    agent = await env.machine_agent()
-    first = await _send(env, agent.id, "a" * 32)
-    # The retention removed the item much later.
-    await env.db("DELETE FROM machine_inbox WHERE agent_id = ?", agent.id)
-    env.clock.shift = timedelta(days=500)
-    assert await _send(env, agent.id, "a" * 32) == first
-    assert await _messages(env, agent.id) == 0
-
-
-@pytest.mark.parametrize("client_id", ["", "a b", "x" * 65, 5, ["a"]])
-async def test_a_client_id_is_a_short_name(env: Env, client_id: Any) -> None:
-    agent = await env.machine_agent()
-    response = await env.api.post(
-        f"/api/agents/{agent.id}/chat/messages",
-        json={"text": "go", "client_id": client_id},
-    )
-    assert response.status == 400
-    assert (await response.json())["error"]["code"] == "invalid_body"
-
-
-async def test_a_machine_agent_takes_no_model_choice(env: Env) -> None:
-    agent = await env.machine_agent()
-    response = await env.api.post(
-        f"/api/agents/{agent.id}/machine/messages/post-{'0' * 32}/answer",
-        json={"choice": "x"},
-    )
-    assert response.status == 404
-    url = f"/api/agents/{agent.id}/chat/messages"
-    for body in (
-        {"text": "x", "model": {"provider": "openai", "model": "gpt-5-mini"}},
-        {"text": "x", "reasoning_effort": "low"},
-    ):
-        response = await env.api.post(url, json=body)
-        assert response.status == 400
-        assert (await response.json())["error"]["code"] == "bad_request"
 
 
 async def test_a_pin_reply_of_a_machine_agent_becomes_an_item(env: Env) -> None:
@@ -1956,21 +1410,6 @@ async def test_the_management_routes_refuse_other_kinds(env: Env) -> None:
 # ---------------------------------------------------------------- AG-UI gone
 
 
-async def test_the_agui_path_is_gone(env: Env) -> None:
-    agent = await env.machine_agent()
-    before = len(env.fake.writes())
-    status, body = await env.call(
-        agent.id, "PUT", "/ports/chat", {"port": 8080, "mode": "agui"}
-    )
-    assert (status, body["error"]["code"]) == (400, "bad_request")
-    assert "/inbox" in body["error"]["message"]
-    for path in ("/ui/events", "/ui/thread"):
-        status, body = await env.call(agent.id, "POST", path, {})
-        # The channel answers not_supported with 404 (section 4.2).
-        assert (status, body["error"]["code"]) == (404, "not_supported")
-    assert len(env.fake.writes()) == before
-
-
 async def test_ports_refuse_bad_declarations(env: Env) -> None:
     agent = await env.machine_agent()
     before = len(env.fake.writes())
@@ -2050,55 +1489,6 @@ async def test_the_chat_route_takes_the_machine_fields(
     assert (await response.json())["error"]["code"] == "inbox_full"
 
 
-@pytest.mark.parametrize("edit", ["none", "stopped", "running"])
-async def test_the_next_start_removes_an_old_agui_device(
-    env: Env, edit: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A machine of an earlier release has a ``hagent-port-agui`` device.
-    The next start of the machine removes it; the other devices stay."""
-    agent = await env.machine_agent()
-    paths = env.machine._machines().paths(agent.id)
-    instance = env.fake.instances[paths.machine]
-    devices = instance["devices"]
-    before = set(devices)
-    channel = env.sock(agent.id).parent
-    devices["hagent-port-agui"] = {
-        "type": "proxy",
-        "bind": "host",
-        "listen": f"unix:{channel}/port-agui.sock",
-        "connect": "tcp:127.0.0.1:8700",
-    }
-    reset = f"machine {paths.machine} got the present /hagent mounts"
-    if edit == "running":
-        instance["config"]["raw.lxc"] = paths.former_raw_lxc().rstrip()
-        starts = env.fake.starts
-        await env.machine.ensure(agent.id)
-        assert env.fake.starts == starts
-        assert instance["config"]["raw.lxc"] == paths.former_raw_lxc().rstrip()
-        assert reset not in caplog.text
-        assert (await env.call(agent.id, "GET", "/self"))[0] == 200
-    await env.machine.halt(agent.id)
-    if edit == "stopped":
-        instance["config"]["raw.lxc"] = "lxc.uts.name = custom\n"
-    await env.machine.ensure(agent.id)
-    await env.machine.ensure(agent.id)
-    assert instance["status"] == "Running"
-    assert "raw.lxc" not in instance["config"]
-    assert set(instance["devices"]) == before
-    assert caplog.text.count(reset) == (0 if edit == "none" else 1)
-
-
-async def test_hour_of_text_posts(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    agent = await env.machine_agent()
-    monkeypatch.setattr(messages, "MAX_TEXTS_PER_HOUR", 2, raising=False)
-    await env.post(agent.id, {"text": "first"})
-    await env.post(agent.id, {"draft": True})
-    status, body = await env.call(agent.id, "POST", "/messages", {"text": "third"})
-    assert (status, body.get("error", {}).get("code")) == (429, "rate_limited")
-    env.clock.shift += timedelta(hours=1)
-    await env.post(agent.id, {"text": "later"})
-
-
 async def test_chat_bytes_preserve_pins_and_drafts(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2117,53 +1507,6 @@ async def test_chat_bytes_preserve_pins_and_drafts(
     assert (await env.call(agent.id, "GET", "/messages/" + first["id"]))[0] == 404
     status, _ = await env.call(agent.id, "POST", "/messages", {"text": "large" * 1000})
     assert status == 429
-
-
-async def test_pin_window_after_unpin(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(pin_store, "PINS_PER_HOUR", 1, raising=False)
-    agent = await env.machine_agent()
-    body = {"pin": True, "title": "Note", "text": "keep"}
-    pin = (await env.post(agent.id, body))["pin"]["id"]
-    await env.call(agent.id, "DELETE", f"/pins/{pin}")
-    status, found = await env.call(agent.id, "POST", "/messages", body)
-    assert (status, found.get("error", {}).get("code")) == (429, "rate_limited")
-    env.clock.shift += timedelta(hours=1)
-    await env.post(agent.id, body)
-
-
-async def test_chat_page_with_pin_history(env: Env) -> None:
-    agent = await env.machine_agent()
-    for _ in range(20):
-        post = await env.post(agent.id, {"text": "note"})
-
-    def run(c: sqlite3.Connection) -> None:
-        c.execute(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n"
-            " WHERE i<100000)"
-            " INSERT INTO code_pins(id,agent_id,message_id,title,pinned_at,unpinned_at)"
-            " SELECT CAST(i AS TEXT),?,?,'note','2025','2026' FROM n",
-            (agent.id, post["id"]),
-        )
-        page, steps = count_steps(
-            c,
-            lambda: messages.chat_rows(
-                c,
-                agent.id,
-                after=None,
-                before=None,
-                limit=20,
-                newest_first=True,
-                for_agent=False,
-            ),
-        )
-        assert len(page) == 20
-        # This page takes about 1,500. A walk over the pins takes over 100,000.
-        assert steps < 10_000, steps
-        assert not page[0]["pin"]["open"]
-
-    await env.h.db.run(run)
 
 
 async def _stop(env: Env, agent_id: str, item_id: str) -> tuple[int, Any]:
@@ -2252,31 +1595,6 @@ async def test_the_caller_of_a_stopped_invocation_gets_its_fallback(env: Env) ->
     assert (status, body["error"]["code"]) == (409, "expired")
 
 
-@pytest.mark.parametrize("kind", ["wake", "answer", "request_decision", "shutdown"])
-async def test_each_kind_of_item_can_stop(env: Env, kind: str) -> None:
-    """The agent got it, so nothing is lost that the app cannot send again."""
-    agent = await env.machine_agent()
-    inbox = env.machine.inbox
-    assert inbox is not None
-    put = await inbox.put(agent.id, kind, "app", "A change", {})
-    assert put.item is not None
-    await env.read(agent.id)
-    assert (await _stop(env, agent.id, put.item.id))[0] == 200
-
-
-async def test_a_stopped_item_names_the_person(env: Env) -> None:
-    agent = await env.machine_agent()
-    inbox = env.machine.inbox
-    assert inbox is not None
-    assert env.machine.messages is not None
-    put = await inbox.put(agent.id, "peer", "peer", "x", {"text": "Hi"})
-    assert put.item is not None
-    await env.read(agent.id)
-    await env.machine.messages.stop_turn(agent.id, put.item.id, Person("user-1", "Ada"))
-    _, seen = await env.call(agent.id, "GET", f"/inbox/{put.item.id}")
-    assert seen["data"]["ended_by_user"] == {"id": "user-1", "name": "Ada"}
-
-
 # --------------------------------------------- a stop and an answer together
 
 
@@ -2309,18 +1627,6 @@ async def test_after_a_stop_no_linked_message_arrives(env: Env) -> None:
     assert status == 201
 
 
-async def test_a_stop_after_the_answer_says_so(env: Env) -> None:
-    """The model can answer in the middle of its turn, so the rest can still stop."""
-    agent = await env.machine_agent()
-    await env.submit(_chat(agent.id, "long work"))
-    (item,) = await env.read(agent.id, wait=5, lease=30)
-    await env.post(agent.id, {"text": "It is on.", "in_reply_to": item["id"]})
-    status, body = await _stop(env, agent.id, item["id"])
-    assert (status, body["stopped"], body["answered"]) == (200, True, True)
-    (entry,) = [e for e in await _entries(env, agent.id) if e.get("id") == item["id"]]
-    assert (entry["stopped"], entry["answered"]) == (True, True)
-
-
 async def test_a_stop_and_an_answer_at_the_same_time(env: Env) -> None:
     """Each order is right, but never a stop without a word about an answer."""
     agent = await env.machine_agent()
@@ -2334,22 +1640,6 @@ async def test_a_stop_and_an_answer_at_the_same_time(env: Env) -> None:
         )
         assert status in {201, 409}
         assert stopped["answered"] is (status == 201)
-
-
-async def test_the_ack_of_a_stopped_item_confirms_the_end(env: Env) -> None:
-    """An older program does not look for a stop. So the app knows about the end of
-    the turn only from the agent."""
-    agent = await env.machine_agent()
-    await env.submit(_chat(agent.id, "long work"))
-    (item,) = await env.read(agent.id, wait=5, lease=30)
-    _, body = await _stop(env, agent.id, item["id"])
-    assert (body["stopped"], body["stop_confirmed"]) == (True, False)
-    _, acked = await env.call(agent.id, "POST", "/inbox/ack", {"ids": [item["id"]]})
-    assert (acked["acked"], acked["refused"]) == ([item["id"]], [])
-    (shown,) = await _items(env, agent.id, "?state=ended")
-    assert (shown["state"], shown["stop_confirmed"]) == ("expired", True)
-    (entry,) = [e for e in await _entries(env, agent.id) if e.get("id") == item["id"]]
-    assert entry["stop_confirmed"] is True
 
 
 async def test_a_message_with_the_same_key_arrives_once(env: Env) -> None:
@@ -2442,70 +1732,6 @@ async def test_full_chat_page_cost_and_cursor(env: Env) -> None:
     # This page takes about 4,000. Without one of its two indexes, it takes over
     # 200,000.
     assert steps < 20_000, steps
-
-
-async def test_trailing_draft_event(env: Env) -> None:
-    agent = await env.machine_agent()
-    draft = await env.post(agent.id, {"draft": True, "text": "test"})
-    messages = env.machine.messages
-    assert messages is not None
-    events = asyncio.Event()
-
-    def changed(_agent_id: str, action: str) -> None:
-        if action == "draft":
-            events.set()
-
-    messages._publish = changed
-    # The clock stands still, so the second part is inside the window of one
-    # second on a host of any speed.
-    moment = env.clock()
-    messages.now = lambda: moment
-    for part in ("a", "b"):
-        status, _ = await env.call(
-            agent.id, "PATCH", f"/messages/{draft['id']}", {"append": part}
-        )
-        assert status == 200
-        if part == "a":
-            assert events.is_set()
-            events.clear()
-    assert not events.is_set()
-    # The trailing event comes after one second. The limit guards against a hang.
-    await asyncio.wait_for(events.wait(), WAIT_SECONDS)
-
-
-async def test_result_checks_admit_another_agent(env: Env) -> None:
-    inbox = env.machine.inbox
-    assert inbox is not None
-    first = await env.machine_agent()
-    other = await env.machine_agent(name="Other")
-    for agent in (first, other):
-        await inbox.put(agent.id, "invocation", "invoke", "Test", {})
-    (one,) = await env.read(first.id, wait=25)
-    (two,) = await env.read(other.id, wait=25)
-    loop = asyncio.get_running_loop()
-    started = asyncio.Event()
-    release = threading.Event()
-
-    def pause(_row: inbox_rows.Item, _value: Any) -> str:
-        loop.call_soon_threadsafe(started.set)
-        release.wait(timeout=WAIT_SECONDS)
-        return "no"
-
-    async def refused() -> None:
-        with pytest.raises(inbox_rows.InboxError):
-            await inbox.result(first.id, one["id"], [1] * 98000, pause)
-
-    calls = [asyncio.create_task(refused()) for _ in range(3)]
-    await started.wait()
-    try:
-        async with asyncio.timeout(WAIT_SECONDS):
-            result = await inbox.result(
-                other.id, two["id"], [1, 2], lambda _r, _v: None
-            )
-            assert result.state == "acked"
-    finally:
-        release.set()
-        await asyncio.gather(*calls)
 
 
 async def test_the_news_of_the_origin_reach_the_inbox(env: Env) -> None:

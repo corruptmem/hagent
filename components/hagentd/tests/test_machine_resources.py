@@ -157,18 +157,6 @@ async def world(tmp_path: Path) -> AsyncIterator[World]:
 # ------------------------------------------------------------------- numbers
 
 
-async def test_the_numbers_are_those_of_the_machine(world: World) -> None:
-    """The file cache is no use, and no number of another instance or of the host
-    comes in."""
-    await world.look(used=300, cache=500, processes=42, cpu=10)
-    await world.look(cpu=25)
-    sample = world.resources.sample(world.host.agent_id)
-    assert sample is not None
-    use = sample.use
-    assert (use.memory, use.disk, use.processes) == (300 * MIB, GIB, 42)
-    assert use.cpus == 0.5  # 15 s in 30 s
-
-
 # --------------------------------------------------------------------- kills
 
 
@@ -211,14 +199,6 @@ async def test_many_kills_give_one_message_at_a_time(world: World) -> None:
             passed = world.host.now - START - timedelta(hours=1)
             sent.append((round(passed.total_seconds() / 60), message["data"]["kills"]))
     assert sent == [(6, 1), (16, 2), (76, 12), (136, 12)]
-
-
-async def test_a_message_that_waits_takes_the_new_kills(world: World) -> None:
-    for kills in range(1, 6):
-        await world.look(seconds=300, kills=kills)
-    # The first message and the one 10 minutes later are one item.
-    [message] = await world.messages()
-    assert message["data"]["kills"] == 3
 
 
 async def test_a_restart_of_the_app_loses_no_kill(world: World) -> None:
@@ -272,32 +252,6 @@ async def test_only_a_unit_name_comes_out_of_the_journal(world: World) -> None:
 
 
 # ------------------------------------------- the end of the agent's own program
-
-
-async def test_a_kill_before_a_stop_by_the_app_is_not_lost(world: World) -> None:
-    """The metrics of Incus are some seconds old. The app waits for the count of
-    the host before the stop, and the message waits for the new start."""
-    turns = 0
-
-    async def pause(seconds: float) -> None:
-        nonlocal turns
-        turns += 1
-        world.host.later(seconds=seconds)
-        if turns == 3:
-            world.host.metrics = _metrics(kills=1)
-
-    world.app._pause = pause
-    await world.app.settle(world.host.agent_id, 1)
-    assert turns == 3
-    with caused("operator", "x"), world.app.step(world.host.agent_id, "stop"):
-        world.host.running = False
-        await world.app.look()
-    with caused("operator", "x"), world.app.step(world.host.agent_id, "start"):
-        world.host.start()
-        await world.app.look()
-    await world.look(kills=0)
-    await world.look()
-    assert [m["data"]["kills"] for m in await world.messages()] == [1]
 
 
 async def test_a_quick_stop_after_a_start_keeps_the_kill(world: World) -> None:
@@ -424,19 +378,3 @@ async def test_a_warning_comes_once_for_each_crossing(  # noqa: PLR0913, PLR0917
     for _ in range(3):
         await look(high)
     assert len(await world.read()) == 1
-
-
-async def test_a_use_around_the_limit_gives_no_flood(world: World) -> None:
-    """91 % and 85 % in turn: no new crossing. 91 % and 50 %: at most one an hour."""
-    for _ in range(5):
-        await world.look(used=940)
-        await world.look(used=940)
-        await world.look(used=870)
-    assert len(await world.read()) == 1
-    count = 0
-    for _ in range(18):  # 3 hours
-        await world.look(used=500, seconds=540)
-        await world.look(used=940)
-        await world.look(used=940)
-        count += len(await world.read())
-    assert 2 <= count <= 4

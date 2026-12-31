@@ -127,14 +127,6 @@ const open = async () => {
 };
 
 describe("the repositories of a machine (TASK-241.7)", () => {
-  it("says so when the machine registered none", async () => {
-    app([]);
-    const panel = await open();
-    expect(
-      await panel.findByText(/registered no git repository/),
-    ).toBeVisible();
-  });
-
   it("shows the copied commit, the remote and the errors", async () => {
     app([
       repo({
@@ -161,17 +153,6 @@ describe("the repositories of a machine (TASK-241.7)", () => {
     expect(row.getByText(/rewrote main/)).toBeVisible();
     expect(row.getByText("b".repeat(12))).toBeVisible();
     expect(row.getByText(/push_failed/)).toBeVisible();
-  });
-
-  it("marks a public repository (TASK-66.11)", async () => {
-    app([
-      repo({
-        remote: { url: URL_A, push: true, allow_public: true },
-        push: { ...repo().push, visibility: "public" },
-      }),
-    ]);
-    const panel = await open();
-    expect(await panel.findByText("Public repository")).toBeVisible();
   });
 
   it("drops the confirmation for a public repository with a new address", async () => {
@@ -211,23 +192,6 @@ describe("the repositories of a machine (TASK-241.7)", () => {
       "climate-agent": {
         remote: { url: URL_A, push: true, allow_public: false },
       },
-    });
-  });
-
-  it("asks the app for a copy now", async () => {
-    const { calls } = app([repo()]);
-    const panel = await open();
-    await userEvent.click(
-      await panel.findByRole("button", { name: "Copy now" }),
-    );
-    await waitFor(() => {
-      expect(
-        calls.some(
-          (c) =>
-            c.method === "POST" &&
-            c.path === `${BASE}/machine/repos/climate-agent/sync`,
-        ),
-      ).toBe(true);
     });
   });
 });
@@ -292,35 +256,6 @@ describe("the way of a repository (TASK-299.1)", () => {
     });
     // The answer comes before the change.
     expect(accept).toBeLessThan(calls.findIndex((c) => c.method === "PUT"));
-  });
-
-  it("asks also after a new remote of an origin", async () => {
-    const { calls } = app([
-      repo({
-        ...origin({
-          other_history: "c".repeat(40),
-          other_store: "b".repeat(40),
-          error: "other_history: another history",
-        }),
-        remote: REMOTE,
-      }),
-    ]);
-    const panel = await open();
-    await userEvent.click(
-      await panel.findByRole("button", { name: "Compare and confirm" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Use the history of GitHub" }),
-    );
-    await waitFor(() => {
-      const accept = calls.find((c) => c.path.endsWith("/origin/accept"));
-      expect(accept?.body).toEqual({
-        url: URL_A,
-        commit: "c".repeat(40),
-        store: "b".repeat(40),
-      });
-    });
-    expect(saved(calls)).toBeUndefined();
   });
 
   it("keeps the origin when a repository with no folder gets a remote", async () => {

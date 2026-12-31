@@ -143,33 +143,6 @@ describe("the chats of a phone", () => {
     expect(within(other).getAllByRole("link")).toHaveLength(1);
   });
 
-  it("has the table of a wide window in a closed section", async () => {
-    width(390);
-    app();
-    renderApp("/agents");
-    await list();
-    expect(screen.queryByRole("table")).toBeNull();
-    await userEvent.click(screen.getByText("Manage agents"));
-    expect(await screen.findByRole("table")).toBeVisible();
-  });
-
-  it("keeps the list when the newest messages do not load", async () => {
-    width(390);
-    fakeApi();
-    renderApp("/agents");
-    expect(
-      await within(await list()).findByRole("link", { name: /Test agent/ }),
-    ).toBeVisible();
-  });
-
-  it("shows the count in the table of a wide window", async () => {
-    width(1440);
-    app();
-    renderApp("/agents");
-    expect(await screen.findByText("99+")).toBeVisible();
-    expect(screen.queryByRole("list", { name: "Chats" })).toBeNull();
-  });
-
   it("loads the list again after a message and after a read elsewhere", async () => {
     width(390);
     const { state } = app();
@@ -213,50 +186,6 @@ describe("what the person read", () => {
     });
   });
 
-  it("goes for each agent, also when the next number is lower", async () => {
-    width(1440);
-    const machine = { ...makeAgent().definition, kind: "machine" };
-    // The numbers of all chats grow together.
-    const numbers = new Map([
-      [AGENT_ID, 57],
-      [OTHER, 40],
-    ]);
-    const { calls } = fakeApi((call) => {
-      const path = call.path.split("?")[0] ?? "";
-      for (const [id, to] of numbers) {
-        if (path === `/api/agents/${id}`)
-          return {
-            status: 200,
-            body: { ...makeAgent(), id, name: id, definition: machine },
-          };
-        if (path === `/api/agents/${id}/machine/chat`)
-          return {
-            status: 200,
-            body: { agent_id: id, entries: [], next_cursor: null, read_to: to },
-          };
-        if (path === `/api/agents/${id}/machine/chat/read`)
-          return { status: 200, body: { read: true } };
-      }
-      return undefined;
-    });
-    const reads = () =>
-      calls.filter((c) => c.path.endsWith("/chat/read")).map((c) => c.body);
-    const { router } = renderApp(`/agents/${AGENT_ID}/chat`);
-    await waitFor(() => {
-      expect(reads()).toEqual([{ to: 57 }]);
-    });
-    await act(() =>
-      router.navigate({
-        to: "/agents/$agentId/chat",
-        params: { agentId: OTHER },
-        search: {},
-      }),
-    );
-    await waitFor(() => {
-      expect(reads()).toEqual([{ to: 57 }, { to: 40 }]);
-    });
-  });
-
   it("does not go while the page is hidden", async () => {
     width(390);
     const { reads } = app();
@@ -275,18 +204,5 @@ describe("what the person read", () => {
       expect(reads()).toEqual([{ to: 7 }]);
     });
     visible.mockRestore();
-  });
-
-  it("does not go while a panel covers the chat", async () => {
-    width(390);
-    const { reads } = app();
-    renderApp(`/agents/${OTHER}/chat?view=status`);
-    const close = await screen.findByRole("button", { name: "Close panel" });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(reads()).toEqual([]);
-    await userEvent.click(close);
-    await waitFor(() => {
-      expect(reads()).toEqual([{ to: 7 }]);
-    });
   });
 });

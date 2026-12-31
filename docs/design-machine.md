@@ -7863,8 +7863,7 @@ definitions, for this panel only.
   `definition_changed` wake follows (section 3.6). A call outside the new
   scope never reaches HA (`test_machine_permissions.py`).
 - A host change reaches the egress proxy at once. The proxy closes the open
-  connections to a removed host (section 10.6,
-  `test_machine_permissions_egress.py`).
+  connections to a removed host (section 10.6, `test_machine_egress.py`).
 
 **HA rows.** `tools.ha` of the definition has a `read` scope, a `control`
 scope, `services` (`any` and `allow`) and `admin`. The panel shows one row for
