@@ -2463,6 +2463,10 @@ async def test_trailing_draft_event(env: Env) -> None:
             events.set()
 
     messages._publish = changed
+    # The clock stands still, so the second part is inside the window of one
+    # second on a host of any speed.
+    moment = env.clock()
+    messages.now = lambda: moment
     for part in ("a", "b"):
         status, _ = await env.call(
             agent.id, "PATCH", f"/messages/{draft['id']}", {"append": part}
@@ -2472,7 +2476,8 @@ async def test_trailing_draft_event(env: Env) -> None:
             assert events.is_set()
             events.clear()
     assert not events.is_set()
-    await asyncio.wait_for(events.wait(), 2)
+    # The trailing event comes after one second. The limit guards against a hang.
+    await asyncio.wait_for(events.wait(), WAIT_SECONDS)
 
 
 async def test_result_checks_admit_another_agent(env: Env) -> None:
