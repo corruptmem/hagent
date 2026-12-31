@@ -77,7 +77,7 @@ message 12: `.[12].parts[0]` in jq. The kind of a part says what you can shorten
 | `thinking` | Leave it. Nobody can read it |
 
 ```sh
-# See the 10 largest parts
+# See the 10 largest parts. The program is agent-cli, not hagent-cli
 agent-cli context --largest 10
 ```
 
