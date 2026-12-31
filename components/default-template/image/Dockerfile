@@ -75,7 +75,9 @@ RUN uv sync --frozen --no-dev --no-build --no-install-project
 # source repository: that holds the tests and the development tools.
 COPY --from=files /files/agent/ ./
 ARG VERSION COMMIT SOURCE_DATE_EPOCH
-RUN uv sync --frozen --no-dev; \
+# The script of the manifest is mounted for this step only: it is not in the image.
+RUN --mount=type=bind,source=image/manifest.py,target=/mnt/manifest.py \
+    uv sync --frozen --no-dev; \
     .venv/bin/python -c 'import agentd, agent_cli.__main__'; \
     export GIT_AUTHOR_DATE="@$SOURCE_DATE_EPOCH +0000"; \
     export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"; \
@@ -90,5 +92,5 @@ RUN uv sync --frozen --no-dev; \
     printf 'IMAGE_VERSION=12\nSOURCE=hagent/components/default-template\nRELEASE=%s\nCOMMIT=%s\n' \
         "$VERSION" "$COMMIT" > /etc/hagent-image; \
     # The skills and the settings of this agent, for the page of a new agent. \
-    .venv/bin/python -m agent_cli.template > /etc/hagent-manifest.json; \
+    .venv/bin/python /mnt/manifest.py > /etc/hagent-manifest.json; \
     rm -rf /tmp/* /root/.cache /root/.local /root/.config .venv/.lock
