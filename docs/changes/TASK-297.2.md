@@ -1,0 +1,3 @@
+- Default agent: it has skills of its own in `/srv/agent/skills`. A skill is a guide that the agent loads only when it needs it. The first one is about services with systemd. The skills that you install in hagent work as before (TASK-297.2).
+- Machine image: a manifest names the skills and the settings that you can choose for the default agent. It is in the image and beside it, at the address of the image with `.manifest.json` at its end. The agent follows the choices of the app. A line in its `settings.env` still wins. With an older app, all defaults apply (TASK-297.2).
+- Machine image: `rg` (ripgrep) is installed (TASK-297.2).
