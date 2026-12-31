@@ -681,13 +681,45 @@ async def test_a_restore_goes_on_after_the_app_stopped_in_the_middle(
     monkeypatch.setattr(restores.MachineRestores, "finish", nothing)
     async with _install(fake_ha, data) as back:
         await back.runs(agent)
-        assert len(list(waiting.iterdir())) == 3
-        assert len(back.fake.images) == 2
-        monkeypatch.setattr(restores.MachineRestores, "finish", finish)
-        await back.machine._make_run(agent)
+        # The start of the app can still run: the machine runs before its end. The
+        # caller of ``_make_run`` holds this lock. Without it, two clean-ups run at
+        # the same time, and the second one can end before the files are gone.
+        async with back.machine._agent_lock(agent):
+            assert len(list(waiting.iterdir())) == 3
+            assert len(back.fake.images) == 2
+            monkeypatch.setattr(restores.MachineRestores, "finish", finish)
+            await back.machine._make_run(agent)
         assert list(waiting.iterdir()) == []
         assert set(back.fake.images) == {TEST_IMAGE}
         assert len(started.images) == 1
+
+
+@pytest.mark.usefixtures("started")
+async def test_the_next_start_removes_an_image_that_incus_did_not_delete(
+    fake_ha: FakeHA,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exported: Exported,
+) -> None:
+    data, agent = tmp_path / "new", exported.agent
+    assert await _cli(monkeypatch, None, data, "restore", str(exported.file)) == 0
+    waiting = data / machines.RESTORE_DIR
+
+    async def refuses(*_: Any) -> bool:
+        raise IncusError(500, "Incus is busy")
+
+    delete = IncusClient.delete_image
+    monkeypatch.setattr(IncusClient, "delete_image", refuses)
+    async with _install(fake_ha, data) as back:
+        await back.runs(agent)
+        async with back.machine._agent_lock(agent):
+            # The private files are gone. The ID of the image stays for later.
+            assert [file.suffix for file in waiting.iterdir()] == [".image"]
+            assert len(back.fake.images) == 2
+            monkeypatch.setattr(IncusClient, "delete_image", delete)
+            await back.machine._make_run(agent)
+        assert list(waiting.iterdir()) == []
+        assert set(back.fake.images) == {TEST_IMAGE}
 
 
 async def test_a_machine_that_exists_stays(
