@@ -21,6 +21,7 @@ from hagent_app.providers.meter import local_now
 from hagent_app.redact import dumps_clean, forms, scrub
 from hagent_app.scheduler.redact import redact_text
 from hagent_app.tools.automation_tools import AUTOMATION_TOOLS, AUTOMATION_WRITES
+from hagent_app.tools.config_file_tools import FILE_WRITES
 from hagent_app.tools.executor import HA_CHANGE_TOOLS
 from hagent_app.tools.notes import NOTE_TOOLS
 from hagent_app.tools.output_tools import OUTPUT_TOOLS
@@ -41,13 +42,15 @@ DECISIONS = frozenset({"allowed", "denied"})
 VIEWS = frozenset({"all", "changes", "actions"})
 # The "Other HA actions" list of the Outputs tab (TASK-111): the changes to
 # HA without the value writes of outputs, which the tab shows per output, and
-# without the automations. A change of one has its card (TASK-290), and the view
+# without the automations and the config files. A change of one has its card
+# (TASK-290, TASK-300), and the view
 # "changes" of the audit log has each one. It also has no changes of notes: they
 # have a list of their own (TASK-291). The partial index of this list names its
 # tools.
 HA_ACTION_TOOLS: frozenset[str] = HA_CHANGE_TOOLS - {
     *(t.name for t in (*OUTPUT_TOOLS, *NOTE_TOOLS, *AUTOMATION_TOOLS)),
     *AUTOMATION_WRITES,
+    *FILE_WRITES,
 }
 # The rule of an HA action (TASK-125, ``queries.HaActions``).
 HA_ACTIONS = queries.HaActions(HA_ACTION_TOOLS, READ_ALLOWLIST)

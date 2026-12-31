@@ -254,6 +254,10 @@ async def test_each_route_needs_a_session(env: Env) -> None:
     routes = _paths(env.http)
     assert len(routes) > 100
     assert {c for _m, c, _p in routes} >= OPEN
+    # The decisions on a change of HA (TASK-290, TASK-300) are in the test.
+    decide = "/api/agents/{agent_id}/machine/requests/{request_id}/"
+    found = {c.removeprefix(decide) for _m, c, _p in routes if c.startswith(decide)}
+    assert found >= {"content", "approve", "deny", "undo", "release", "activate"}
     browser = env.browser()
     for method, canonical, path in routes:
         if canonical in OPEN:

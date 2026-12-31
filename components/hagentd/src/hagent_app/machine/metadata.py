@@ -199,6 +199,7 @@ def permissions(
             "services": ha.services.model_dump(mode="json", by_alias=True),
             "admin": ha.admin,
             "automations": ha.automation_rights.model_dump(mode="json"),
+            "config_files": definition.tools.config_files,
             "inputs": {
                 "entities": list(definition.inputs.entities),
                 "devices": list(definition.inputs.devices),

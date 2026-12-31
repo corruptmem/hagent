@@ -28,7 +28,7 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_RADIO_TAP, CONF_SECRET, DEFAULT_PORT, DOMAIN
+from .const import CONF_CONFIG_FILES, CONF_RADIO_TAP, CONF_SECRET, DEFAULT_PORT, DOMAIN
 from .link import (
     LinkAuthError,
     LinkError,
@@ -58,7 +58,7 @@ class HagentConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry[Any]) -> OptionsFlow:
-        """The options: the switch of the radio tap (TASK-254.1)."""
+        """The options: the radio tap and the config files."""
         return HagentOptionsFlow()
 
     async def _check(self, data: dict[str, Any]) -> tuple[Message, str | None]:
@@ -176,24 +176,32 @@ def _address(data: Mapping[str, Any]) -> dict[str, str]:
 
 
 class HagentOptionsFlow(OptionsFlow):
-    """Allow or forbid the radio tap (TASK-254.1).
+    """Allow or forbid what the app can ask for: the radio tap (TASK-254.1) and
+    the config files (TASK-300).
 
-    The tap runs only when the app asks for it. With the option off, it stays
-    off also when the app asks.
+    With an option off, the integration refuses also when the app asks.
     """
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show the switch of the radio tap."""
+        """Show the switches."""
         if user_input is not None:
             return self.async_create_entry(
-                data={CONF_RADIO_TAP: bool(user_input[CONF_RADIO_TAP])}
+                data={
+                    CONF_RADIO_TAP: bool(user_input[CONF_RADIO_TAP]),
+                    CONF_CONFIG_FILES: bool(user_input[CONF_CONFIG_FILES]),
+                }
             )
-        current = bool(self.config_entry.options.get(CONF_RADIO_TAP, True))
+        options = self.config_entry.options
+        current = bool(options.get(CONF_RADIO_TAP, True))
+        files = bool(options.get(CONF_CONFIG_FILES, False))
         return self.async_show_form(
             step_id="init",
             data_schema=probatio.Schema(
-                {probatio.Required(CONF_RADIO_TAP, default=current): bool}
+                {
+                    probatio.Required(CONF_RADIO_TAP, default=current): bool,
+                    probatio.Required(CONF_CONFIG_FILES, default=files): bool,
+                }
             ),
         )

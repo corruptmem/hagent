@@ -130,6 +130,8 @@ pub enum Run {
     Api,
     /// One request to the `api` port of another agent.
     PeerCall,
+    /// A config file of HA: the content can go into a file.
+    ConfigFile,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -206,10 +208,14 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("file", "The files of the chat"),
     (
         "request",
-        "Requests for more access: HA, network, radio, notes, automations",
+        "Requests for more access: HA, network, automations, ...",
     ),
     ("ha", "Home Assistant (HA)"),
     ("automation", "The automations of HA: view, run, propose"),
+    (
+        "config-file",
+        "The config files of HA: read, propose changes",
+    ),
     ("output", "The HA entities and devices that you define"),
     (
         "input",
@@ -269,6 +275,15 @@ const AUTOMATION_CHANGE_ERRORS: &[&str] = &[
     "scope_denied",
     "conflict",
     "not_editable",
+    "rate_limited",
+    "ha_unavailable",
+    "upstream_error",
+];
+const CONFIG_FILE_ERRORS: &[&str] = &[
+    "bad_request",
+    "not_found",
+    "scope_denied",
+    "too_large",
     "rate_limited",
     "ha_unavailable",
     "upstream_error",
@@ -1175,6 +1190,24 @@ an inbox item of the kind request_decision. Do not wait for it. conflict means t
     },
     Command {
         noun: "request",
+        verb: "create-config-files",
+        about: "Ask the operator for the right to the config files of HA.",
+        routes: &["POST /requests"],
+        args: &[
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why you need it.").req(),
+            REQUEST_INBOX,
+        ],
+        fixed: &[("kind", "\"config_files\"")],
+        errors: &["bad_request", "conflict", "request_not_allowed", "rate_limited"],
+        example: "hagent-cli request create-config-files --reason 'To move the heating to a package'",
+        notes: "It opens the config-file commands: you read the files and propose changes. A person \
+approves each change; no right goes past that. The decision comes later as an inbox item of the kind \
+request_decision. Do not wait for it. conflict means that you have the right already.",
+        check: "hagent-cli request list shows if the request is there. The same request again gives the open one, with the inbox of the first request.",
+        ..DEFAULT
+    },
+    Command {
+        noun: "request",
         verb: "withdraw",
         about: "Withdraw an open request.",
         routes: &["DELETE /requests/<id>"],
@@ -1536,6 +1569,71 @@ changed fields. It goes on as automation create does. conflict means that the au
 read it again, and make your change again. not_editable means that it comes from a package or another file.",
         check: "hagent-cli request list --state all shows if the change is there. The same open proposal again gives the open one.",
         wait: 90,
+        ..DEFAULT
+    },
+    // ------------------------------------------------------ config-file
+    Command {
+        noun: "config-file",
+        verb: "list",
+        about: "The config files of HA that you can read.",
+        routes: &["GET /config-files"],
+        errors: CONFIG_FILE_ERRORS,
+        example: "hagent-cli config-file list",
+        notes: "Only YAML files. secrets.yaml, .storage, custom_components, the databases, the logs and \
+the backups are closed. read_only: you cannot propose a change. ha_writes: HA writes this file itself, \
+from its own editor.",
+        show: Show::Rows("files", &["path", "size", "read_only", "ha_writes"]),
+        wait: 60,
+        ..DEFAULT
+    },
+    Command {
+        noun: "config-file",
+        verb: "get",
+        about: "Read a config file of HA, and its digest.",
+        routes: &["GET /config-files/<path>"],
+        args: &[
+            pos("path", "PATH", To::Path, Ty::Word, "The path in the config folder, for example packages/heating.yaml."),
+            arg("output", "FILE", To::Local, Ty::Word, "Write the content to this local file, and print only the facts."),
+        ],
+        errors: CONFIG_FILE_ERRORS,
+        example: "hagent-cli config-file get packages/heating.yaml --output heating.yaml",
+        notes: "Keep the digest: config-file propose needs it.",
+        run: Run::ConfigFile,
+        wait: 60,
+        ..DEFAULT
+    },
+    Command {
+        noun: "config-file",
+        verb: "propose",
+        about: "Propose a change of config files to the operator.",
+        routes: &["POST /config-files/changes"],
+        args: &[
+            arg("file", "PATH=FILE", To::Part, Ty::Word, "The new content of PATH is in the local FILE. Repeat the flag for more.").many(),
+            arg("base", "PATH=DIGEST", To::Part, Ty::Word, "The digest that you read with config-file get. A file that exists needs it; a new file has none.").many(),
+            arg("delete", "PATH", To::Part, Ty::Word, "Delete this file. It needs --base. Repeat the flag for more.").many(),
+            arg("reason", "TEXT", To::Body("reason"), Ty::Text, "Why. The operator reads it.").req(),
+            REQUEST_INBOX,
+        ],
+        errors: &[
+            "bad_request",
+            "not_found",
+            "scope_denied",
+            "conflict",
+            "too_large",
+            "rate_limited",
+            "ha_unavailable",
+            "upstream_error",
+        ],
+        example: "hagent-cli config-file propose --file packages/heating.yaml=heating.yaml --base packages/heating.yaml=9f2c --reason 'You asked for a frost guard'",
+        notes: "One proposal is one change: HA gets all of its files or none. HA checks the whole \
+configuration with the change first; that can take some minutes. bad_request has the errors that HA found. \
+Then a person sees the difference in the chat and approves or denies it. The answer is a request: state open \
+means that it waits. The decision comes later as an inbox item of the kind request_decision. Do not wait for \
+it. The write reloads nothing: reload and restart in the answer say what a person must do then. Do not write a \
+password into a file: use !secret NAME, and ask the operator to add it to secrets.yaml. conflict means that a \
+file changed after you read it: read it again, and make your change again.",
+        check: "hagent-cli request list --state all shows if the change is there. The same open proposal again gives the open one.",
+        wait: 300,
         ..DEFAULT
     },
     // ----------------------------------------------------------- output

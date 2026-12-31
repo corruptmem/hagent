@@ -241,6 +241,7 @@ class MachineChatApi:
             web.post(f"{_REQUEST}/deny", self.deny),
             web.post(f"{_REQUEST}/undo", self.undo),
             web.post(f"{_REQUEST}/release", self.release),
+            web.post(f"{_REQUEST}/activate", self.activate),
             web.get(f"{_BASE}/inbox", self.inbox),
             web.post(
                 f"{_BASE}/inbox/{{item_id:inbox-[0-9]{{1,18}}}}/remove",
@@ -354,7 +355,7 @@ class MachineChatApi:
             {"note", "subset", "dry_run", "base_version", "digest", "duration"},
         )
         if "digest" in body:
-            return await self._approve_automation(request, agent, body)
+            return await self._approve_change(request, agent, body)
         dry_run, base = body.get("dry_run", False), body.get("base_version")
         if not isinstance(dry_run, bool):
             raise ApiError(400, "bad_request", "dry_run must be true or false")
@@ -394,17 +395,17 @@ class MachineChatApi:
             raise _error(err) from None
         return self._json((await decisions.for_ui(agent, [found]))[0])
 
-    async def _approve_automation(
+    async def _approve_change(
         self, request: web.Request, agent: Agent, body: dict[str, Any]
     ) -> web.Response:
-        """Approve a new or changed automation. ``digest`` names the content
-        that the person saw (TASK-290)."""
+        """Approve a change of an automation or of config files. ``digest`` names
+        the content that the person saw (TASK-290, TASK-300)."""
         decisions, seen = self._decider(), body["digest"]
         if not isinstance(seen, str) or not seen or set(body) - {"note", "digest"}:
-            msg = "an automation takes the fields digest and note"
+            msg = "a change takes the fields digest and note"
             raise ApiError(400, "bad_request", msg)
         try:
-            found = await decisions.approve_automation(
+            found = await decisions.approve_change(
                 agent.id,
                 request.match_info["request_id"],
                 person=person_of(request),
@@ -416,7 +417,7 @@ class MachineChatApi:
         return self._json((await decisions.for_ui(agent, [found]))[0])
 
     async def content(self, request: web.Request) -> web.Response:
-        """GET: the difference and the names of a new or changed automation."""
+        """GET: the difference of a change of an automation or of config files."""
         agent = await self._machine_agent(request)
         try:
             found = await self._decider().content(
@@ -427,7 +428,7 @@ class MachineChatApi:
         return self._json(found)
 
     async def release(self, request: web.Request) -> web.Response:
-        """POST: end the wait for the answer of HA about an automation."""
+        """POST: end the wait for the answer of HA about a change."""
         agent = await self._machine_agent(request)
         decisions = self._decider()
         body = await self._decision_body(request, {"operation"})
@@ -440,6 +441,30 @@ class MachineChatApi:
                 agent.id, request.match_info["request_id"], operation
             )
         except RequestError as err:
+            raise _error(err) from None
+        return self._json((await decisions.for_ui(agent, [found]))[0])
+
+    async def activate(self, request: web.Request) -> web.Response:
+        """POST: make a written change of config files active (TASK-300):
+        ``{"action": "reload"}``, or ``{"action": "restart", "confirm": true}``
+        for a restart of HA."""
+        agent = await self._machine_agent(request)
+        decisions = self._decider()
+        body = await self._decision_body(request, {"action", "confirm"})
+        action = body.get("action")
+        if action not in ("reload", "restart"):
+            raise ApiError(400, "bad_request", "action is reload or restart")
+        if action == "restart" and body.get("confirm") is not True:
+            msg = "a restart of Home Assistant needs confirm: true"
+            raise ApiError(400, "bad_request", msg)
+        try:
+            found = await decisions.activate(
+                agent.id,
+                request.match_info["request_id"],
+                person=person_of(request),
+                restart=action == "restart",
+            )
+        except (RequestError, AgentError) as err:
             raise _error(err) from None
         return self._json((await decisions.for_ui(agent, [found]))[0])
 

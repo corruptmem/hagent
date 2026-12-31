@@ -71,6 +71,8 @@ from agent_cli.models import (
 )
 from agent_cli.prompts import (
     APPROVED,
+    FILES_NOT_WRITTEN,
+    FILES_WRITTEN,
     HELD,
     MAX_BRIEFS,
     NEW_ACCESS,
@@ -1586,6 +1588,34 @@ async def test_a_decision_on_an_automation_is_no_access(
     assert not [t for t in others if t in text]
 
 
+@pytest.mark.parametrize(
+    ("decision", "wanted"),
+    [
+        ("approved", FILES_WRITTEN),
+        ("denied", FILES_NOT_WRITTEN),
+    ],
+)
+async def test_a_decision_on_config_files_says_what_is_active(
+    settings: Settings, decision: str, wanted: str
+) -> None:
+    fake = FakeChannel()
+    data = {
+        "kind": "file_change",
+        "decision": decision,
+        "version": None,
+        "granted": None,
+        "active": False,
+        "reload": ["input_boolean.reload"],
+    }
+    item = fake.put("request_decision", data, cause="request")
+    model = await _do(settings, fake, lambda *_: "Done.", item)
+    text = _prompts(model.seen[0])[-1]
+    others = {FILES_WRITTEN, FILES_NOT_WRITTEN, WRITTEN, NOT_WRITTEN, APPROVED}
+    assert wanted in text
+    assert "input_boolean.reload" in text
+    assert not [t for t in others - {wanted} if t in text]
+
+
 @pytest.mark.parametrize("decision", ["approved", "partially_approved"])
 @pytest.mark.parametrize("granted", [["api.example.com:443"], True, {"read": {}}])
 async def test_an_approval_of_held_access_is_no_refusal(
@@ -2295,6 +2325,42 @@ async def test_an_item_that_arrives_at_the_stop_comes_back_soon(
     await _until(lambda: any(c.path == path for c in fake.calls))
     leases = [c.body["seconds"] for c in fake.calls if c.path == path]
     assert leases == [worker.STOP_LEASE]
+
+
+async def test_a_cancel_waits_for_a_renewal_on_its_way(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the renewal can reach the app after the give-back of the stop, and the item
+    waits for the end of the long lease."""
+    fake = FakeChannel()
+    channel = fake.channel()
+    agent = Worker(
+        channel,
+        main_turns(settings, channel, FakeModel(lambda *_: "").make),
+        InboxFiles(inbox_folder(settings)),
+    )
+    item = fake.put("message", {"text": "Hi"})
+    asked, go = threading.Event(), threading.Event()
+    renew = channel.renew
+
+    def slow(*args: Any) -> None:
+        asked.set()
+        assert go.wait(60)
+        renew(*args)
+
+    monkeypatch.setattr(channel, "renew", slow)
+    renewal = asyncio.create_task(agent._lease(item, worker.LEASE))
+    await _until(asked.is_set)
+    renewal.cancel()
+    try:
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not renewal.done()
+    finally:
+        go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await renewal
+    assert _leases(fake, item) == [worker.LEASE]
 
 
 async def test_a_new_block_during_the_wait_for_the_reader_stays(

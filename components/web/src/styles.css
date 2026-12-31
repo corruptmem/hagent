@@ -5180,6 +5180,49 @@ button.pinned-label:hover {
   color: var(--hg-color-text-muted);
 }
 
+/* One file of a change of config files (TASK-300). */
+.agent-card-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.agent-card-file > h4 {
+  margin: 0;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.agent-card-file > h4 > span {
+  font-family: var(--hg-font-family-code);
+}
+
+.agent-card-file > h4 > small {
+  color: var(--hg-color-text-muted);
+  font-weight: normal;
+}
+
+.agent-card-flag {
+  display: inline-block;
+  margin-left: 1ch;
+  padding: 0 6px;
+  border: 1px solid currentcolor;
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-surface);
+  color: var(--hg-color-text);
+  font-family: var(--hg-font-family);
+  font-size: 11px;
+  font-style: normal;
+  text-indent: 0;
+}
+
+/* HA can name some errors, one on each line. */
+.agent-card-main .agent-card-problem {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .agent-card-main .agent-card-warning {
   padding-left: var(--hg-space-3);
   border-left: 3px solid currentcolor;

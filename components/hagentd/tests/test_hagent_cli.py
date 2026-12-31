@@ -67,7 +67,7 @@ CHAT = (
     *("person", "port", "repo", "version", "backup", "api", "input", "shutdown"),
     "header",
 )
-ELSEWHERE = ("proposal", "ha", "output", "radio", "automation")
+ELSEWHERE = ("proposal", "ha", "output", "radio", "automation", "config-file")
 MakeModelEnv = Callable[..., Awaitable[ModelEnv]]
 
 
@@ -646,6 +646,32 @@ async def test_the_channel_accepts_the_automation_examples(
     assert len(done) == 7
     assert done["automation list"].code == 0
     refused(done["automation turn-on automation.night"], "not_found", 5)
+
+
+async def test_the_config_file_commands(
+    request_env: RequestEnv,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """Read a file, change the copy and propose it."""
+    agent = await request_env.agent(tools__config_files=True)
+    sock = request_env.root / "channels" / f"hagent-{agent.id}" / "hagent.sock"
+    listed = await cli(sock, "config-file", "list")
+    assert listed.code == 0
+    assert "packages/heat.yaml" in listed.out
+    path, copy = "packages/heat.yaml", tmp_path / "heat.yaml"
+    got = await cli(sock, "config-file", "get", path, "--output", str(copy), "--json")
+    assert got.code == 0, got.err
+    assert copy.read_text() == request_env.files.files[path]
+    copy.write_text(copy.read_text() + "    icon: mdi:fire\n")
+    line = ("config-file", "propose", "--reason", "r", "--file", f"{path}={copy}")
+    # A forgotten digest never overwrites a file.
+    refused(await cli(sock, *line), "conflict", 9)
+    base = f"{path}={got.json['digest']}"
+    done = await cli(sock, *line, "--base", base, "--json")
+    assert done.code == 0, done.err
+    assert (done.json["kind"], done.json["state"]) == ("file_change", "open")
+    assert request_env.files.ops("write") == []
+    refused(await cli(sock, "config-file", "get", "secrets.yaml"), "scope_denied", 6)
 
 
 async def test_the_channel_accepts_the_output_examples(

@@ -42,6 +42,7 @@ async def _routes() -> list[dict[str, Any]]:
         "radio_streams",
         "rooms",
         "automations",
+        "config_files",
         "executor",
         "shutdown",
     )

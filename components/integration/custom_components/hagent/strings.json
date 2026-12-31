@@ -152,15 +152,20 @@
     "database_size": {
       "title": "The hagent database is large",
       "description": "The hagent database uses {used} MiB. The warning threshold is {threshold} MiB. The database file has {file} MiB. A large database makes each query slower, puts load on the disk of the HA host, and makes each HA backup larger. hagent deletes the turns of deleted agents, and the turns of each pipeline agent past the age and count of the pipeline_retention setting. Check the database size in the hagent diagnostics (GET api/diagnostics). You can shorten the retention in the hagent settings. The issue clears when the used size is at or below the threshold. hagent reads the size every 15 minutes. The file does not get smaller when hagent deletes rows: hagent uses the free space again for new rows. You can change the threshold in the hagent settings (database_warning_mb). The value 0 turns the warning off."
+    },
+    "config_files_cut": {
+      "title": "A change of the config files did not end",
+      "description": "A write of config files did not end as planned, and hagent put the old contents back. But another program changed one of the files, or Home Assistant started with a part of the change. Look at these files, then restart Home Assistant: {files}"
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "hagent options",
-        "description": "The radio tap sends the raw Bluetooth adverts of each scanner to the hagent app. It runs only when the app asks for it. Turn it off here to keep it off.",
+        "description": "The radio tap sends the raw Bluetooth adverts of each scanner to the hagent app. It runs only when the app asks for it. Turn it off here to keep it off. With the config files on, an agent that has the right for it in hagent can read the YAML files of Home Assistant and propose changes. Home Assistant writes a change only after a person approved it in hagent.",
         "data": {
-          "radio_tap": "Allow the radio tap"
+          "radio_tap": "Allow the radio tap",
+          "config_files": "Allow hagent to read and change config files"
         }
       }
     }

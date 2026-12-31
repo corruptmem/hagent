@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from hagent_app.agents.definition import AgentDefinition
     from hagent_app.ha import HAClient, State
     from hagent_app.ha.config_api import HAConfigApi
+    from hagent_app.ha.config_files import FilesLink
     from hagent_app.tools.basis import Grounds
     from hagent_app.tools.notes import NoteBook
     from hagent_app.tools.registry import HARegistry
@@ -142,6 +143,9 @@ class ToolEnv:
     # The automations in the files of HA (TASK-290): only the automation tools
     # use it, and only to read.
     config: HAConfigApi | None = None
+    # The config files of HA (TASK-300): only the config file tools use it, and only
+    # to read.
+    files: FilesLink | None = None
 
 
 @dataclass(frozen=True, slots=True)

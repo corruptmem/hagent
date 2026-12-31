@@ -270,6 +270,9 @@ export interface AgentDefinition {
     radio?: boolean;
     /** The right to change the notes of entities and devices (TASK-291). */
     notes?: boolean;
+    /** The right to read the config files of HA and to propose changes
+     * (TASK-300). A person approves each change. */
+    config_files?: boolean;
     ha: HaTools;
   };
   assist: { enabled: boolean };

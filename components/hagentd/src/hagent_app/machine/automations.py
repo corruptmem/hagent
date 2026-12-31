@@ -42,7 +42,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, NoReturn, cast
 
 from hagent_app.agents.models import Agent
-from hagent_app.common.people import Person, person_fields
 from hagent_app.ha.client import HAError
 from hagent_app.ha.config_api import ConfigApiError, ConfigRefusedError, HAConfigApi
 from hagent_app.ha.config_check import check_automation
@@ -51,6 +50,13 @@ from hagent_app.machine.automation_change import Change
 from hagent_app.machine.grants import RequestError, parse_reason
 from hagent_app.machine.inbox import insert_item, iso
 from hagent_app.machine.messages import APP_UNPIN, Messages
+from hagent_app.machine.operations import (
+    audited,
+    denied,
+    end_operation,
+    person_who,
+    started_by,
+)
 from hagent_app.machine.request_kinds import CHANGE_KIND
 from hagent_app.machine.requests import (
     NEW_WINDOW,
@@ -66,11 +72,10 @@ from hagent_app.machine.requests import (
     parse_inbox,
     request_id,
     request_json,
-    set_access,
     undo_row,
 )
 from hagent_app.storage.database import transaction
-from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
+from hagent_app.tools.audit import MACHINE_ORIGIN
 from hagent_app.tools.automation_tools import (
     CHANGE,
     DOMAIN,
@@ -240,30 +245,9 @@ class AutomationWriter:
     ) -> AsyncIterator[None]:
         """Write the audit row before the block, and its result after it. With
         no row, the block does not run. ``request`` holds no content."""
-        audit = self.parts.audit()
-        if audit is None:
-            raise RequestError("ha_unavailable", "the tools do not run yet")
         level = "admin" if agent.definition.tools.ha.admin else DOMAIN
-        call = AuditCall(
-            agent.id, agent.version, None, tool, level, dict(request), origin
-        )
-        try:
-            row = await audit.begin(call)
-        except Exception:
-            _LOG.exception("cannot write the audit log; the call stops")
-            raise RequestError("upstream_error", "the audit log failed") from None
-        fault: str | None = "the app stopped the call"
-        try:
+        async with audited(self.parts.audit, agent, tool, level, request, origin):
             yield
-            fault = None
-        except RequestError as err:
-            # The message can quote the content, so the row has only the code.
-            fault = err.code
-            raise
-        finally:
-            await asyncio.shield(
-                audit.finish(row, "ok" if fault is None else "error", error=fault)
-            )
 
 
 class ChangedError(RequestError):
@@ -391,18 +375,16 @@ class Automations:
     async def _denied(
         self, agent: Agent, entity_id: str | None, err: RequestError
     ) -> None:
-        audit = self.parts.audit()
-        if audit is None:
-            return
         level = "admin" if agent.definition.tools.ha.admin else DOMAIN
-        request = {"entity_id": entity_id}
-        call = AuditCall(
-            agent.id, agent.version, None, PROPOSE, level, request, MACHINE_ORIGIN
+        await denied(
+            self.parts.audit,
+            agent,
+            PROPOSE,
+            level,
+            {"entity_id": entity_id},
+            MACHINE_ORIGIN,
+            err,
         )
-        try:
-            await audit.denied(call, err.code, err.message)
-        except Exception:
-            _LOG.exception("cannot record a denied call")
 
     # --------------------------------------------------------- the proposal
 
@@ -559,10 +541,10 @@ class Automations:
             with transaction(conn):
                 return end(
                     conn,
-                    end_operation(conn, row, change, entity_id),
+                    end_operation(conn, row, change.with_entity(entity_id)),
                     "approved",
                     by=started.get("by", APP_UNPIN),
-                    person=_person(started),
+                    person=person_who(started),
                     now=requests.now(),
                     note=started.get("note"),
                     extra={
@@ -594,7 +576,7 @@ class Automations:
                     conn,
                     end_operation(conn, row, change),
                     by=started.get("by", OPERATOR),
-                    person=_person(started),
+                    person=person_who(started),
                     now=now,
                     version=None,
                     taken={"taken_back": [taken], "kept": []},
@@ -670,45 +652,6 @@ class Automations:
         if change.undoing:
             return await self.undone(row, change)
         return await self.done(row, change, item=True)
-
-
-def started_by(
-    person: Person | None,
-    by: str,
-    note: str | None,
-    now: datetime,
-    *,
-    undo: bool = False,
-) -> dict[str, Any]:
-    """``Change.started``: the pending operation with an ID of its own, and who
-    decided it."""
-    who = person_fields(person)
-    ident = uuid.uuid4().hex
-    return {"id": ident, "undo": undo, "at": iso(now), "by": by, "note": note, **who}
-
-
-def end_operation(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    change: Change,
-    entity_id: str | None = None,
-) -> sqlite3.Row:
-    """End the pending operation of ``change``, in the transaction of the
-    caller. Return the row of now. Raise ``conflict`` when the row has another
-    operation: a late result closes only its own one."""
-    agent_id, ident = row["agent_id"], request_id(row["id"])
-    current: Change = access_of(find(conn, agent_id, ident))
-    if change.operation is None or current.operation != change.operation:
-        msg = f"the request {ident} does not wait for this answer any more"
-        raise RequestError("conflict", msg)
-    set_access(conn, row, change.with_started(None).with_entity(entity_id))
-    return find(conn, agent_id, ident)
-
-
-def _person(started: Mapping[str, Any]) -> Person | None:
-    if not started.get("user_id"):
-        return None
-    return Person(started["user_id"], started.get("user_name") or "")
 
 
 def check_free(conn: sqlite3.Connection, automation_id: str) -> None:

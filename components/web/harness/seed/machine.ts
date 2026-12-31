@@ -39,6 +39,7 @@ import type { UsageWeek } from "../../src/api/usage";
 import type { MachineVersions } from "../../src/api/machineVersions";
 import { LIGHTING, MACHINE } from "./agents";
 import { automationContent, automationRequests } from "./automations";
+import { fileContent, fileRequests } from "./files";
 import { trafficAnswer } from "./traffic";
 import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
@@ -383,15 +384,20 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
   }),
 ];
 
-/** `?fault=automations`: the requests about automations (TASK-290). */
-const automations = () =>
-  new URLSearchParams(location.search).get("fault") === "automations";
+/** `?fault=automations`: the requests about automations (TASK-290).
+ * `?fault=config-files`: the requests about config files (TASK-300). */
+const changeRequests = () => {
+  const fault = new URLSearchParams(location.search).get("fault");
+  if (fault === "automations") return automationRequests;
+  return fault === "config-files" ? fileRequests : null;
+};
 
 function chat(): MachineChatPage {
-  if (automations())
+  const changes = changeRequests();
+  if (changes)
     return {
       agent_id: MACHINE,
-      entries: automationRequests
+      entries: changes
         .map((r, i): MachineEntry => ({
           type: "request",
           ...r,
@@ -1201,14 +1207,16 @@ export function machineAnswer(
   const traffic = /^traffic(?:\/(.+))?$/.exec(route);
   if (traffic) return trafficAnswer(traffic[1]);
   const content = /^requests\/(req-\w+)\/content$/.exec(route);
-  if (content) return automationContent(content[1] ?? "");
+  if (content)
+    return automationContent(content[1] ?? "") ?? fileContent(content[1] ?? "");
+  const changes = changeRequests();
   switch (route) {
     case "chat":
       return chat();
     case "requests":
-      if (automations())
+      if (changes)
         return {
-          requests: automationRequests.filter((r) => r.state === "open"),
+          requests: changes.filter((r) => r.state === "open"),
         };
       return {
         requests: approved.state === "open" ? [approved, REQUEST] : [REQUEST],

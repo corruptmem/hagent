@@ -14,6 +14,7 @@ import {
   machineChatKeys,
   type AutomationChangeRequest,
   type AutomationContent,
+  type ChangeRequest,
 } from "../../api/machineChat";
 import { pinKeys } from "../../api/pins";
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -152,7 +153,15 @@ export function AutomationName({
 }
 
 /** The app does not know if HA did the write or the undo. */
-export function Waiting({ agentId, request }: Props) {
+export function Waiting({
+  agentId,
+  request,
+}: {
+  agentId: string;
+  request: ChangeRequest;
+}) {
+  const files = request.kind === "file_change";
+  const what = files ? "files" : "automation";
   const client = useQueryClient();
   const release = useMutation({
     mutationFn: () =>
@@ -173,13 +182,14 @@ export function Waiting({ agentId, request }: Props) {
       <div className="agent-card-main">
         <p role="status">
           hagent waits for the answer of Home Assistant about{" "}
-          {request.change.undoing ? "the undo" : "the change"}. It looks at the
-          automation again and again, and records the result when it sees it.
-          Until then, it starts no other change of this automation.
+          {request.change.undoing ? "the undo" : "the change"}. It asks for the
+          result again and again, and records it when it sees it. Until then, it
+          starts no other change of{" "}
+          {files ? "the config files" : "this automation"}.
         </p>
         <p>
-          If no answer comes, look at the automation in Home Assistant. Then end
-          the wait. Home Assistant can still make the change later.
+          If no answer comes, look at the {what} in Home Assistant. Then end the
+          wait. Home Assistant can still make the change later.
         </p>
       </div>
       <ErrorMessage error={release.error} />

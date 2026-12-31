@@ -8,6 +8,8 @@ import { request } from "./client";
 export interface IntegrationState {
   /** The number of open links. */
   connections: number;
+  /** What the integration says about the config files of HA (TASK-300). */
+  config_files: "on" | "off" | "unknown" | "no_link" | "old_integration";
 }
 
 export const integrationKey = ["integration"] as const;

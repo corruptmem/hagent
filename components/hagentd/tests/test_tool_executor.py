@@ -589,6 +589,16 @@ CASES = [
         "scope_denied",
         {"tools__ha": {"automations": {"run": {"entities": ["automation.other"]}}}},
     ),
+    # TASK-300: no right on HA opens the config files, and the right does not open
+    # the secrets.
+    Case("config_files.list", {}, "tool_off", {"tools__ha": {"level": "admin"}}),
+    Case("config_files.get", {"path": "configuration.yaml"}, "tool_off", READ_ALL),
+    Case(
+        "config_files.get",
+        {"path": "secrets.yaml"},
+        "closed_path",
+        {"tools__config_files": True},
+    ),
     # Unknown tool names.
     Case("ha.run_anything", {}, "unknown_tool"),
     # TASK-261.5 removed the tools that only the client library called.
@@ -623,6 +633,7 @@ GROUP_SCOPE_TOOLS = {
     *(tool.name for tool in (*RADIO_TOOLS, *NOTE_TOOLS)),
     "automation.list",
     "automation.get",
+    "config_files.list",
 }
 
 

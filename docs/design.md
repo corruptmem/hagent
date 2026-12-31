@@ -760,6 +760,7 @@ machine path reads these parts (`design-machine.md` section 5.9):
 | Inputs | Entities or devices that the agent can read too. |
 | Radio | `tools.radio`: read access to the radio store (section 8). |
 | Notes | `tools.notes`: the right to change the notes of entities and devices (section 8). |
+| Config files | `tools.config_files`: the right to read the config files of HA and to propose changes (section 8). |
 | Guardrails | The number of managed outputs and inputs, their changes in 60 s, and the permitted keys and platforms (section 11). |
 | Budget | A daily cost limit. An empty value uses the default agent budget of the settings (section 17). |
 | Concurrency | The most unanswered items of each inbox, and what happens to one more (section 9.6). |
@@ -1282,6 +1283,21 @@ operator gives each right apart:
 - No agent can delete an automation.
 
 `docs/design-machine.md` section 5.17 gives the routes and the write.
+
+**The right to the config files** (TASK-300). `tools.config_files` lets the agent read
+the YAML files in the config folder of HA and propose a change of them. It is off by
+default, and `admin` does not include it.
+
+- A person sees the difference of each file and approves each change. No right and no
+  setting writes with no question.
+- HA has an option of its own for this in the hagent integration. It is off by default.
+- `secrets.yaml`, `.storage`, `custom_components`, the databases, the logs and the
+  backups are always closed.
+- A config file can start programs and use each secret by its name. So a person must
+  read a change before the approval. The card marks the lines that look like a secret,
+  use a secret, start a program or send data.
+
+`docs/design-machine.md` section 5.20 gives the routes, the check and the write.
 
 **Rules for `read` and `control`.** The runtime applies these checks:
 

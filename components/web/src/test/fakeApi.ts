@@ -273,7 +273,7 @@ export function fakeApi(handler: Handler = () => undefined, base = "") {
       case "GET /api/maintenance":
         return { status: 200, body: MAINTENANCE_OFF };
       case "GET /api/integration/state":
-        return { status: 200, body: { connections: 1 } };
+        return { status: 200, body: { connections: 1, config_files: "on" } };
       // No GitHub connection (TASK-66.11.1).
       case "GET /api/github":
         return { status: 200, body: GITHUB_OFF };
