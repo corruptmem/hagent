@@ -1,0 +1,8 @@
+- Default agent: the cost of a turn, the meter and `--max-cost` use the price for the size of the call. The menu Model shows the normal price, and the size above which a model costs more. Before, a model with two prices showed up to twice its cost (TASK-297).
+- Channel: `GET /self` gives `price_tiers` for each model: the normal price and each higher price with the input size where it starts. `price` stays the highest price (TASK-297).
+- Default agent: when you switch a skill off, the agent hears that it is off and that it must not load or read it. No skill names another skill. A load that fails shows as "Did not load the skill …" in the steps (TASK-297).
+- Default agent: when you ask the agent to make its context smaller, it does so at each size (TASK-297).
+- Machine agents: a change of only the skills or the settings of the template starts no turn. Before, each switch cost a model call (TASK-297).
+- Agent page: on a phone, the controls of the message box have their labels, the prices in the menu wrap, and the name of the agent has more room. "The template decides" is now "Automatic". The texts of the Skills and Settings panels say when a change applies and that a skill that is off is no hard limit (TASK-297).
+- New machine agent page: an image with a bad manifest gives a clear message with the next step (TASK-297).
+- Playground: the page with the model calls shows the effort that applied to each call (TASK-297).

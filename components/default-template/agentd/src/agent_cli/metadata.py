@@ -69,22 +69,29 @@ GUIDE = """\
 # Your skills
 
 A skill is a guide for one kind of work. Load it with `load_capability` before you start
-such work, also when you think that you know how. The operator can switch a skill off.
-When a text names a skill that is not here, it is off: go on without it, and do not read
-its files.
+such work, also when you think that you know how.
+"""
+OFF = """\
+The operator switched off: {names}. Do not load them, and do not read their files. Do
+such work without them.
 """
 
 
 def _guide(folder: Path, own: Path, off: Collection[str]) -> str:
-    """The lines about the skills of the template that are on. ``instructions.md`` names
-    no skill, because the operator can switch each one off."""
-    lines = [
-        f"- `{name}`: {title}"
+    """The lines about the skills of the template: the ones that are on, and a line with
+    the ones that are off. ``instructions.md`` and the skills name no other skill,
+    because the operator can switch each one off."""
+    found = {
+        name: title
         for name, title in titles(own).items()
         # The operator can install one with the same name, and that one applies.
-        if name not in off and not (folder / "skills" / name).is_dir()
-    ]
-    return "\n".join([GUIDE, *lines]) if lines else ""
+        if not (folder / "skills" / name).is_dir()
+    }
+    lines = [f"- `{n}`: {title}" for n, title in found.items() if n not in off]
+    parts = ["\n".join([GUIDE, *lines, ""])] if lines else []
+    if names := ", ".join(f"`{n}`" for n in found if n in off):
+        parts.append(OFF.format(names=names))
+    return "\n".join(parts).strip()
 
 
 def skills(
@@ -93,7 +100,7 @@ def skills(
     """The capabilities that offer the skills of ``folder`` and of the template
     (``own``), the levels of their paths for the workspace of the run, a note for
     the instructions about other sources, and the lines about the skills of the
-    template that are on (``_guide``).
+    template (``_guide``).
 
     The harness puts a skill of the operator into the instructions. It gives
     each other skill only as tool output (``list_skills``, ``load_skill``), so

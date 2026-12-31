@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -44,6 +45,7 @@ from agent_cli.channel import Item
 from agent_cli.meter import Used
 from agent_cli.settings import Settings
 from agent_cli.spending import (
+    MOST_OUTPUT,
     UNKNOWN,
     CostLimitError,
     MeteredModel,
@@ -252,7 +254,7 @@ async def _call(
     return _facts(settings)
 
 
-CHEAP = Price(**PRICE)
+CHEAP = Price(*PRICE.values())
 
 
 async def test_two_calls_at_the_same_time_hold_the_limit(settings: Settings) -> None:
@@ -373,6 +375,75 @@ def test_only_an_app_without_the_field_gives_no_price() -> None:
     assert price_of(facts, KEY) == price_of(facts, "a/b") == UNKNOWN
     rows[0]["price"] = {"input": 1}
     assert price_of(facts, KEY) == UNKNOWN
+
+
+TIERED = json.loads(
+    Path(__file__)
+    .parents[3]
+    .joinpath("hagentd/tests/fixtures/tiered_price.json")
+    .read_text()
+)
+
+
+async def test_the_sum_is_the_one_of_the_app_below_and_above_a_tier(
+    settings: Settings,
+) -> None:
+    """The app tests the same file (``test_a_row_has_the_tiers_of_a_price``)."""
+    row = {k: TIERED[k] for k in ("key", "price", "price_tiers")}
+    price = price_of({"allowed_models": [row]}, TIERED["key"])
+    assert isinstance(price, Price)
+    total = 0.0
+    for call in TIERED["calls"]:
+        usage = RequestUsage(**{k: n for k, n in call.items() if k != "usd"})
+        reply = ModelResponse(parts=[TextPart("Hi")], usage=usage)
+        total += call["usd"]
+        facts = await _call(settings, reply, price)
+        assert facts["cost_usd"] == pytest.approx(total)
+
+
+async def test_a_limit_stops_at_the_real_cost_and_reserves_the_highest(
+    settings: Settings,
+) -> None:
+    normal = dict.fromkeys(PRICE, 1000.0)
+    high = dict.fromkeys(PRICE, 2000.0)
+    tiers = [
+        {"min_input_tokens": 0, **normal},
+        {"min_input_tokens": 1_000_000, **high},
+    ]
+    row = {"key": KEY, "price": high, "price_tiers": tiers}
+    price = price_of({"allowed_models": [row]}, KEY)
+    assert isinstance(price, Price)
+    _limit(settings, 150)
+    # 100 USD: with the highest price it would be 200, and the next call would not run.
+    usage = RequestUsage(input_tokens=99_000, output_tokens=1000)
+    whole = ModelResponse(parts=[TextPart("Hi")], usage=usage)
+    assert (await _call(settings, whole, price))["cost_usd"] == pytest.approx(100)
+    assert (await _call(settings, whole, price))["cost_usd"] == pytest.approx(200)
+    with pytest.raises(CostLimitError):
+        await _call(settings, whole, price)
+    # A call with no number for its input counts with the most, so with the highest.
+    _limit(settings, 1e9)
+    text = "word " * 1000
+    lost = ModelResponse(parts=[TextPart("Hi")], usage=RequestUsage(output_tokens=1))
+    cost = (await _call(settings, lost, price, text))["cost_usd"] - 200
+    assert cost > 2000 * MOST_OUTPUT / 1e6
+
+
+@pytest.mark.parametrize("tiers", [None, [], "x", [{"input": 1}], [3]])
+def test_without_good_tiers_the_highest_price_counts(tiers: Any) -> None:
+    """An older app does not send them."""
+    row = {"key": KEY, "price": PRICE, "price_tiers": tiers}
+    assert price_of({"allowed_models": [row]}, KEY) == CHEAP
+
+
+def test_a_long_cache_entry_costs_more_in_each_tier() -> None:
+    row = {k: TIERED[k] for k in ("price", "price_tiers")}
+    key = "anthropic/claude-x"
+    price = price_of({"allowed_models": [{"key": key, **row}]}, key, "1h")
+    assert isinstance(price, Price)
+    for size, usd in ((1000, 0.002), (200_000, 0.8)):
+        usage = RequestUsage(input_tokens=size, cache_write_tokens=size)
+        assert price.cost(usage) == pytest.approx(usd)
 
 
 def test_the_price_list_has_the_price_of_a_long_cache_entry(

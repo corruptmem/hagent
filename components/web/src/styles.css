@@ -5331,6 +5331,7 @@ input.machine-option-search {
 .machine-option-popover .menu-item-sub {
   display: block;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 button.machine-option[aria-checked="true"] {
@@ -7975,9 +7976,23 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     :is(
       .status-pill-ms,
       .status-pill.success .status-pill-word,
-      .agent-avatar
+      .agent-avatar,
+      .mode-pill.mode-live
     ) {
     display: none;
+  }
+
+  /* The name has two lines, so that it is not cut after two letters. */
+  .topbar:has(.pins-button, .agent-links-menu) .agent-menu-name {
+    display: -webkit-box;
+    font-size: 13px;
+    line-height: 1.2;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .topbar:has(.pins-button, .agent-links-menu) .status-pill {
@@ -8117,8 +8132,8 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
 
   /* All controls stay on one row (TASK-210.41). The agent declares the
    * options, so their number is not known: the options scroll sideways
-   * in their own part of the row. A choice shows only its value; its
-   * accessible name keeps the label. The options give way and "/", the clip, the budget and Send keep their width. */
+   * in their own part of the row. A choice has its label above its value,
+   * and no arrow (TASK-297). The options give way and "/", the clip, the budget and Send keep their width. */
 
   .machine-options {
     display: flex;
@@ -8139,7 +8154,23 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     mask-image: linear-gradient(to left, transparent, #000 24px);
   }
 
+  button.machine-option-menu {
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 0;
+    line-height: 1.25;
+  }
+
   .machine-option-menu > .machine-option-label {
+    font-size: 10px;
+  }
+
+  .machine-option-menu > .machine-option-value {
+    max-width: 100%;
+  }
+
+  button.machine-option-menu > .icon {
     display: none;
   }
 

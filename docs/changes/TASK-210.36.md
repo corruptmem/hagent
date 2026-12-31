@@ -3,8 +3,8 @@
   could not use them. OpenAI stores no response. The reasoning of the model
   continues over tool calls and turns. The chat history stays after the update
   and after a change of the model. The agent also uses the reasoning effort of
-  the chat model now. A machine that exists needs the new agent
-  (`deploy/machine/update-agent.sh`).
+  the chat model now. A machine that exists needs the new agent: see "Update an
+  agent that exists" in `components/default-template/README.md`.
 - The chat and the machine screen of a machine agent now show why no model call
   works: a spent budget, a chat model that is not callable, or a call that the
   provider refuses, for example because its account has no credit. They also

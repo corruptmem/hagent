@@ -124,7 +124,7 @@ The machine owns its copy of the agent. `/srv/agent` is a git repository with on
 commit, which names the release. The agent can change each file, and hagent never
 changes them. So a new release changes only new machines.
 `agentd/src/agent_cli/instructions.md` has the safe steps for a change of its program, and
-the skill `own-code` explains them.
+the skill `own-code` has the details.
 
 ### The two programs
 
@@ -184,12 +184,14 @@ agent-cli --json --continue job              # JSON lines on stdin and stdout.
   its repairs. An invocation also obeys the deadline of its caller. An item that comes
   back after a failure starts a new turn. `--max-cost` holds for the whole session, also
   after a restart. No model call starts past it, so the cost can pass it only by the
-  calls that already run. A call that runs counts with the most that it can cost. When
+  calls that already run. A call that runs counts with the most that it can cost, at the
+  highest price of the model. After its end, its real cost counts. When
   another call then has no room, it waits for the end of the first one. A model with no
   known price gets no call when there is a cost limit. This also applies when the app
   gives `null` as the price.
 - **The cost.** The charge that OpenRouter reports counts first. Else the tokens count
-  with the highest price of the model. A charge of 0 for a model with a price also counts
+  with the price of the model for the size of the call (`price_tiers` in `GET /self`). An
+  older app gives only the highest price. A charge of 0 for a model with a price also counts
   the tokens. With a cost limit, a call with no known end, or with no number for its
   input, counts with the most that it can cost. When the process dies in a call, the
   session starts no new call until you give a higher `--max-cost`. Without a limit,
@@ -285,8 +287,11 @@ skill:
    is off until the operator switches it on.
 2. Name each file of the skill in `image/tests/test_content.py`.
 
-Do not name a skill in `instructions.md`. The program adds a line for each skill that is on
-(`metadata.py`), so the agent never hears of one that the operator switched off. A rule that
+Do not name a skill in `instructions.md` or in another skill, because the operator can
+switch it off. The program (`metadata.py`) adds a line for each skill that is on. One more
+line names the skills that are off, and tells the agent not to load or read them. This is
+no hard limit: the files stay in the machine. When the agent tries to load a skill that is
+off, the load fails, and the steps of the chat show "Did not load the skill …". A rule that
 prevents harm belongs in `instructions.md`.
 
 ### The files of the agent
@@ -421,6 +426,69 @@ is small (20 MB), and a fault in the agent does not end it.
 - **Memory.** When the memory of the machine is full, the kernel ends one process, and
   the others go on (`OOMPolicy=continue`).
 
+### Update an agent that exists
+
+hagent never changes the agent of a machine that exists. A new image reaches only new
+agents. To bring a machine to a newer version of this agent, do the steps below. The chat,
+the history, the open inbox items, your files and your services stay. The rest of the
+Debian system stays too, so it does not get the newer packages of the image.
+
+You need root on the host of hagent, and the `machine.tar.xz` of the new release. Compare it
+with its SHA-256 first. Do one agent, look at it for some time, and then do the next one.
+
+1. Save a version of the machine: in the chat of the agent, or with
+   `hagent-cli version save 'before the new agent'` in the machine. This is the way back
+   when all else fails.
+2. Find the changes that the agent or you made in its program. They do not come over by
+   themselves:
+
+   ```sh
+   m=hagent-<agent ID>; project=default   # `project` of the `machine` settings.
+   in_m() { sudo incus exec --project "$project" "$m" -- "$@"; }
+   in_m git -C /srv/agent status --short
+   in_m git -C /srv/agent log --oneline
+   in_m sh -c 'cd /srv/agent && git diff $(git rev-list --max-parents=0 HEAD)'
+   ```
+
+   An empty `status`, one commit and an empty `diff` say that nothing changed.
+3. Put the new files into the machine, beside the old ones. The agent goes on. When the
+   machine has `/root/new-agent` or `/root/old-agent` from an earlier update, delete these
+   two folders first:
+
+   ```sh
+   new=$(mktemp -d)
+   tar -xJf machine.tar.xz -C "$new" srv/agent etc/systemd/system/agentd.service \
+     etc/tmux.conf etc/hagent-image etc/hagent-manifest.json usr/bin/rg usr/local/bin/agent-cli
+   in_m mkdir /root/new-agent
+   tar -C "$new" --owner=0 --group=0 -c . | in_m tar -x -C /root/new-agent
+   ```
+
+4. Change the program. The agent is off for some seconds. A turn that runs stops, so
+   choose a quiet moment:
+
+   ```sh
+   in_m sh -ec '
+     mkdir /root/old-agent
+     systemctl stop agentd
+     mv /srv/agent /etc/systemd/system/agentd.service /etc/tmux.conf /etc/hagent-image \
+       /root/old-agent/
+     cd /root/new-agent
+     mv srv/agent /srv/agent
+     cp -a etc/. /etc/
+     cp -a usr/. /usr/
+     systemctl daemon-reload
+     systemctl start agentd'
+   ```
+
+5. Write a message to the agent. Ask for something from an earlier message, so that you see
+   that it knows the history. Then add your changes of step 2 again and commit them.
+   Do not copy the old `settings.env`: a line in it wins over the choice on the page of the
+   agent. An old file has active lines that nobody chose.
+6. Save a version again. A revert to a version from before brings the old agent back.
+
+The first start moves the history into the session `main`. When all is good, delete
+`/root/new-agent` and `/root/old-agent` in the machine, and the folder `$new` on the host.
+
 ### The way back to an older agent
 
 An older agent does not know the sessions. Give it the present state first, or it starts
@@ -430,8 +498,19 @@ with no history and can do an item again:
 systemctl stop agentd
 cd /srv/agent
 .venv/bin/python -m agent_cli.rollback   # It writes the files of the older agent.
-# Now install the older version in /srv/agent.
+# Now install the older version in /srv/agent, with its agentd.service (below).
+systemctl daemon-reload
 systemctl start agentd
+```
+
+After "Update an agent that exists", the older version is in `/root/old-agent`:
+
+```sh
+mkdir /root/newer-agent
+mv /srv/agent /root/newer-agent/
+mv /root/old-agent/agent /srv/agent
+mv /root/old-agent/agentd.service /etc/systemd/system/
+mv /root/old-agent/tmux.conf /root/old-agent/hagent-image /etc/
 ```
 
 The command needs the end of the service, and it deletes nothing. After an error, run it
