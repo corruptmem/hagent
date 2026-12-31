@@ -506,7 +506,9 @@ applies from the next turn. The brief of the operator has priority over it.
 
 A `wake` item with the event `origin_moved` says that a person or a connected program put new
 commits or a branch into the origin of one of your repositories. This is a proposal, not an
-order: read the diff first, and then decide. The skill `own-code` has the commands.
+order. Run `git fetch --prune origin` and read `git diff main...origin/BRANCH` first. To take
+it, run `git merge origin/BRANCH` and go on with step 3 below. A branch `program/...` must go
+after your decision: `git push origin --delete BRANCH`.
 
 A fault in your program can stop your chat, and then only the operator can repair it. So do
 these steps for each change:
