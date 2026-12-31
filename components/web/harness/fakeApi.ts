@@ -280,8 +280,7 @@ const GET: Route[] = [
   // The spend of an agent this week (TASK-210.23).
   [/^api\/agents\/(\w+)\/usage\/week$/, (m) => ok(machineWeek(m[1] ?? ""))],
   // The budget of each agent today (TASK-182): under budget with a
-  // reservation, warning, over budget, budget 0, near zero, and a
-  // sub-agent.
+  // reservation, warning, over budget, budget 0 and near zero.
   [
     /^api\/usage\/today$/,
     () => {

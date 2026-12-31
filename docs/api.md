@@ -98,7 +98,6 @@ Each error response has this body:
 | 405 | `method_not_allowed` | The path does not accept this method. |
 | 409 | `name_conflict` | Another live agent has the same name. Names are not case-sensitive. |
 | 409 | `version_conflict` | The `base_version` is not the current version. `details.current_version` gives the current version. |
-| 409 | `sub_agent_limit` | The parent has 20 live sub-agents, or the tree below its top agent has 50 (a create or a copy of a sub-agent). |
 | 422 | `definition_invalid` | The definition is not valid. `details` lists the errors. |
 | 503 | `not_ready` | The app is starting or stopping. Try again later. |
 
@@ -111,8 +110,7 @@ For `definition_invalid`, each item of `details` has these fields:
 | `type` | A stable identifier of the error kind. |
 | `ctx` | Optional. A `limit_above_setting` issue has `value` (the exact value in the definition), `limit` (the exact limit of the setting) and `kind` (the harness kind). |
 
-A sub-agent core that passes the core of an ancestor (design section 7.6)
-gives one item for each part, with the `type` `exceeds_parent`. A change of
+A change of
 `kind` gives the `type` `kind_fixed`.
 
 ## Login
@@ -522,20 +520,17 @@ every default value.
 | `instructions` | text | (needed) | 1 to 100,000 characters. A machine agent does not read it: use `operator_instructions`. |
 | `operator_instructions` | text or `null` | `null` | 1 to 100,000 characters, not blank. The brief of the operator for the agent. The machine reads it through its channel. |
 | `machine.effort_caps` | object | `{}` | Maximum reasoning effort by exact model key, for example `{"openai/gpt-5.2": "low"}`. |
-| `guardrails.max_chain_depth` | integer | 10 | 1 to 50. No harness reads it since TASK-255.3. |
-| `guardrails.max_model_calls` | integer or null | null | 0 to 100000, or null. The most model calls in one invocation. null sets no limit for one invocation: the daily budget still applies. |
 | `guardrails.max_outputs` | integer | 100 | 0 to 500. The most managed outputs and managed inputs of the agent, counted together (see "Managed outputs" and "Managed inputs"). 0 refuses each new one. |
 | `guardrails.max_ha_changes` | integer or null | null | 0 to 600. TASK-293.11. The most HA service changes and admin changes of one agent in a rolling 60 s window. Omit the field or set it to null to disable this extra limit. The app omits it on save when disabled. Zero refuses every such change. See "HA scope". |
 | `guardrails.max_output_changes` | integer | 120 | 0 to 2000. TASK-241.5. The most output values that the agent changes in 60 s, through the machine `/outputs` routes. A write past the bound fails with `rate_limited` and stores nothing. A confirmation of an unchanged value does not count. The changes of the managed inputs in HA, and the input values that the agent sets, have the same bound with counts of their own (TASK-271). 0 refuses each change. The bound is a runaway guard only: set it far above the legitimate rate. A machine agent that runs more than one repository has one bound for all of them. |
 | `guardrails.output_keys` | list of key patterns | `[]` | The **outputs allowlist** of keys: at most 50 patterns of the characters `a-z`, `0-9`, `_`, `*` and `?` (shell patterns). A new output or input needs a key that matches one pattern. `[]` permits each key. The outputs store refuses another key with `not_allowed`. |
 | `guardrails.output_platforms` | list of platforms | `[]` | The outputs allowlist of platforms: `sensor`, `binary_sensor`, `button`, `select`, `number`, `text`, `switch`, `date`, `time`, `datetime`, `climate`, `fan`, `light`, `todo`, `event`, `image` and `device_tracker`. `[]` permits each platform. The outputs store refuses another platform with `not_allowed`. |
-| `guardrails.sub_agent_depth` | integer | 0 | 0 to 3. The nesting depth of sub-agents. 0: no sub-agents. A value of 1 or more needs `budget.daily_usd`: the spend of the sub-agents counts toward it. |
 | `inputs.entities` | list of entity IDs | `[]` | |
 | `inputs.devices` | list of device IDs | `[]` | |
 | `result.type` | `none`, `text` or `structured` | `text` | |
 | `result.schema` | object or `null` | `null` | Needed for `structured`, with `"type": "object"`. Not permitted for the other types. A create or a save runs the safe validator on it. A schema that it refuses gives `definition_invalid` with one item: `loc` `["result", "schema"]`, the reason in `msg` and the type `invalid_schema`. |
 | `tools.self` | true or false | `false` | |
-| `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). A machine agent does not need it: its channel has the peer routes. A sub-agent never has it. |
+| `tools.peer` | true or false | `false` | `peer.list` and `peer.send`: messages to the peer agents of `peers.send_to` (see "Peer tools"). A machine agent does not need it: its channel has the peer routes. |
 | `tools.radio` | true or false | `false` | TASK-254.3. The `radio` tools and the `/radio` paths of the machine channel: the scanners, the devices and the RSSI history of the radio store, and the event triggers with `radio_events` (design section 8 and section 12). A machine agent reads it (`docs/design-machine.md` section 5.12). |
 | `tools.notes` | true or false | `false` | TASK-291. The right to write, change and delete the notes of all entities and devices in HA (`docs/design-machine.md` section 5.17). Each machine agent can read the notes without it. |
 | `tools.ha.read` | scope | empty | TASK-248. The entities that the agent can read. See "HA scope". |
@@ -551,7 +546,7 @@ every default value.
 | `concurrency.coalesce`, `concurrency.coalesce_sources`, `concurrency.coalesce_max_changes` | old fields | | TASK-292.24. They have no effect. The app takes only the old defaults: `true`, `["event", "schedule"]` and `100`. Another value gives `definition_invalid`. |
 | `on_failure.mode` | `last_result`, `fixed`, `no_change` or `error` | `last_result` | The result when the agent cannot give one (design section 9.7). The response path of this result is `fallback`. |
 | `on_failure.value` | any JSON value | `null` | Needed for `fixed`. Not permitted for the other modes. |
-| `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent and not a sub-agent: else `definition_invalid` with the type `peer_not_found`, `peer_self` or `peer_sub_agent`. The ID of a deleted agent passes, so that a restore works; a message to it fails. A sub-agent has an empty list. |
+| `peers.send_to` | list of agent IDs | `[]` | At most 50, each once. The peer agents that the agent may send messages to. Each ID names an agent that is not this agent: else `definition_invalid` with the type `peer_not_found` or `peer_self`. The ID of a deleted agent passes, so that a restore works; a message to it fails. |
 | `peers.accept_from` | list of agent IDs | `[]` | As `peers.send_to`. The peer agents whose messages the agent accepts. |
 | `peers.max_depth` | integer | 3 | 1 to 10. The most messages in one chain (see "Peer tools"). The app uses the lower value of the sender and the receiver. |
 | `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
@@ -931,22 +926,13 @@ The API returns an agent as this object:
   "version": 3,
   "created_at": "<time>",
   "updated_at": "<time>",
-  "definition": {"name": "Heating", "...": "..."},
-  "parent_agent_id": null
+  "definition": {"name": "Heating", "...": "..."}
 }
 ```
 
 - `version` is the current version.
 - `enabled` is not part of the definition. A change to it adds no version.
 - `updated_at` moves when the definition, the name or `enabled` changes.
-- `parent_agent_id` names the parent agent of a **sub-agent**: an agent
-  that another agent created with its sub-agent tools (design section
-  7.6). It is `null` for every other agent. The list returns sub-agents
-  too; the UI shows them as a tree under their parent. Every write of a
-  sub-agent definition (edit, restore, reset, copy) must stay inside the
-  core of each ancestor, else 422 `definition_invalid` with items of the
-  type `exceeds_parent`. A copy of a sub-agent is a sub-agent of the same
-  parent.
 A list returns the same object without `definition`.
 
 ## Endpoints
@@ -1051,7 +1037,7 @@ The app returns the copy with status 201.
 
 `DELETE api/agents/{id}`
 
-The delete also deletes the sub-agents below the agent, at every depth.
+The delete also deletes old rows below the agent (design section 7.6).
 Each deleted agent sends its own `deleted` change event. Returns
 `{"deleted": true}`. The app ignores the query parameter `private_store` of
 an earlier version.
@@ -2505,8 +2491,8 @@ for an agent from before TASK-297.1. 404 `agent_not_found` for an agent of anoth
 
 ### Views of a machine agent
 
-> ADR 2026-12-10 removes the `mcp` port mode. These routes go with the
-> task of decision D5 (`design-machine.md` sections 9 and 17).
+> No message can carry a view now. The operator decided on 2026-12-25 to keep
+> these routes and the `mcp` port mode (`design-machine.md` sections 9 and 17).
 
 MCP Apps views of a machine agent (TASK-210.5, design-machine section
 9). A view is HTML from the `mcp` port of the agent. The UI shows it in
@@ -2843,9 +2829,7 @@ good for 1.5 seconds.
  "enabled": true, "fault": false, "held": false, "failed": null, "failed_error": null,
  "ports": [{"name": "graph", "mode": "ui", "port": 8080, "title": "Heating graph",
             "path": "/", "state": "active", "methods": null,
-            "url": "http://hagent.local:18000/graph/", "listening": true}],
- "sub_agents": [{"id": "…", "name": "Log reader", "enabled": true,
-                 "cost_today_usd": 0.0012}]}
+            "url": "http://hagent.local:18000/graph/", "listening": true}]}
 ```
 
 - `state` is `running`, `stopped`, `starting`, `stopping`, `restarting`,
@@ -3276,7 +3260,6 @@ answer holds a secret that the app knows.
 | 400 | `bad_request` | A field or a query value is not permitted. |
 | 404 | `not_found` | No room has this ID, or the agent to remove is not a member. |
 | 404 | `agent_not_found` | No agent has this ID. |
-| 409 | `peer_sub_agent` | A sub-agent cannot be in a room. |
 | 404 | `not_found` | A reaction names a message that the room does not have. |
 | 409 | `conflict` | A reaction passes a limit of the message. |
 | 409 | `room_full` | The room has 20 agents. |
@@ -3332,7 +3315,7 @@ oldest first (`items`), and the peer and webhook rows:
   the order of the list. `name` and `kind` are `null` for an agent that no
   longer exists. `state` is `ok` when a message can arrive now. Else it is the
   code of the peer rules: `peer_not_allowed` (the sender does not list this
-  agent in `peers.send_to`), `peer_not_found`, `peer_sub_agent`, `peer_off`
+  agent in `peers.send_to`), `peer_not_found`, `peer_off`
   (the sender or this agent is off) or `tool_off` (the core of the
   sender turns off the peer tool group). `last_at` and `count_24h`
   count the messages of the sender in the last 24 hours, as the hourly limit
@@ -3467,7 +3450,7 @@ The route makes no provider call. A provider can still reject a request.
 
 The `peer` group has two tools (design section 7.7). The core turns it on
 with `tools.peer`. Each tool takes the sender from the invocation. A
-**peer** is another live top-level agent.
+**peer** is another live agent.
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -3484,7 +3467,7 @@ sender does not reach it. With `concurrency.when_full` `replace_oldest`, a peer
 message replaces nothing, and a later invocation does not replace it.
 When a queued message starts, the router runs the checks of the sender and
 of both allowlists again. If one fails, the invocation ends with that code
-(`peer_not_found`, `peer_sub_agent`, `peer_off`, `tool_off`,
+(`peer_not_found`, `peer_off`, `tool_off`,
 `peer_not_allowed`, `peer_not_accepted`) and makes no model call.
 
 `peer.send` runs every check before the submit, with the current cores of
@@ -3495,7 +3478,6 @@ error codes:
 |---|---|
 | `peer_not_allowed` | `send_to` of the caller does not name `to`. |
 | `peer_not_found` | The receiver, or the caller, is deleted. |
-| `peer_sub_agent` | The caller is a sub-agent. |
 | `peer_off` | The receiver, or the caller, is turned off. |
 | `tool_off` | The current core of the caller no longer turns on `tools.peer`. |
 | `peer_not_accepted` | `accept_from` of the receiver does not name the caller. |
@@ -3627,7 +3609,7 @@ Unknown keys fail with `invalid_spec`.
 | Tool | Arguments | Result |
 |---|---|---|
 | `self.list` | `kind: "device"` | Each device: `id`, `agent_id`, `key`, `name`, `spec`, `identifier`, `created_at`, `updated_at`. |
-| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `sub_agent`, `limit_reached`, `key_in_use`. |
+| `self.create` | `kind: "device"`, `spec` | The device. Errors: `invalid_spec`, `limit_reached`, `key_in_use`. |
 | `self.update` | `kind: "device"`, `item_id`, `spec` | The device. Errors: `not_owner`, `invalid_spec`, `fixed_field` (the key). |
 | `self.delete` | `kind: "device"`, `item_id` | `{"deleted": "<item ID>"}`. HA removes the device. Errors: `not_owner`, `device_in_use`. |
 
@@ -5645,13 +5627,12 @@ shows them next to the message box.
 
 - `day` is the **budget day**: the local day of HA. `resets_at` is the
   start of the next budget day.
-- `agent` is the budget of the agent: the spend of the agent and of each
-  sub-agent below it, the reservations of the calls that run now, and the
+- `agent` is the budget of the agent: the spend of the agent, the reservations of the calls that run now, and the
   daily budget (`budget.daily_usd` of the definition, else the default of
   the settings of its harness). `harness` is the budget of the harness of
   the agent (TASK-208.4): the spend of all agents of the harness. These
   are the numbers that the budget check uses.
-- `usage` sums the provider calls of the same agents on the same day:
+- `usage` sums the provider calls of the agent on the same day:
   `model_calls` counts the calls, and the token fields are as in "Cost".
   `cache_read_tokens` is the part of `input_tokens` that came from the
   prompt cache.
@@ -5670,28 +5651,21 @@ panel of a machine agent shows them.
  "sources": [
    {"kind": "model", "name": "openai/gpt-5-mini", "calls": 6,
     "cost_usd": 0.0041},
-   {"kind": "sub_agents", "name": null, "calls": 2, "cost_usd": 0.0007},
-   {"kind": "home_assistant", "name": null, "calls": 14, "cost_usd": 0.0}],
- "sub_agents": true}
+   {"kind": "home_assistant", "name": null, "calls": 14, "cost_usd": 0.0}]}
 ```
 
 - `days` always has 7 entries, the oldest first (the example shows 2). A day
   with no call has the cost 0. `day` is today.
 - The days count the calls that the budget of the agent counts: the calls of
-  the agent and of each sub-agent below it, by budget day. The cost of today
+  the agent, by budget day. The cost of today
   is `agent.spent_usd` of "Use of an agent today". It has no reservations.
 - The sources add up to the cost of today. Each provider call is in one
-  source: `model` (one entry for each model that the agent itself called),
-  `sub_agents` (each call of a sub-agent) or `embeddings` (old embedding
-  calls).
+  source: `model` (one entry for each model that the agent called) or `embeddings`
+  (old embedding calls).
 - `home_assistant` counts the HA calls of the agent itself since the start of
   the budget day, also the refused calls. An HA call costs nothing.
 - A source with no call has no entry.
-- The cost report ("Cost") counts the calls of one agent without its
-  sub-agents. So both agree for an agent with no sub-agent.
-- `sub_agents` is true when the agent has a sub-agent, or when a deleted one
-  made a call on one of these days. The panel and the
-  Report tab then tell which of them counts the sub-agents.
+- The cost report ("Cost") counts the same calls, so both agree.
 - An unknown or deleted agent gives 404 `agent_not_found`.
 
 ### Budgets of all agents today
@@ -5711,10 +5685,9 @@ this one request.
             "threshold_usd": 5.0, "low": false, "error": null}}
 ```
 
-- `agents` has one entry for each agent that is not deleted. Sub-agents
-  have their own entries.
+- `agents` has one entry for each agent that is not deleted.
 - Each entry has the same numbers as `agent` in "Use of an agent today":
-  the spend of the agent and of each sub-agent below it, the reservations
+  the spend of the agent, the reservations
   of the calls that run now, and the daily budget.
 - `harnesses` holds the budget of each harness, by kind. A
   call of no agent counts in the harness that pays for it (TASK-231.6). Each agent entry has the `kind` of its

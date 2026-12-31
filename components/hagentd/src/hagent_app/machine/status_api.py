@@ -2,7 +2,7 @@
 TASK-210.24, TASK-210.25).
 
 - ``GET /api/agents/<id>/machine/state``: the state, the gauges, the ports,
-  the sub-agents and the processes.
+  and the processes.
 - ``POST /api/agents/<id>/machine/state``: stop, start or restart.
 - ``GET /api/agents/<id>/machine/states``: the state records.
 - ``GET /api/agents/<id>/machine/logs``: the log.
@@ -124,7 +124,6 @@ class StatusApi:
             "failed": status.failed,
             "failed_error": status.error,
             "ports": ports,
-            "sub_agents": await parts.machine.sub_agents(agent.id),
         }
         return json_response(data, headers=HEADERS)
 

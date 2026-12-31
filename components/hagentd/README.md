@@ -276,8 +276,8 @@ Rules of the HA check (`tools/scope.py`):
 - An unexpected error in a check causes a denial (`check_failed`) and an
   audit row. The log keeps the traceback.
 
-Rules of the `self` tools: each spec kind has a strict model, and unknown
-keys fail (`invalid_spec`). A state change trigger must name entities in
+Rules of a trigger or output spec (`scheduler/specs.py`): each spec kind has
+a strict model, and unknown keys fail (`invalid_spec`). A state change trigger must name entities in
 the read scope. A trigger spec has the forms in "Triggers".
 
 The admin tools accept only the WebSocket commands in `tools/admin.py`.
@@ -296,10 +296,9 @@ is no growth. It keeps its place in the stored result until a load shows it.
 
 ### How to plug in a store
 
-The `self` tools use the protocol `AgentStateStore` in `tools/stores.py`. Set the store on `ToolsComponent`
-in `default_components()`, before the app starts. Until then, those tools
-return `unavailable`. The executor passes only the agent ID of the
-invocation to a store.
+`ToolsComponent.agent_state` is a store with the protocol `AgentStateStore`
+(`tools/stores.py`). Set it in `default_components()`, before the app starts.
+A caller passes only the agent ID of the invocation to a store.
 
 `ha.find_entities` builds the candidates in the read scope and ranks them
 with a word match.
@@ -318,15 +317,11 @@ with a word match.
 Tools must never receive `AgentService`. `tests/test_tools_no_writer.py`
 checks this.
 
-## Approvals (removed)
+## No approvals
 
-TASK-159 removed the approvals package (`approvals/`), the change requests
-(`change_requests/`) and the guard judge. The scope of the definition
-decides each tool call. No call waits for a person.
+The scope of the definition decides each tool call. No call waits for a
+person.
 
-- The retired tools `operator.ask`, `operator.request_call`,
-  `manage.list_approvals` and `manage.get_approval` stay in the registry.
-  Each call fails with `tool_removed`.
 - The API reads no user from a request header. With the login on, the session
   gives the person (`person_of` in `hagent_app.common.people`). Each message,
   answer, decision and definition version records it (TASK-267.2).
@@ -343,7 +338,7 @@ decides each tool call. No call waits for a person.
 
 The `settings` package owns the settings that the user changes in the
 management UI (design section 7.2): API keys, budgets, price overrides,
-the genai-prices auto-update, decision models and pin notices. Migration
+the genai-prices auto-update and pin notices. Migration
 `1000` adds the table `app_settings`. Each row is one setting as JSON.
 
 Terms:
@@ -451,16 +446,13 @@ error codes are stable: `agent_not_found`, `agent_off`,
 `fallback_result` applies `on_failure` of the definition (the former
 `fallback` field).
 
-| `stop_reason` of the turn | Fallback reason |
+| Cause | Fallback reason |
 |---|---|
-| `budget` | `budget` |
-| `provider_error` (after the retries) | `provider_unreachable` |
-| `tool_call_limit`, `token_limit`, `request_limit` | the same name |
-| `invalid_result` | `invalid_result` |
-| `error` | `turn_failed` |
-| the turn cannot start | `runtime_unavailable` |
+| the machine or its inbox cannot take the invocation, or the router failed | `runtime_unavailable` |
 | the app restarted during the run | `app_restart` |
 | the app stopped during the run | `app_stopped` |
+
+Old rows can have other reasons.
 
 - `last_result`: the result of the last `ok` invocation with the same
   source key (the source, or `assist:<conversation ID>`). Dry runs and
@@ -494,9 +486,8 @@ value.
 
 ### Chat retries
 
-`RetryingChatModels` is the chat model factory of the `llm` tools
-(`tools.models`, task-51.3). It wraps
-each `MeteredModel` in a `RetryingModel`. The SDK clients do not retry
+`RetryingChatModels` wraps each `MeteredModel` in a `RetryingModel`. The
+model calls of a machine agent go through the channel and do not use it. The SDK clients do not retry
 (`max_retries=0`). The router retries one model request, never a whole
 turn, because a turn can change HA before a request fails. Each attempt
 goes through the meter. Retryable errors: connection errors, timeouts,
@@ -508,20 +499,6 @@ are not retried.
 
 The `router` section of `options.json` holds the keys in `RouterConfig`
 (`src/hagent_app/router/config.py`).
-
-## Guardrails
-
-The `guardrails` package enforces the core outside the agent (task-51.4,
-design section 7.5).
-
-- `runtime.py`: `InvocationGuard` and the context variable
-  `current_guard`. The router sets a guard for each invocation. `Meter.call`
-  calls
-  `check_call` before each reservation: a chat or decision call needs a
-  model that the core allows, a rate under its price limit, and a free
-  slot of `max_model_calls` (when it is null, the default, no limit
-  applies). Else it raises `GuardrailError`, which the retry policy never
-  retries.
 
 ## Triggers
 
@@ -593,20 +570,20 @@ ignores its imports.
 
 ### Limits
 
-The definition sets the limits (`scheduling`):
+The limits are constants in `scheduler/specs.py`:
 
-- `max_schedules` counts the triggers. The count
-  and the insert run in one transaction.
-- `min_interval_seconds`: a timer must be at least this far ahead. The
+- `MAX_SCHEDULES` limits the triggers of one agent. The count and the insert
+  run in one transaction.
+- `MIN_INTERVAL_SECONDS` (60): a timer must be at least this far ahead. The
   smallest gap between the fire times of a cron schedule must be at least
-  this. At fire time, a schedule run of the agent that comes less than
-  this after its last submitted schedule run waits in memory until the
-  interval has passed (`SchedulerComponent._defer`, task-51.3), then runs
-  with its due time. A further run of an item that already waits is
-  skipped (`skipped_min_interval`). The rule applies to both deliveries.
-- `debounce_seconds` is a floor for the debounce of each event trigger.
-  The first match starts the debounce period. The app delivers all
-  matches of the period in one invocation (`count`, and the last
+  this. At fire time, a schedule run of the agent that comes too soon waits in
+  memory until the interval has passed (`SchedulerComponent._defer`,
+  task-51.3), then runs with its due time. A further run of an item that
+  already waits is skipped (`skipped_min_interval`). The rule applies to both
+  deliveries.
+- `DEBOUNCE_SECONDS` (5) is a floor for the debounce of each event trigger.
+  The first match starts the debounce period. The app delivers all matches of
+  the period in one invocation (`count`, and the last
   `max_changes_per_delivery` changes).
 
 ### Missed runs
@@ -1132,9 +1109,10 @@ Rules:
   `Authorization` header (Anthropic: as the SDK sends it) of a provider
   request. Error texts pass through
   `redact`.
-- With a `SettingsComponent`, the budgets, the price overrides, the
-  decision models and `genai_prices_auto_update` come from the settings,
-  with the options as defaults. A change takes effect without a restart.
+- With a `SettingsComponent`, the budgets, the price overrides and
+  `genai_prices_auto_update` come from the settings, with the options as
+  defaults. A change takes effect without a restart. The extra decision
+  models come only from the option `providers.decision_models`.
 - The daily budget of an agent is `budget.daily_usd` of its current
   definition. The meter reads it through `Meter.budget_lookup` on each
   reservation, so an edit applies to the next call. When the value is

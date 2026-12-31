@@ -39,14 +39,11 @@ def test_reader_exposes_only_read_methods() -> None:
         name for name, _ in inspect.getmembers(AgentReader) if not name.startswith("_")
     }
     # versions, version and diff serve the manage tools (task-31).
-    # ancestors and sub_agents read the agent tree (task-51.5).
     # find is get in the transaction of the caller: a harness request reads
     # the definition in the transaction that saves the request (TASK-260).
     # exists tells an agent that does not load from a deleted one (TASK-292.20).
     # enabled reads the switch for each request of a machine (TASK-292.12).
     assert public == {
-        "ancestors",
-        "sub_agents",
         "diff",
         "enabled",
         "exists",

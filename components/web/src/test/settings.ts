@@ -83,7 +83,7 @@ export function settingsBody(change: {
     model_label_suggestions: change.model_label_suggestions ?? {
       "openai:gpt-6-luna": {
         tier: "light",
-        note: "the default model of the light jobs and of a sub-agent",
+        note: "the default model of the light jobs",
       },
     },
   };

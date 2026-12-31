@@ -1,0 +1,1 @@
+- `docs/design-machine.md` says that the view code of MCP Apps and the port mode `mcp` stay.

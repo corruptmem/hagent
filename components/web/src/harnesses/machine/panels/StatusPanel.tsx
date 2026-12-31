@@ -1,6 +1,6 @@
 /**
  * The state of the machine (TASK-210.25): on or off, the gauges, the ports, the
- * sub-agents, the processes and the last changes. The panel reads the app each
+ * the processes and the last changes. The panel reads the app each
  * 2 s while it is open and the page is visible. All open panels of an agent
  * share one read of Incus.
  *
@@ -9,7 +9,6 @@
  * - The process commands are text of the machine: they show as text.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   machineStateKey,
@@ -31,7 +30,6 @@ import {
   DefinitionRows,
   OnOff,
 } from "../../../screens/definition/DefinitionView";
-import { formatUsd } from "../../../screens/inspect/format";
 import { useHarness } from "../../descriptors";
 import { formatCpus, formatPercent, formatSince, formatSize } from "../amounts";
 import { MachineProblems } from "../MachineProblems";
@@ -179,30 +177,6 @@ function Machine({
       <Gauges data={data} />
       <h3 className="machine-previous">Ports</h3>
       <Ports agentId={agentId} data={data} />
-      {data.sub_agents.length > 0 ? (
-        <>
-          <h3 className="machine-previous">Sub-agents</h3>
-          <ul className="machine-rows machine-line" aria-label="Sub-agents">
-            {data.sub_agents.map((a) => (
-              <li key={a.id}>
-                <span
-                  className="machine-dot"
-                  data-tone={a.enabled ? "ok" : "off"}
-                />
-                <Link to="/agents/$agentId/chat" params={{ agentId: a.id }}>
-                  {nameText(a.name)}
-                </Link>
-                <span className="meta">
-                  {a.enabled ? "On" : "Off"}
-                  {a.cost_today_usd === null
-                    ? ""
-                    : ` · ${formatUsd(a.cost_today_usd)} today`}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
       <h3 className="machine-previous">Processes</h3>
       <Processes data={data} />
     </>

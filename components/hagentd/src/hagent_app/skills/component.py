@@ -21,7 +21,7 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.http.events import ChangeEvents
 from hagent_app.skills.fetch import GitFetcher, HttpFetcher, remove_stale_folders
 from hagent_app.skills.github import GitHubClient
-from hagent_app.skills.service import Expected, Lineage, SkillLibrary
+from hagent_app.skills.service import Expected, SkillLibrary
 from hagent_app.skills.store import Skill, SkillError, SkillInUseError
 
 if TYPE_CHECKING:
@@ -46,13 +46,11 @@ class SkillsComponent:
         http: HttpFetcher | None = None,
         git: GitFetcher | None = None,
         github: GitHubClient | None = None,
-        lineage: Lineage | None = None,
     ) -> None:
         self._events = events
         self._http = http
         self._git = git
         self._github = github
-        self.lineage = lineage
         self._library: SkillLibrary | None = None
 
     def library(self) -> SkillLibrary:
@@ -81,7 +79,6 @@ class SkillsComponent:
             http=self._http,
             git=git,
             github=self._github,
-            lineage=self.lineage,
         )
         await library.refresh_shared()
         self._library = library
