@@ -218,6 +218,7 @@ export function OpenLimits({
             ...text,
             ...(choosing ? { subset } : {}),
             base_version: approved.base_version,
+            base_limits: approved.base_limits ?? {},
           })
         : machineChatApi.deny(agentId, request.id, text);
     },
@@ -345,7 +346,6 @@ export function DecidedLimits({ request }: { request: LimitsRequest }) {
   if (!decision?.granted)
     return <Lines label="Requested limits" of={lines(request.limits)} />;
   const rest = lines(decision.not_granted ?? {});
-  const waits = request.not_applied ?? [];
   return (
     <>
       <p>Approved:</p>
@@ -360,12 +360,6 @@ export function DecidedLimits({ request }: { request: LimitsRequest }) {
           <p>The agent asked for:</p>
           <Lines label="Limits not approved in full" of={rest} />
         </>
-      ) : null}
-      {waits.length ? (
-        <p className="agent-card-warning" role="status">
-          Not applied yet: {waits.map((f) => NAMES[f]).join(", ")}. hagent could
-          not change the machine and tries again.
-        </p>
       ) : null}
     </>
   );

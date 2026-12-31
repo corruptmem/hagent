@@ -308,6 +308,8 @@ export interface RequestGrant {
    * "Control: 4 entities" and "Services: input_number.set_value". An app
    * before TASK-248.2 sends none: the card then shows only the parts. */
   changes?: string[];
+  /** Only for `limits`: the limits of the machine that the grant starts from. */
+  base_limits?: LimitsAccess;
 }
 
 /** The grant of a request for HA access (TASK-248.2). */
@@ -507,8 +509,6 @@ export interface LimitsRequest extends RequestOf<LimitsAccess, RequestGrant> {
     memory_kills_day: number;
     last_kill_at: string | null;
   } | null;
-  /** The approved limits that the machine does not have yet. */
-  not_applied?: LimitField[];
 }
 
 /** A harness request: the agent asks for a permission, for a larger machine, or to
@@ -563,6 +563,8 @@ export interface RequestApproval {
   subset?: RequestAccess | LimitsAccess;
   /** The version of the grant that the operator saw. */
   base_version: number;
+  /** Only for `limits`: the value of the grant that the operator saw. */
+  base_limits?: LimitsAccess;
   /** The time that the hosts of an `egress` request stay open (TASK-293.16).
    * Without it, they stay open. */
   duration?: "1h" | "1d" | "always";

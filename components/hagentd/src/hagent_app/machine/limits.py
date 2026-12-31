@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 # ``limits.cpu.allowance`` gives the CPU time in a period of 100 ms. One CPU
 # is 100 ms in 100 ms.
 CPU_PERCENT = 100
+# A new limit below the old one leaves the machine at least the rest of this part.
+# Else the kernel stops its programs, or each write fails.
+SHRINK_SHARE = 0.9
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,10 +48,13 @@ class Limits:
         )
 
     @classmethod
-    def of_mark(cls, text: Any) -> Limits | None:
-        """The limits of a value of ``mark``, or ``None`` for another text."""
-        found = _MARK.fullmatch(str(text or ""))
-        return None if found is None else cls(*(int(n) for n in found.groups()))
+    def of_marks(cls, text: Any) -> list[Limits]:
+        """The limits of the config key, or an empty list for another text. A
+        decision writes two: the wanted limits before it and after it. The app saves
+        the decision after Incus has it, so only the definition tells which of the
+        two counts."""
+        found = [_MARK.fullmatch(part) for part in str(text or "").split("; ")]
+        return [cls(*(int(n) for n in m.groups())) for m in found if m is not None]
 
     def changed(self, other: Limits) -> set[str]:
         """The names of the fields with another value in ``other``."""

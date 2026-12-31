@@ -24,7 +24,6 @@ This module is pure. It reaches no writer of definitions.
 
 from __future__ import annotations
 
-import sqlite3
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -133,17 +132,6 @@ class RequestKind[A](CardKind[A]):
     ) -> dict[str, Any] | None:
         """More facts for the decision, for example what an undo needs."""
         return None
-
-    def approved(
-        self,
-        conn: sqlite3.Connection,
-        agent_id: str,
-        facts: Mapping[str, Any],
-        definition: AgentDefinition,
-        now: str,
-    ) -> None:
-        """More rows in the transaction of the approval. ``facts`` are those of
-        ``facts``, and ``definition`` is the one that the approval saves."""
 
     def undo_plan_at(  # noqa: PLR0913 - the parts of one undo
         self,
@@ -479,8 +467,8 @@ class AutomationsRequest(PartRequest):
 
 
 class LimitsRequest(RequestKind[Wanted]):
-    """The kind ``limits``: ``{"memory_mib": 2048}`` (TASK-301). The approval also
-    writes to Incus, so its undo has its own path (``limit_decisions.py``)."""
+    """The kind ``limits``: ``{"memory_mib": 2048}`` (TASK-301). A decision first
+    writes to Incus (``limit_decisions.py``)."""
 
     name = field = "limits"
     label = "Machine limits request"
@@ -544,16 +532,6 @@ class LimitsRequest(RequestKind[Wanted]):
             "written": data["limits"],
             "before": limit_grants.before(grant, definition),
         }
-
-    def approved(
-        self,
-        conn: sqlite3.Connection,
-        agent_id: str,
-        facts: Mapping[str, Any],
-        definition: AgentDefinition,
-        now: str,
-    ) -> None:
-        limit_grants.keep_writes(conn, agent_id, facts["written"], definition, now)
 
     def version_note(self, ident: str, asked: Wanted, granted: Wanted) -> str:
         return limit_grants.version_note(ident, asked, granted)

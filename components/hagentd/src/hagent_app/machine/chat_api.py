@@ -82,6 +82,7 @@ _STATUS = {
     "too_large": 413,
     "rate_limited": 429,
     "ha_unavailable": 503,
+    "machine_unavailable": 503,
     "upstream_error": 502,
     # The codes of a definition save (``AgentError``, TASK-210.17).
     "agent_not_found": 404,
@@ -351,7 +352,15 @@ class MachineChatApi:
         decisions = self._decider()
         body = await self._decision_body(
             request,
-            {"note", "subset", "dry_run", "base_version", "digest", "duration"},
+            {
+                "note",
+                "subset",
+                "dry_run",
+                "base_version",
+                "base_limits",
+                "digest",
+                "duration",
+            },
         )
         if "digest" in body:
             return await self._approve_automation(request, agent, body)
@@ -387,6 +396,7 @@ class MachineChatApi:
                 person=person_of(request),
                 note=note,
                 base_version=base,
+                base_limits=body.get("base_limits"),
                 duration=duration,
                 **part,
             )

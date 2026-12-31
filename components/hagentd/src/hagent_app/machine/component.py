@@ -25,6 +25,7 @@ import os
 import sqlite3
 import time
 from collections.abc import (
+    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -95,6 +96,7 @@ from hagent_app.machine.inbox import (
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.journal import MachineLogs
 from hagent_app.machine.lifecycle import (
+    Found,
     Machine,
     MachineError,
     Machines,
@@ -114,13 +116,7 @@ from hagent_app.machine.limit_facts import (
     sums,
     use_by_field,
 )
-from hagent_app.machine.limit_grants import (
-    MachineView,
-    drop_old_writes,
-    end_writes,
-    for_incus,
-    read_writes,
-)
+from hagent_app.machine.limit_grants import MachineView, for_incus
 from hagent_app.machine.limits import LimitCheck, effective, in_incus
 from hagent_app.machine.limits import Limits as MachineLimits
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
@@ -169,6 +165,7 @@ from hagent_app.machine.resources import (
     MIB,
     Resource,
     Resources,
+    Sample,
     kills_of,
     kills_since,
     read_row,
@@ -224,8 +221,8 @@ if TYPE_CHECKING:
     from hagent_app.tools.registry import HARegistry
 
 _LOG = logging.getLogger(__name__)
-# The most time that the answer to a decision waits for Incus (TASK-301).
-SETTLE_LIMITS_SECONDS = 15.0
+# The most time that a decision on limits waits for another step of the machine.
+LIMITS_WAIT_SECONDS = 15.0
 # The scoped name of the refused networks of the egress proxy (TASK-210.40).
 REFUSED_NETWORKS = "machine.egress_refused_networks"
 
@@ -1627,9 +1624,12 @@ class MachineComponent:
             _LOG.warning("cannot read the resources of the host: %r", err)
             return UNKNOWN_HOST
 
-    async def machine_view(self, agent_id: str) -> MachineView | None:
+    async def machine_view(
+        self, agent_id: str, *, live: bool = False
+    ) -> MachineView | None:
         """The machine of the agent for a request for limits, or ``None`` while the
-        app cannot read it."""
+        app cannot read it. ``live`` reads the use now and not from the last look:
+        a limit goes down next."""
         config, resources = self._config, self.resources
         if self._db is None or config is None or resources is None:
             return None
@@ -1653,7 +1653,10 @@ class MachineComponent:
         )
         if all(value is None for value in now.values()):
             return None
-        use = use_by_field(resources.sample(agent_id))
+        sample = resources.sample(agent_id)
+        if live:
+            sample = await self._sample_now(resources, agent_id, everything)
+        use = use_by_field(sample)
         return MachineView(
             now=limits_by_field(now),
             settings=settings_by_field(config),
@@ -1666,6 +1669,21 @@ class MachineComponent:
             kills=kills_of(mark),
             kills_day=day,
             last_kill_at=last,
+        )
+
+    async def _sample_now(
+        self, resources: Resources, agent_id: str, machines: Iterable[Found]
+    ) -> Sample | None:
+        """The use directly now, or ``None``."""
+        items = (m.item for m in machines if m.agent_id == agent_id and m.named)
+        try:
+            assert self._incus is not None  # noqa: S101 - it listed the machines
+            metrics = await self._incus.metrics()
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("cannot read the use of the machines: %r", err)
+            return None
+        return await resources.measure(
+            agent_id, next(items, {}), metrics, datetime.now(UTC)
         )
 
     async def _limit_facts(self, agent_id: str) -> dict[str, Any] | None:
@@ -2296,12 +2314,8 @@ class MachineComponent:
         machines = self._machines()
         try:
             # ``get`` also reads whether the reserve of a full disk is in use.
-            writes = await self._limit_writes(agent_id)
             if await machines.get(agent_id) is not None:
-                await machines.apply_limits(agent_id, for_incus(writes))
-            if writes and self._db is not None:
-                # A machine that comes later gets the limits of the definition.
-                await self._db.run(lambda c: end_writes(c, agent_id, writes))
+                await machines.apply_limits(agent_id)
         except (
             OSError,
             aiohttp.ClientError,
@@ -2316,35 +2330,59 @@ class MachineComponent:
             if self._limit_faults.pop(agent_id, None) is not None:
                 self._moved(agent_id)
 
-    async def _limit_writes(self, agent_id: str) -> dict[Field, float]:
-        """The approved limits that Incus does not have yet (TASK-301)."""
-        agent = await self._own_agent(agent_id)
-        if self._db is None or agent is None:
-            return {}
-        definition = agent.definition
-
-        def read(conn: sqlite3.Connection) -> dict[Field, float]:
-            drop_old_writes(conn, agent_id, definition)
-            return read_writes(conn, agent_id, definition)
-
-        return await self._db.run(read)
-
-    async def settle_limits(self, agent_id: str) -> None:
-        """Give Incus the limits of a decision now. The answer to the person does not
-        wait long: ``repair`` tries again, and the card says that it waits."""
+    @contextlib.asynccontextmanager
+    async def limits_turn(self, agent_id: str) -> AsyncIterator[None]:
+        """The lock of the agent for a decision on its limits. Raise
+        ``RequestError`` when another step has it for long."""
+        lock = self._agent_lock(agent_id)
         try:
-            async with asyncio.timeout(SETTLE_LIMITS_SECONDS):
-                async with self._agent_lock(agent_id):
-                    agent = await self._own_agent(agent_id)
-                    if agent is None or self._config is None:
-                        return
-                    self._limits[agent_id] = effective(
-                        self._config, agent.definition.machine.limits
-                    )
-                    await self._apply_limits(agent_id)
-        except TimeoutError as err:
-            self._limit_faults[agent_id] = Failure.of("limits", err)
-            self._moved(agent_id)
+            async with asyncio.timeout(LIMITS_WAIT_SECONDS):
+                await lock.acquire()
+        except TimeoutError:
+            msg = "the app works on the machine now; try again"
+            raise RequestError("conflict", msg) from None
+        try:
+            yield
+        finally:
+            lock.release()
+
+    async def write_limits(
+        self,
+        agent_id: str,
+        definition: AgentDefinition,
+        expected: Mapping[Field, float],
+        values: Mapping[Field, float],
+    ) -> None:
+        """Give Incus the limits of a decision that the caller then saves with
+        ``definition``. The caller has ``limits_turn``. Raise ``RequestError``."""
+        if self._config is None:
+            msg = "the machine harness does not run"
+            raise RequestError("machine_unavailable", msg)
+        wanted = effective(self._config, definition.machine.limits)
+        try:
+            await self._machines().set_limits(
+                agent_id, for_incus(expected), for_incus(values), wanted
+            )
+        except MachineError as err:
+            msg = f"{err}. The app saved nothing; look at the request again"
+            raise RequestError("conflict", msg) from err
+        except (OSError, aiohttp.ClientError, IncusError, TimeoutError) as err:
+            _LOG.warning("Incus did not set the limits of %s: %r", agent_id, err)
+            msg = (
+                "Incus did not confirm the new limits, and the app saved nothing. Look"
+                " at the limits of the machine and try again"
+            )
+            raise RequestError("machine_unavailable", msg) from err
+
+    async def limits_saved(self, agent_id: str) -> None:
+        """The decision of ``write_limits`` is in the database: Incus keeps only its
+        wanted limits. A fault here changes no limit, and ``repair`` tries again."""
+        agent = await self._own_agent(agent_id)
+        if agent is not None and self._config is not None:
+            self._limits[agent_id] = effective(
+                self._config, agent.definition.machine.limits
+            )
+            await self._apply_limits(agent_id)
 
     async def _make_run(self, agent_id: str) -> None:
         machines = self._machines()

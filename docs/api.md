@@ -1968,7 +1968,8 @@ of `state` is `open`.
   ports of hagent itself.
 - For `limits` (TASK-301), the request has `limits`: the asked totals by field
   (`memory_mib`, `disk_gib`, `cpus`, `processes`). `entities` is empty, and `grant` is
-  `{"base_version", "limits", "changes"}`. A line of `changes` is, for example, `Memory:
+  `{"base_version", "base_limits", "limits", "changes"}`. `base_limits` holds the live
+  limits that the grant starts from. A line of `changes` is, for example, `Memory:
   1228 to 2048 MiB (1.7 times)`. An open request also has `machine`: `{"limits": [<row>],
   "memory_kills", "memory_kills_day", "last_kill_at"}`, or null while the app cannot read
   the machine. A row is `{"field", "unit", "now", "wanted", "factor", "used", "peak",
@@ -1977,8 +1978,7 @@ of `state` is `open`.
   is true when this sum is more than the host has. A number that the app does not know is
   null. Above the machine setting or the host, `grant` is null, and `grant_problem` has
   the code `conflict`.
-- A decided request for `limits` has `not_applied`: the approved fields that Incus does
-  not have yet. Its `decision` also has `changes`, `written` and `before` (design-machine
+- The `decision` on a request for `limits` also has `changes`, `written` and `before` (design-machine
   section 5.10).
 - `decision` is null, or `{"by", "user_id", "user_name", "at", "note",
   "version", "granted", "not_granted"}`. `by` is `operator` or `app`.
@@ -2014,6 +2014,11 @@ of `state` is `open`.
 are optional. The app saves the grant as a new definition version, and puts
 a `request_decision` item into the inbox.
 
+- `base_limits` is required for a request for `limits`, except with `dry_run: true`: the
+  value of the grant that the operator saw. When the machine has other limits now, the
+  approval fails with `conflict`. The app changes Incus first and saves after it. When
+  Incus fails, the approval and the undo fail with 503 `machine_unavailable`, and the app
+  saves nothing.
 - `subset` is the part that the operator approves, in the shape of the field
   of the kind. Without the field, the app grants the whole request. A `null`
   is a wrong subset: the approval and the dry run fail with 400. For `egress`, it

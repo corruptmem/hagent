@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from hagent_app.agents import store as agent_store
@@ -31,8 +33,7 @@ from hagent_app.machine.automation_change import title_of
 from hagent_app.machine.automation_decisions import AutomationDecisions, is_change
 from hagent_app.machine.grants import MAX_VERSION_NOTE, HAView, RequestError
 from hagent_app.machine.inbox import iso
-from hagent_app.machine.limit_decisions import LIMITS, undo_limits
-from hagent_app.machine.limit_grants import read_writes
+from hagent_app.machine.limit_decisions import LIMITS, undo_limits, write_first
 from hagent_app.machine.request_kinds import CHANGE_KIND, KINDS, RequestKind
 from hagent_app.machine.requests import (
     OPERATOR,
@@ -194,11 +195,50 @@ class RequestDecisions:
         note: str | None,
         subset: Any = WHOLE,
         base_version: int,
+        base_limits: Any = None,
         duration: timedelta | None = None,
     ) -> dict[str, Any]:
         """Save the grant and decide the request. ``base_version`` is the
-        version of the grant that the operator saw. Raise ``RequestError`` or
+        version of the grant that the operator saw, and ``base_limits`` its live
+        limits (only for the kind ``limits``). Raise ``RequestError`` or
         an ``AgentError``; the request then stays open."""
+        async with self._turn(agent_id, ident) as limits:
+            return await self._approve(
+                agent_id,
+                ident,
+                person=person,
+                note=note,
+                subset=subset,
+                base_version=base_version,
+                base_limits=base_limits if limits else None,
+                duration=duration,
+                limits=limits,
+            )
+
+    @asynccontextmanager
+    async def _turn(self, agent_id: str, ident: str) -> AsyncIterator[bool]:
+        """A decision on limits has the lock of the machine from its reads to its
+        save (TASK-301). Give true for such a request."""
+        row = await self._requests().db.run(lambda c: find(c, agent_id, ident))
+        if row["kind"] != LIMITS:
+            yield False
+            return
+        async with self._machine.limits_turn(agent_id):
+            yield True
+
+    async def _approve(  # noqa: PLR0913 - the parts of one decision
+        self,
+        agent_id: str,
+        ident: str,
+        *,
+        person: Person | None,
+        note: str | None,
+        subset: Any,
+        base_version: int,
+        base_limits: Any,
+        duration: timedelta | None,
+        limits: bool,
+    ) -> dict[str, Any]:
         requests = self._requests()
         view, now = await self._view(agent_id, ident), requests.now()
         until = _end(now, duration)
@@ -218,7 +258,7 @@ class RequestDecisions:
             parts["ends_at"] = ends_at if changed else None
             parts["rest"] = kind.rest(asked, granted)
             facts = kind.facts(granted, agent.definition, agent.version, view)
-            parts.update(kind=kind, facts=facts, definition=definition)
+            parts.update(facts=facts, definition=definition)
             note = kind.version_note(ident, asked, granted)
             if parts["ends_at"] is not None:
                 note = f"{note} It ends at {ends_at}."[:MAX_VERSION_NOTE]
@@ -228,10 +268,6 @@ class RequestDecisions:
             rest, end_time = parts["rest"], parts["ends_at"]
             whole = not rest
             extra = dict(parts["facts"] or {})
-            if parts["facts"] is not None:
-                parts["kind"].approved(
-                    conn, agent_id, parts["facts"], parts["definition"], iso(now)
-                )
             if end_time is not None:
                 extra["ends_at"] = end_time
             return end(
@@ -249,15 +285,22 @@ class RequestDecisions:
                 extra=extra or None,
             )
 
-        found = await self._service().amend(
-            agent_id, change, done, person=person, base_version=base_version
+        amend = partial(
+            self._service().amend,
+            agent_id,
+            change,
+            person=person,
+            base_version=base_version,
         )
+        if limits:
+            await write_first(self._machine, agent_id, amend, parts, seen=base_limits)
+        found = await amend(done)
+        if limits:
+            await self._machine.limits_saved(agent_id)
         # The change event clears the scope cache too. This clear comes
         # first, so the agent has the new scope when it reads the decision.
         if self._machine.ha is not None:
             self._machine.ha.invalidate(agent_id)
-        if found["kind"] == LIMITS:
-            await self._machine.settle_limits(agent_id)
         requests.ended(agent_id, found["state"], found["inbox"])
         return found
 
@@ -327,10 +370,15 @@ class RequestDecisions:
                 agent, decided, person=person, target=target or {}
             )
         if row["kind"] == LIMITS and row["state"] != "denied":
-            found = await undo_limits(
-                self._service(), agent_id, decided, person=person, view=view, now=now
-            )
-            await self._machine.settle_limits(agent_id)
+            async with self._machine.limits_turn(agent_id):
+                found = await undo_limits(
+                    self._service(),
+                    self._machine,
+                    agent_id,
+                    decided,
+                    person=person,
+                    now=now,
+                )
             requests.ended(agent_id, "undone", found["inbox"])
             return found
         if target:
@@ -451,26 +499,7 @@ class RequestDecisions:
                     **card,
                 }
             )
-        return await self._with_pending(agent, found)
-
-    async def _with_pending(
-        self, agent: Agent, requests: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        """Mark each approval of limits that Incus does not have yet (TASK-301)."""
-        if not any(r["kind"] == LIMITS and r["decision"] for r in requests):
-            return requests
-        # ``agent`` can be from before the decision.
-        definition = (await self._service().get(agent.id)).definition
-        waits = await self._requests().db.run(
-            lambda c: read_writes(c, agent.id, definition)
-        )
-        for request in requests:
-            if request["kind"] == LIMITS and request["decision"]:
-                written = request["decision"].get("written") or {}
-                request["not_applied"] = sorted(
-                    name for name, value in written.items() if waits.get(name) == value
-                )
-        return requests
+        return found
 
     async def _view(self, agent_id: str, ident: str) -> HAView:
         """The view for the decision on this request."""

@@ -62,6 +62,7 @@ from hagent_app.machine.export import (
 )
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.lifecycle import Machines, machine_name
+from hagent_app.machine.pool import DiskUse
 from hagent_app.machine.version_routes import VersionRoutes
 from hagent_app.machine.versions import (
     MachineVersions,
@@ -447,8 +448,8 @@ async def test_the_revert_restores_mounts_the_broken_version_and_wakes(
     assert instance["devices"][BROKEN_DEVICE] == broken_device(
         box.machines.paths(AGENT), result.broken
     )
-    # The outer shell set its limits again after the restore.
-    assert instance["config"]["limits.memory"] == "1024MiB"
+    # A person set this limit in Incus after the version: it stays.
+    assert instance["config"]["limits.memory"] == "1MiB"
     listing = await box.versions.listing(AGENT)
     assert listing.mounted == result.broken
     assert [v.broken for v in listing.versions] == [True, False, False]
@@ -963,10 +964,18 @@ async def test_the_api_refuses_an_old_snapshot_before_any_change(
     assert (await env.api.delete(f"{base}/{saved['id']}")).status == 204
 
 
-@pytest.mark.parametrize("running", [True, False])
-async def test_a_revert_repairs_edited_mounts_and_limits(
-    box: Box, running: bool
+@pytest.mark.parametrize(("running", "used_gib"), [(True, 5), (False, 15)])
+async def test_a_revert_repairs_edited_mounts_and_keeps_the_limits(
+    box: Box, monkeypatch: pytest.MonkeyPatch, running: bool, used_gib: int
 ) -> None:
+    """The limits are those from before the revert, also one that a person set only in
+    Incus. The disk does not go below the files of the version."""
+
+    async def use(_agent: str) -> DiskUse:
+        return DiskUse(used_gib * 2**30, 20 * 2**30)
+
+    monkeypatch.setattr(box.machines, "disk_use", use)
+    box.fake.instances[box.name]["config"]["limits.memory"] = "700MiB"
     saved = await box.versions.save(AGENT, "agent")
     if not running:
         box.on[AGENT] = False
@@ -987,6 +996,11 @@ async def test_a_revert_repairs_edited_mounts_and_limits(
     restored = box.fake.instances[box.name]
     assert restored["status"] == ("Running" if running else "Stopped")
     assert restored["config"] == expected_config
+    if not running:
+        expected_devices["root"] = {
+            **expected_devices["root"],
+            "size": f"{20 * 2**30}B",
+        }
     assert restored["devices"] == {**expected_devices, "eth0": devices["eth0"]}
 
 

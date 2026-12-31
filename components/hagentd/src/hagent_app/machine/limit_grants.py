@@ -6,15 +6,12 @@ A request names one or more new limits as totals, for example ``{"memory_mib":
 value in Incus: a person can set a limit there, and the definition then has another
 one.
 
-An approval never gives more than the machine setting or the host. It writes the
-definition and then exactly the approved limits to Incus. The pending write is a row
-in the database, so a fault of Incus or a stop of the app loses no approval.
-
-This module is pure but for the rows of the pending writes."""
+An approval never gives more than the machine setting or the host.
+``limit_decisions.py`` first writes the approved limits to Incus and then saves the
+decision. This module is pure."""
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,14 +29,12 @@ from hagent_app.machine.limit_facts import (
     Host,
     short,
 )
+from hagent_app.machine.limits import SHRINK_SHARE
 
 # What a request asks for: a new total for one or more fields, in the order of
 # ``FIELDS``. An empty one asks for nothing.
 type Wanted = tuple[tuple[Field, float], ...]
 
-# An undo leaves this part of the old limit free. Else it gives the machine a limit
-# at which the kernel stops its programs, or at which each write fails.
-UNDO_SHARE = 0.9
 UNKNOWN_TEXT = "the app cannot read the limits of the machine now; try again"
 
 
@@ -201,9 +196,15 @@ class LimitGrant:
     base_version: int
     values: tuple[tuple[Field, float, float], ...]
 
+    @property
+    def base_limits(self) -> dict[Field, float]:
+        return {n: old for n, old, _ in self.values}
+
     def to_json(self) -> dict[str, Any]:
         return {
             "base_version": self.base_version,
+            # The live limits that this grant starts from.
+            "base_limits": self.base_limits,
             "changes": [line(n, old, new) for n, old, new in self.values],
             "limits": {n: new for n, _, new in self.values},
         }
@@ -321,13 +322,15 @@ def undo_plan(
             continue
         old, now = old_values[name]["machine"], machine.now[name]
         part = f"{_name(name)} {amount(name, given)}"
-        if now != given:
+        if now not in {given, old}:
             kept.append((part, f"the limit is {amount(name, now)} now"))
             continue
-        if reason := _too_full(name, old, machine.use[name]):
-            kept.append((part, reason))
-            continue
-        writes[name] = old
+        # A stop of the app before the save of an undo leaves the old limit there.
+        if now == given:
+            if reason := _too_full(name, old, machine.use[name]):
+                kept.append((part, reason))
+                continue
+            writes[name] = old
         taken.append(line(name, given, old))
         if getattr(limits, name) == given:
             back[name] = old_values[name]["definition"]
@@ -345,7 +348,7 @@ def _too_full(name: Field, old: float, use: float | None) -> str | None:
         return None
     if use is None:
         return "the app does not know the use of the machine now"
-    if use > UNDO_SHARE * old:
+    if use > SHRINK_SHARE * old:
         return (
             f"the machine uses {amount(name, use)} now, and the old limit is"
             f" {amount(name, old)}"
@@ -353,70 +356,11 @@ def _too_full(name: Field, old: float, use: float | None) -> str | None:
     return None
 
 
-# ---------------------------------------------------------- pending writes
-
-
-def keep_writes(
-    conn: sqlite3.Connection,
-    agent_id: str,
-    writes: Mapping[Field, float],
-    definition: AgentDefinition,
-    now: str,
-) -> None:
-    """Note the limits that Incus must get, in the transaction of the decision.
-    ``definition`` is the one that the decision saves."""
-    limits = definition.machine.limits
-    conn.executemany(
-        "INSERT OR REPLACE INTO machine_limit_writes (agent_id, field, value,"
-        " definition, created_at) VALUES (?, ?, ?, ?, ?)",
-        [
-            (agent_id, name, float(value), getattr(limits, name), now)
-            for name, value in writes.items()
-        ],
-    )
-
-
-def read_writes(
-    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
-) -> dict[Field, float]:
-    """The limits that Incus must get. A person can change the limit in the definition
-    after the decision. That is the newer decision, so the row does not count."""
-    rows = conn.execute(
-        "SELECT field, value, definition FROM machine_limit_writes WHERE agent_id = ?",
-        (agent_id,),
-    )
-    limits = definition.machine.limits
-    return {r[0]: r[1] for r in rows if getattr(limits, r[0]) == r[2]}
-
-
-def drop_old_writes(
-    conn: sqlite3.Connection, agent_id: str, definition: AgentDefinition
-) -> None:
-    """Delete the rows that a newer definition replaced."""
-    limits = definition.machine.limits
-    conn.executemany(
-        "DELETE FROM machine_limit_writes WHERE agent_id = ? AND field = ?"
-        " AND definition IS NOT ?",
-        [(agent_id, name, getattr(limits, name)) for name in FIELDS],
-    )
-
-
-def end_writes(
-    conn: sqlite3.Connection, agent_id: str, writes: Mapping[Field, float]
-) -> None:
-    """Incus has these limits now. A newer value for a field stays."""
-    conn.executemany(
-        "DELETE FROM machine_limit_writes WHERE agent_id = ? AND field = ?"
-        " AND value = ?",
-        [(agent_id, name, value) for name, value in writes.items()],
-    )
-
-
-def for_incus(writes: Mapping[Field, float]) -> dict[str, float]:
+def for_incus(values: Mapping[Field, float]) -> dict[str, float]:
     """The values by the fields of ``limits.Limits``."""
     return {
-        "cpu_percent" if name == "cpus" else name: value * 100
+        "cpu_percent" if name == "cpus" else name: round(value * 100)
         if name == "cpus"
         else value
-        for name, value in writes.items()
+        for name, value in values.items()
     }

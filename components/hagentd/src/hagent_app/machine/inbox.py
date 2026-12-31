@@ -129,6 +129,9 @@ ROOM = "room"
 # New messages in a room that the agent hears (TASK-276). No invocation waits for
 # the item.
 ROOM_NEWS = "room_news"
+# The start of ``merge_key`` for an item that only the agent sees: the app has it only
+# from the machine.
+AGENT_ONLY = "agent_only:"
 # A planned shutdown: its notice, its cancel and its end (TASK-288). A read gives
 # this kind before each older item, because the notice has a time limit.
 SHUTDOWN = "shutdown"
@@ -329,9 +332,15 @@ class Item:
 
     def for_operator(self, *, agent_on: bool = True) -> dict[str, Any]:
         """The item object of the management API. An agent that is off gets no item
-        again."""
+        again. The names of the services of a memory kill come from the machine, so
+        only the agent gets them (TASK-301)."""
+        found = self.to_json()
+        if found["data"].get("event") == "memory_kills":
+            facts = dict(found["data"].get("data") or {})
+            facts.pop("services", None)
+            found["data"] = {**found["data"], "data": facts}
         return {
-            **self.to_json(),
+            **found,
             "ended_at": self.ended_at,
             "removable": self.removable,
             "removed": self.removed,
@@ -813,15 +822,16 @@ def list_items(
     limit: int,
     before: int | None = None,
 ) -> list[Item]:
-    """The items of the agent in ``states``, newest first. ``before`` is the
-    row ID of the last item of the page before. The inner query reads only
-    the index, so a long history costs little."""
+    """The items of the agent in ``states`` for the operator, newest first. ``before``
+    is the row ID of the last item of the page before. An item with a key of
+    ``AGENT_ONLY`` is not there."""
     marks = ",".join("?" * len(states))
     rows = conn.execute(
         "SELECT * FROM machine_inbox WHERE id IN ("  # noqa: S608 - marks
         f"SELECT id FROM machine_inbox WHERE agent_id = ? AND state IN ({marks})"
-        " AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
-        (agent_id, *states, before, before, limit),
+        " AND (? IS NULL OR id < ?) AND COALESCE(merge_key, '') NOT GLOB ?"
+        " ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
+        (agent_id, *states, before, before, f"{AGENT_ONLY}*", limit),
     ).fetchall()
     return [Item.from_row(r) for r in rows]
 

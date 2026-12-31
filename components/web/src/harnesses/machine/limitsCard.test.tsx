@@ -59,7 +59,11 @@ function make(
       memory_kills_day: 5,
       last_kill_at: "2026-12-10T09:00:00+00:00",
     },
-    grant: { base_version: 3, changes: ["Memory: 1228 to 2048 MiB"] },
+    grant: {
+      base_version: 3,
+      base_limits: { memory_mib: 1228 },
+      changes: ["Memory: 1228 to 2048 MiB"],
+    },
     grant_problem: null,
     ...changes,
   };
@@ -118,7 +122,11 @@ describe("a request for a larger machine (TASK-301)", () => {
     expect(disk).not.toHaveTextContent(/Peak|host|together/);
     await userEvent.click(view.getByRole("button", { name: "Approve all" }));
     const sent = calls.find((c) => c.path.endsWith("/approve"));
-    expect(sent?.body).toEqual({ base_version: 3 });
+    // The app refuses an approval of other limits than those that the card showed.
+    expect(sent?.body).toEqual({
+      base_version: 3,
+      base_limits: { memory_mib: 1228 },
+    });
   });
 
   it("approves only a right amount, after a dry run", async () => {
@@ -162,26 +170,5 @@ describe("a request for a larger machine (TASK-301)", () => {
     expect(view.getByLabelText("Memory to approve, in MiB")).toHaveValue(
       "1536",
     );
-  });
-
-  it("says when Incus does not have an approved limit yet", async () => {
-    app(
-      make([MEMORY], {
-        state: "approved",
-        grant: null,
-        machine: null,
-        not_applied: ["memory_mib"],
-        decision: {
-          by: "operator",
-          at: "2026-12-10T11:00:00+00:00",
-          note: null,
-          version: 4,
-          granted: { memory_mib: 2048 },
-          not_granted: {},
-        },
-      }),
-    );
-    const view = await card();
-    expect(view.getByText(/^Not applied yet: Memory\./)).toBeVisible();
   });
 });

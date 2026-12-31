@@ -9,7 +9,7 @@ and one before the memory, the disk or the processes are used up.
   disk quota of the kernel. The machine cannot change them. Only two things come
   from the machine, and only its own agent sees them: the name of the service that
   lost a process, and a kill that the host did not count before the machine
-  restarted.
+  restarted. The app keeps this evidence until the message goes out.
 - **One read.** The look of ``StateRecords`` every 30 s is the only poll. The
   record of a kill, its mark and the message are one transaction, so a stop of the
   app loses no message and gives none two times.
@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from hagent_app.common.inboxes import DEFAULT_INBOX
-from hagent_app.machine.inbox import insert_item
+from hagent_app.machine.inbox import AGENT_ONLY, insert_item
 from hagent_app.machine.states import (
     OOM_AGE,
     UNCOUNTED,
@@ -61,7 +61,8 @@ WARNING_GAP = timedelta(hours=1)
 FIRST_GAP, NEXT_GAP = 600, 3600
 # Incus can give metrics that are this old.
 METRICS_AGE = timedelta(seconds=10)
-# The app stops to look for a kill before a restart after this time.
+# The app stops to look for a kill before a restart when the journal gives no answer
+# in this time after the first try.
 CHECK_AGE = timedelta(minutes=10)
 # A CPU rate needs two reads that are not further apart.
 RATE_AGE = timedelta(minutes=2)
@@ -254,18 +255,22 @@ class Row:
     kills: Kills = field(default_factory=Kills)
     check_from: str | None = None
     check_to: str | None = None
+    check_tried_at: str | None = None
+    # The services that lost a process before a restart, with the two times. No
+    # message told it yet.
+    lost: str | None = None
 
 
 def read_row(conn: sqlite3.Connection, agent_id: str) -> Row:
     row = conn.execute(
         "SELECT started_at, memory_peak, disk_peak, processes_peak, kills_unsent,"
-        " kills_since, kills_last_at, kills_sent_at, kills_gap, check_from, check_to"
-        " FROM machine_resources WHERE agent_id = ?",
+        " kills_since, kills_last_at, kills_sent_at, kills_gap, check_from, check_to,"
+        " check_tried_at, lost FROM machine_resources WHERE agent_id = ?",
         (agent_id,),
     ).fetchone()
     if row is None:
         return Row()
-    return Row(row[0], row[1], row[2], row[3], Kills(*row[4:9]), row[9], row[10])
+    return Row(row[0], row[1], row[2], row[3], Kills(*row[4:9]), *row[9:])
 
 
 def _write_row(conn: sqlite3.Connection, agent_id: str, row: Row) -> None:
@@ -273,8 +278,8 @@ def _write_row(conn: sqlite3.Connection, agent_id: str, row: Row) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO machine_resources (agent_id, started_at, memory_peak,"
         " disk_peak, processes_peak, kills_unsent, kills_since, kills_last_at,"
-        " kills_sent_at, kills_gap, check_from, check_to)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " kills_sent_at, kills_gap, check_from, check_to, check_tried_at, lost)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agent_id,
             row.started_at,
@@ -288,6 +293,8 @@ def _write_row(conn: sqlite3.Connection, agent_id: str, row: Row) -> None:
             kills.gap,
             row.check_from,
             row.check_to,
+            row.check_tried_at,
+            row.lost,
         ),
     )
 
@@ -304,6 +311,8 @@ def _read_near(conn: sqlite3.Connection, agent_id: str) -> dict[str, Near]:
 # ----------------------------------------------------------------- messages
 
 _KILLS_KEY = "resources:memory_kills"
+# The key of a kill that only the journal names. The operator does not see it.
+_LOST_KEY = f"{AGENT_ONLY}memory_kills"
 
 
 def _put(
@@ -346,16 +355,15 @@ def _mib(value: float | None) -> int | None:
 def _kill_event(
     facts: Mapping[str, Any], old: Mapping[str, Any], *, confirmed: bool
 ) -> dict[str, Any]:
-    kills = facts["kills"]
+    """The message with ``facts``, and with those of ``old``, which still waits."""
+    kills = None
+    text = "The memory of your machine was perhaps full before its restart"
     if confirmed:
-        kills += old.get("kills") or 0
+        kills = facts["kills"] + (old.get("kills") or 0)
         text = (
             f"The memory of your machine was full: the kernel stopped {kills}"
             f" process{'' if kills == 1 else 'es'}"
         )
-    else:
-        kills = old.get("kills")
-        text = "The memory of your machine was perhaps full before its restart"
     services = sorted({*facts["services"], *(old.get("services") or ())})
     return {
         "event": "memory_kills",
@@ -363,7 +371,7 @@ def _kill_event(
         "data": {
             **facts,
             "kills": kills,
-            "confirmed": confirmed or bool(old.get("confirmed")),
+            "confirmed": confirmed,
             "first_at": min(facts["first_at"], old.get("first_at") or "9"),
             "services": services[:MAX_SERVICES],
         },
@@ -405,11 +413,13 @@ def _warning_event(resource: Resource, sample: Sample) -> dict[str, Any]:
 
 @dataclass(frozen=True, slots=True)
 class _Found:
-    """What the journal of a machine told in this look. ``check`` is true for the
-    question about a kill before a restart."""
+    """What the journal of a machine told in this look: the services of the kills that
+    the host counted, and those of a kill before a restart. ``lost`` is ``None`` when
+    the journal gave no answer. ``checked``: the app asked for ``lost``."""
 
-    services: frozenset[str]
-    check: bool
+    services: set[str]
+    lost: set[str] | None
+    checked: bool
 
 
 type Journal = Callable[[str], Awaitable[Collection[bytes] | None]]
@@ -457,6 +467,8 @@ class Resources:
         self._new: set[str] = set()
         self._found: dict[str, _Found] = {}
         self._told: set[str] = set()
+        # The machines whose last count the host confirmed before their stop.
+        self._settled: set[str] = set()
 
     # ---------------------------------------------------------------- reads
 
@@ -498,13 +510,11 @@ class Resources:
         values: Metrics | None,
         now: datetime,
     ) -> None:
-        started = start_time(item.get("last_used_at"))
-        # Directly after a start, the metrics can be those of the last run.
-        if values is None or (started is not None and started >= iso(now - OOM_AGE)):
+        sample = await self._measure(agent_id, item, values, now)
+        if sample is None or values is None:
             self._samples.pop(agent_id, None)
             return
-        disk = await _or_none(self._disk(agent_id), agent_id)
-        cpus = None
+        started, cpus = start_time(item.get("last_used_at")), None
         if values.cpu_seconds is not None:
             run, at, before = self._cpu.get(agent_id, (None, now, 0.0))
             passed = now - at
@@ -512,16 +522,37 @@ class Resources:
                 spent = max(0.0, values.cpu_seconds - before)
                 cpus = round(spent / passed.total_seconds(), 2)
             self._cpu[agent_id] = (started, now, values.cpu_seconds)
-        limits = dict(self._limits(agent_id, item))
-        use = Use(values.memory, disk, values.processes, cpus)
-        self._samples[agent_id] = Sample(now, use, limits)
+        self._samples[agent_id] = replace(sample, use=replace(sample.use, cpus=cpus))
         self._new.add(agent_id)
+
+    async def _measure(
+        self,
+        agent_id: str,
+        item: Mapping[str, Any],
+        values: Metrics | None,
+        now: datetime,
+    ) -> Sample | None:
+        started = start_time(item.get("last_used_at"))
+        # Directly after a start, the metrics can be those of the last run.
+        if values is None or (started is not None and started >= iso(now - OOM_AGE)):
+            return None
+        disk = await _or_none(self._disk(agent_id), agent_id)
+        use = Use(values.memory, disk, values.processes)
+        return Sample(now, use, dict(self._limits(agent_id, item)))
+
+    async def measure(
+        self, agent_id: str, item: Mapping[str, Any], metrics: str, now: datetime
+    ) -> Sample | None:
+        """The use directly before a limit goes down, or ``None``: not known."""
+        values = parse_metrics(metrics, self._project).get(str(item.get("name")))
+        return await self._measure(agent_id, item, values, now)
 
     async def _ask(
         self, agent_id: str, item: Mapping[str, Any], count: int | None, now: datetime
     ) -> None:
-        """Ask the journal of the machine for the names of the services, only when a
-        message goes out in this look: the read runs a program of the machine."""
+        """Ask the journal of the machine for the names of the services: when a message
+        goes out in this look, or for a kill before a restart until there is one good
+        answer. The read runs a program of the machine."""
         started = start_time(item.get("last_used_at"))
         if started is not None and started >= iso(now - OOM_AGE):
             return
@@ -534,21 +565,21 @@ class Resources:
             and mark.oom_kills != UNCOUNTED
             and count > (mark.oom_kills if mark.started_at == started else 0)
         )
-        if not row.kills.may_send(now):
-            return
-        if more or row.kills.unsent:
-            start = row.kills.since or (iso(now) if mark is None else mark.seen_at)
-            since = datetime.fromisoformat(start) - METRICS_AGE
-            until, check = now, False
-        elif row.check_from is not None and row.check_to is not None:
-            since = datetime.fromisoformat(row.check_from)
-            until, check = datetime.fromisoformat(row.check_to), True
-        else:
+        tells = row.kills.may_send(now) and (more or row.kills.unsent > 0)
+        checks = row.check_from is not None and row.check_to is not None
+        if not tells and not checks:
             return
         lines = await _or_none(self._journal(agent_id), agent_id)
-        if lines is not None:
-            names = frozenset(services_of(lines, since, until))
-            self._found[agent_id] = _Found(names, check)
+        services: set[str] = set()
+        lost = None
+        if lines is not None and tells:
+            start = row.kills.since or (iso(now) if mark is None else mark.seen_at)
+            since = datetime.fromisoformat(start) - METRICS_AGE
+            services = services_of(lines, since, now)
+        if lines is not None and row.check_from and row.check_to:
+            since = datetime.fromisoformat(row.check_from)
+            lost = services_of(lines, since, datetime.fromisoformat(row.check_to))
+        self._found[agent_id] = _Found(services, lost, checks)
 
     # --------------------------------------------------------------- writes
 
@@ -567,15 +598,18 @@ class Resources:
         records."""
         before = read_row(conn, agent_id)
         row = self._peaks(agent_id, before, new)
+        row = self._answer(agent_id, row, now)
         row = self._window(agent_id, row, old, new, records)
         if counted:
             self._counted[agent_id] = now
         row = replace(row, kills=row.kills.seen(records))
         sample = self._samples.get(agent_id)
         if row.kills.unsent and row.kills.may_send(now):
-            self._send_kills(conn, agent_id, row, new, now, confirmed=True)
+            self._send_kills(conn, agent_id, row, new, now)
             row = replace(row, kills=row.kills.sent(now))
-        row = self._send_check(conn, agent_id, row, new, now)
+        if row.lost is not None and row.kills.may_send(now):
+            self._send_kills(conn, agent_id, row, new, now, lost=json.loads(row.lost))
+            row = replace(row, kills=row.kills.sent(now), lost=None)
         if row != before:
             _write_row(conn, agent_id, row)
         if sample is not None and agent_id in self._new:
@@ -583,11 +617,12 @@ class Resources:
 
     def _peaks(self, agent_id: str, row: Row, new: Mark) -> Row:
         if row.started_at != new.started_at:
-            row = Row(
-                new.started_at,
-                kills=row.kills,
-                check_from=row.check_from,
-                check_to=row.check_to,
+            row = replace(
+                row,
+                started_at=new.started_at,
+                memory_peak=None,
+                disk_peak=None,
+                processes_peak=None,
             )
         if agent_id not in self._new:
             return row
@@ -608,44 +643,47 @@ class Resources:
         new: Mark,
         records: Collection[Record],
     ) -> Row:
-        """Note the time in which a kill can miss in the count of the host. A stop by
-        the app reads the count of the machine first (``StateRecords.settle``)."""
-        ends = [
-            r
-            for r in records
-            if r.kind in {"stop", "crash"} and r.cause not in {"app", "operator"}
-        ]
-        if ends and old is not None and old.running and row.check_from is None:
-            counted = self._counted.get(agent_id)
-            start = old.seen_at if counted is None else iso(counted)
-            start = iso(datetime.fromisoformat(start) - METRICS_AGE)
-            row = replace(row, check_from=max(start, row.kills.last_at or start))
+        """Note the time in which a kill can miss in the count of the host: from the
+        last count to the next start. After ``settled``, no kill can miss."""
+        settled = agent_id in self._settled
+        self._settled.discard(agent_id)
+        ends = any(r.kind in {"stop", "crash"} for r in records)
+        if ends and not settled and old is not None and old.running:
+            start = row.check_from
+            if start is None:
+                counted = self._counted.get(agent_id)
+                start = old.seen_at if counted is None else iso(counted)
+                start = iso(datetime.fromisoformat(start) - METRICS_AGE)
+                start = max(start, row.kills.last_at or start)
+            row = replace(row, check_from=start, check_to=None, check_tried_at=None)
         if row.check_from is not None and row.check_to is None and new.running:
             row = replace(row, check_to=new.started_at or new.seen_at)
         return row
 
-    def _send_check(
-        self,
-        conn: sqlite3.Connection,
-        agent_id: str,
-        row: Row,
-        new: Mark,
-        now: datetime,
-    ) -> Row:
-        """Tell a kill that only the journal of the machine shows. No record and no
-        person gets it: the machine can write each line there."""
-        if row.check_from is None or row.check_to is None:
+    def _answer(self, agent_id: str, row: Row, now: datetime) -> Row:
+        """Keep the first good answer of the journal about a kill before a restart.
+        The time limit starts at the first try: the machine can be off for long."""
+        found = self._found.get(agent_id)
+        if found is None or not found.checked:
             return row
-        answer = self._found.get(agent_id)
-        asked = answer is not None and answer.check
-        if not asked and iso(now) < iso(
-            datetime.fromisoformat(row.check_to) + CHECK_AGE
-        ):
-            return row
-        if asked and answer is not None and answer.services:
-            self._send_kills(conn, agent_id, row, new, now, confirmed=False)
-            row = replace(row, kills=row.kills.sent(now))
-        return replace(row, check_from=None, check_to=None)
+        tried = row.check_tried_at or iso(now)
+        end = datetime.fromisoformat(tried) + CHECK_AGE
+        if found.lost is None and iso(now) < iso(end):
+            return replace(row, check_tried_at=tried)
+        lost = row.lost
+        if found.lost:
+            old = json.loads(lost or "{}")
+            services = sorted(found.lost.union(old.get("services", ())))
+            lost = json.dumps(
+                {
+                    "first_at": old.get("first_at", row.check_from),
+                    "last_at": row.check_to,
+                    "services": services[:MAX_SERVICES],
+                }
+            )
+        return replace(
+            row, check_from=None, check_to=None, check_tried_at=None, lost=lost
+        )
 
     def _send_kills(  # noqa: PLR0913 - the facts of one message
         self,
@@ -655,27 +693,30 @@ class Resources:
         new: Mark,
         now: datetime,
         *,
-        confirmed: bool,
+        lost: Mapping[str, Any] | None = None,
     ) -> None:
+        """Tell the kills that the host counted, or a kill that only the journal of the
+        machine shows (``lost``). No record and no person gets the second one: the
+        machine can write each line there."""
         sample = self._samples.get(agent_id)
-        answer = self._found.get(agent_id)
+        found = self._found.get(agent_id)
         limit = None if sample is None else sample.limits["memory"]
-        first = row.kills.since if confirmed else row.check_from
-        last = row.kills.last_at if confirmed else row.check_to
         facts = {
             "kills": row.kills.unsent,
-            "first_at": first or iso(now),
-            "last_at": last or iso(now),
-            "services": sorted(answer.services) if answer is not None else [],
+            "first_at": row.kills.since or iso(now),
+            "last_at": row.kills.last_at or iso(now),
+            "services": sorted(found.services) if found is not None else [],
             "memory_limit_mib": _mib(limit),
             "memory_used_mib": None if sample is None else _mib(sample.use.memory),
             "memory_peak_mib": _mib(row.memory_peak),
             "kills_since_start": kills_of(new),
+            **(lost or {}),
         }
+        key = _KILLS_KEY if lost is None else _LOST_KEY
         event = _kill_event(
-            facts, _waiting(conn, agent_id, _KILLS_KEY), confirmed=confirmed
+            facts, _waiting(conn, agent_id, key), confirmed=lost is None
         )
-        _put(conn, agent_id, _KILLS_KEY, event, now)
+        _put(conn, agent_id, key, event, now)
         self._told.add(agent_id)
 
     def _warn(
@@ -704,6 +745,10 @@ class Resources:
         if agent_id in self._told:
             self._told.discard(agent_id)
             self._added(agent_id)
+
+    def settled(self, agent_id: str) -> None:
+        """The host has the last count of the machine, which stops next."""
+        self._settled.add(agent_id)
 
     # ---------------------------------------------------------------- facts
 

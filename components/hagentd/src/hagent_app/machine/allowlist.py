@@ -55,7 +55,8 @@ LIMITS_KEY = "user.hagent.limits"
 # The size of the root disk with the reserve of a full disk (TASK-301). The reserve
 # is in use while the disk has this size, also when a person set the size before.
 RESERVE_KEY = "user.hagent.disk_reserve"
-_LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+")
+# The wanted limits before and after a decision, or only one of them.
+_LIMITS = re.compile(r"\d+MiB \d+% \d+GiB \d+(; \d+MiB \d+% \d+GiB \d+)?")
 # The settings of the root disk that a person can add with Incus. The app keeps them
 # when it writes another size.
 ROOT_SETTING = re.compile(

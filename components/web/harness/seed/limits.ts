@@ -67,6 +67,7 @@ const OPEN: LimitsRequest = {
   },
   grant: {
     base_version: 3,
+    base_limits: { memory_mib: 1228, disk_gib: 10 },
     changes: [
       "Memory: 1228 to 2048 MiB (1.7 times)",
       "Disk: 10 to 20 GiB (2 times)",
@@ -118,7 +119,6 @@ const SMALLER: LimitsRequest = {
     not_granted: { memory_mib: 4096 },
     changes: ["Memory: 1024 to 1228 MiB (1.2 times)"],
   },
-  not_applied: [],
 };
 
 export const limitRequests: LimitsRequest[] = [SMALLER, ABOVE, OPEN];

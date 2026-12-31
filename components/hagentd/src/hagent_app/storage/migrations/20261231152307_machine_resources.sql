@@ -9,8 +9,10 @@
 --   kills_sent_at   the time of the last message about kills
 --   kills_gap       the seconds before the next message
 --   check_from, check_to
---                   the machine stopped with no step of the app. A kill between
---                   these times can miss in the count of the host.
+--                   the machine stopped before the host confirmed its last count.
+--                   A kill between these times can miss in the count.
+--   check_tried_at  the first time that the app asked the journal about them
+--   lost            JSON: the services that the journal named. No message told it yet
 --
 -- machine_resource_warnings holds one row for each resource near its limit.
 --   high     1 after the warning, until the use is low again
@@ -31,7 +33,9 @@ CREATE TABLE machine_resources (
     kills_sent_at TEXT,
     kills_gap INTEGER NOT NULL DEFAULT 0,
     check_from TEXT,
-    check_to TEXT
+    check_to TEXT,
+    check_tried_at TEXT,
+    lost TEXT
 ) STRICT;
 
 CREATE TABLE machine_resource_warnings (

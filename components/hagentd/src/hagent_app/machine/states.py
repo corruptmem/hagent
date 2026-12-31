@@ -550,6 +550,8 @@ class Watch(Protocol):
 
     def written(self, agent_id: str) -> None: ...
 
+    def settled(self, agent_id: str) -> None: ...
+
 
 # ``settle`` looks this many times, with this wait between them: Incus keeps its
 # metrics for 8 s.
@@ -643,10 +645,15 @@ class StateRecords:
         """The app stops the machine next. The machine counted ``kills`` memory
         kills since its start, and the metrics of Incus can be some seconds old. So
         wait until the host has them too. Only the count of the host gives a record:
-        a machine with a wrong count makes only its own stop longer."""
+        a machine with a wrong count makes only its own stop longer. When the count
+        does not come, the next run asks the journal (``Resources``)."""
         for turn in range(SETTLE_LOOKS):
             mark = await self._db.run(lambda c: read_mark(c, agent_id))
-            if mark is None or mark.oom_kills == UNCOUNTED or mark.oom_kills >= kills:
+            if not kills or (mark is not None and mark.oom_kills >= kills):
+                if self.watch is not None:
+                    self.watch.settled(agent_id)
+                return
+            if mark is None or mark.oom_kills == UNCOUNTED:
                 return
             if turn:
                 await self._pause(SETTLE_PAUSE)

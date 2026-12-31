@@ -112,7 +112,6 @@ MACHINE_TABLES = (
     "machine_steps",
     "machine_resources",
     "machine_resource_warnings",
-    "machine_limit_writes",
     "machine_egress",
     "machine_egress_days",
     "machine_port_calls",

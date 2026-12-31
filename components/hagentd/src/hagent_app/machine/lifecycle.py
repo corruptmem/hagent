@@ -83,6 +83,7 @@ from hagent_app.machine.images import Image, ImageError
 from hagent_app.machine.incus import IncusClient, IncusError
 from hagent_app.machine.limits import (
     FIELDS,
+    SHRINK_SHARE,
     Limits,
     effective,
     in_incus,
@@ -96,6 +97,8 @@ _LOG = logging.getLogger(__name__)
 # The count of the memory kills in a machine, and the time to read it.
 KILLS_FILE = b"/sys/fs/cgroup/memory.events"
 KILLS_SECONDS = 3.0
+# The config keys of the limits, without the disk.
+LIMIT_KEYS = ("limits.memory", "limits.cpu.allowance", "limits.processes")
 # The tries of a restore that Incus refuses with "In use". On the VM, three
 # reverts in a row got it at once after the stop (TASK-210.7), then the
 # error did not come back; the cause is not known.
@@ -958,28 +961,29 @@ class Machines:
     async def _settle_kills(self, agent_id: str) -> None:
         """The host counts the memory kills of this run before it ends (TASK-301):
         the count of Incus is some seconds old, and the next start sets it to 0. The
-        machine tells only if there is a kill to wait for. A fault stops nothing."""
+        machine tells only if there is a kill to wait for. A fault stops nothing: the
+        next run then asks the journal (``Resources``)."""
         records = self.records
         if records is None or records.watch is None:
             return
         try:
             async with asyncio.timeout(KILLS_SECONDS):
                 kills = await self._kills_inside(agent_id)
-            if kills:
+            if kills is not None:
                 await records.settle(agent_id, kills)
         except Exception as err:
             _LOG.warning("cannot count the memory kills of %s: %r", agent_id, err)
 
-    async def _kills_inside(self, agent_id: str) -> int:
-        """The memory kills that the kernel shows inside the machine."""
+    async def _kills_inside(self, agent_id: str) -> int | None:
+        """The memory kills that the kernel shows inside the machine, or ``None``."""
         paths = self.paths(agent_id)
         if await self._stopped(paths.machine):
-            return 0
+            return None
         async with self._incus.files(paths.machine, paths) as sftp:
             handle, _ = await sftp.open(KILLS_FILE)
             data = await sftp.read(handle, 0, 4096)
         found = re.search(rb"^oom_kill ([0-9]{1,9})$", data, re.MULTILINE)
-        return 0 if found is None else int(found[1])
+        return None if found is None else int(found[1])
 
     async def _stop_machine(self, agent_id: str, *, force: bool) -> None:
         """Stop the machine. A missing or stopped machine is no error.
@@ -1312,11 +1316,17 @@ class Machines:
         async with self._lock(paths.machine):
             await self._restore(paths, snapshot)
 
-    async def reset_after_restore(self, agent_id: str) -> None:
+    async def reset_after_restore(
+        self, agent_id: str, before: str | None = None
+    ) -> None:
         """Set the values of the outer shell again after a restore. The
         restore brings back the config and devices of the snapshot. Reset
-        the limits and the mounts, remove retired ports and drop the broken
-        version mount because its source can be gone."""
+        the mounts, remove retired ports and drop the broken
+        version mount because its source can be gone.
+
+        The limits are no part of a version: a person can have set them in Incus
+        (TASK-301). ``before`` is the snapshot from directly before the restore, and
+        the machine gets its limits back. Without it, the limits stay."""
         paths = self.paths(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
@@ -1326,19 +1336,64 @@ class Machines:
                 msg = f"cannot reset the old machine layout ({mount})"
                 raise ForbiddenConfigError(msg)
             await asyncio.to_thread(self._host_dirs, paths, base)
+            source = data
+            if before is not None:
+                found = await self._incus.snapshots(paths.machine)
+                source = next((s for s in found if s.get("name") == before), data)
+            old = source.get("config") or {}
+            config = self._instance_config(agent_id, base, paths)
+            config |= {k: old[k] for k in (*LIMIT_KEYS, LIMITS_KEY) if old.get(k)}
+            new_devices = self._devices(paths, reserve=False, agent_id=agent_id)
+            size, reserve = await self._size_after_restore(
+                agent_id, paths, data, source
+            )
+            if size is not None:
+                new_devices[ROOT_DEVICE]["size"] = f"{size}B"
             await self._incus.patch(
-                paths.machine,
-                {
-                    "config": self._instance_config(agent_id, base, paths),
-                    "devices": self._devices(paths, reserve=False, agent_id=agent_id),
-                },
-                paths,
+                paths.machine, {"config": config, "devices": new_devices}, paths
             )
             for name in RETIRED_DEVICES:
                 if name in devices:
                     await self._incus.remove_device(paths.machine, name, paths)
             await self._incus.remove_device(paths.machine, BROKEN_DEVICE, paths)
-        self.reserve_used.discard(agent_id)
+        if reserve:
+            self.reserve_used.add(agent_id)
+        else:
+            self.reserve_used.discard(agent_id)
+
+    async def _size_after_restore(
+        self,
+        agent_id: str,
+        paths: MachinePaths,
+        data: Mapping[str, Any],
+        source: Mapping[str, Any],
+    ) -> tuple[int | None, bool]:
+        """The size of the root disk after a restore, and whether it has the reserve:
+        the size of ``source`` without the reserve. The restored disk ``data`` keeps
+        its larger size when its files do not fit, or when the kernel shows no use."""
+
+        def root_size(item: Mapping[str, Any]) -> int | None:
+            root = (item.get("devices") or {}).get(ROOT_DEVICE) or {}
+            return size_bytes(root.get("size"))
+
+        size, live = root_size(source), root_size(data)
+        if size is None:
+            return live, False
+        if self._has_reserve(agent_id, paths, source):
+            size -= self._config.disk_reserve_mib * 2**20
+        if live is None or size >= live:
+            return size, False
+        use = await self.disk_use(agent_id)
+        if use is not None and use.used <= SHRINK_SHARE * size:
+            return size, False
+        _LOG.warning(
+            "the disk of machine %s keeps %d bytes and does not go back to %d: %s",
+            paths.machine,
+            live,
+            size,
+            "its use is not known" if use is None else f"it uses {use.used} bytes",
+        )
+        return live, self._has_reserve(agent_id, paths, data)
 
     async def _restore(self, paths: MachinePaths, snapshot: str) -> None:
         # The restore brings back the devices of the version.
@@ -1425,9 +1480,7 @@ class Machines:
             paths,
         )
 
-    async def apply_limits(
-        self, agent_id: str, writes: Mapping[str, float] | None = None
-    ) -> bool:
+    async def apply_limits(self, agent_id: str) -> bool:
         """Set the memory, the CPU time, the processes and the root disk of the
         machine to the limits of the agent (TASK-210.30). Incus applies them to a
         machine that runs. The reserve of a full disk stays. Return true when the
@@ -1438,36 +1491,68 @@ class Machines:
         is another one since then (TASK-301): a person can change a limit with
         Incus, and it stays. A write that failed did not change the key, so the
         next call writes again (TASK-292.22). A machine with no such key is from an
-        older app: it keeps each limit that Incus has.
-
-        ``writes`` holds the values that a person approved for this machine, by the
-        name of the field in ``Limits``. The app writes them in each case."""
+        older app: it keeps each limit that Incus has."""
         paths = self.paths(agent_id)
         limits = self.limits_of(agent_id)
         async with self._lock(paths.machine):
             data = await self._incus.instance(paths.machine)
             config = data.get("config") or {}
-            values = self._values_to_write(limits, config, data)
-            values.update(writes or {})
-            if config.get(LIMITS_KEY) == limits.mark() and not values:
+            if config.get(LIMITS_KEY) == limits.mark():
                 return False
+            values = self._values_to_write(limits, config, data)
             body = self._limits_body(agent_id, paths, data, values)
             body["config"][LIMITS_KEY] = limits.mark()
             await self._incus.patch(paths.machine, body, paths)
         _LOG.info("machine %s has new limits: %s", paths.machine, values)
         return True
 
+    async def set_limits(
+        self,
+        agent_id: str,
+        expected: Mapping[str, float],
+        values: Mapping[str, float],
+        wanted: Limits,
+    ) -> None:
+        """Set the limits ``values`` of a decision, which the caller saves after this.
+        ``expected`` holds the live values that the decision starts from. Raise
+        ``MachineError`` when Incus has another one, and change nothing.
+
+        The machine keeps the wanted limits before the decision and also ``wanted``,
+        the ones after it. So the live values stay when the app stops before the
+        save, and also after it."""
+        async with self._lock(self.paths(agent_id).machine):
+            machine = await self.get(agent_id)
+            if machine is None:
+                msg = "the agent has no machine"
+                raise MachineError(msg)
+            data = await self._incus.instance(machine.name)
+            now = in_incus(data, self.image_bytes(agent_id))
+            if any(now[name] != old for name, old in expected.items()):
+                msg = "a person changed a limit of the machine just now"
+                raise MachineError(msg)
+            limits = self.limits_of(agent_id)
+            marks = Limits.of_marks((data.get("config") or {}).get(LIMITS_KEY))
+            old = marks[0] if marks and limits not in marks else limits
+            body = self._limits_body(agent_id, machine.paths, data, values)
+            body["config"][LIMITS_KEY] = "; ".join(
+                dict.fromkeys((old.mark(), wanted.mark()))
+            )
+            await self._incus.patch(machine.name, body, machine.paths)
+        _LOG.info("a person gave machine %s the limits %s", machine.name, values)
+
     @staticmethod
     def _values_to_write(
         limits: Limits, config: Mapping[str, Any], data: Mapping[str, Any]
     ) -> dict[str, float]:
-        """The limits that the app must write, without the approved ones."""
-        last = Limits.of_mark(config.get(LIMITS_KEY))
-        if last is None:
+        """The limits that the app must write."""
+        marks = Limits.of_marks(config.get(LIMITS_KEY))
+        if not marks:
             now = in_incus(data, 0)
             fields = {name for name in FIELDS if now[name] is None}
+        elif limits in marks:
+            fields = set()
         else:
-            fields = last.changed(limits)
+            fields = marks[0].changed(limits)
         return {name: getattr(limits, name) for name in FIELDS if name in fields}
 
     def _limits_body(

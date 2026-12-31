@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hagent_app.machine.inbox import WAITING, list_items
 from hagent_app.machine.resources import (
     GIB,
     MIB,
@@ -100,6 +101,13 @@ class World:
         assert {tuple(r[:3]) for r in rows} <= {("default", "wake", "app")}
         return [json.loads(r[3]) for r in rows]
 
+    async def operator(self) -> list[dict[str, Any]]:
+        """The items of the management API."""
+        items = await self.host.h.db.run(
+            lambda c: list_items(c, self.host.agent_id, states=WAITING, limit=9)
+        )
+        return [i.for_operator() for i in items]
+
     async def read(self) -> list[dict[str, Any]]:
         """The agent takes and ends all its messages."""
         found = await self.messages()
@@ -182,6 +190,10 @@ async def test_a_kill_gives_one_message_with_its_facts(world: World) -> None:
     assert data["last_at"].startswith("2026-12-11T09:01:30")
     # The readers of the inbox wake up.
     assert world.told == [world.host.agent_id]
+    # The operator gets the kill without the name, which the machine wrote.
+    [shown] = await world.operator()
+    assert "worker" not in str(shown)
+    assert shown["data"]["data"]["kills"] == 1
     # The same count gives no second message, also not in the next run of the app.
     await world.look()
     world.restart_app()
@@ -288,26 +300,76 @@ async def test_a_kill_before_a_stop_by_the_app_is_not_lost(world: World) -> None
     assert [m["data"]["kills"] for m in await world.messages()] == [1]
 
 
-async def test_a_kill_before_a_crash_comes_from_the_journal(world: World) -> None:
+async def test_a_quick_stop_after_a_start_keeps_the_kill(world: World) -> None:
+    """The app ignores the count of the host for 20 s after a start, so it cannot
+    confirm the kill before the stop. The next run asks the journal."""
+    world.host.start()
+    await world.app.look()
+    world.host.later(seconds=2)
+    world.lost("agentd.service")
+    world.host.metrics = _metrics(kills=1)
+
+    async def pause(seconds: float) -> None:
+        world.host.later(seconds=seconds)
+
+    world.app._pause = pause
+    await world.app.settle(world.host.agent_id, 1)
+    with caused("operator", "x"), world.app.step(world.host.agent_id, "stop"):
+        world.host.running = False
+        await world.app.look()
+    world.host.later(seconds=5)
+    world.host.start()
+    await world.look(kills=0)
+    await world.look()
+    [message] = await world.messages()
+    assert message["data"]["services"] == ["agentd.service"]
+
+
+@pytest.mark.parametrize("case", ["at once", "app off", "after other kills"])
+async def test_a_kill_before_a_crash_comes_from_the_journal(
+    world: World, case: str
+) -> None:
+    """The host did not count the kill. The message comes one time: also when the app
+    was off for an hour, and when the app may not send another message yet."""
+    if case == "after other kills":
+        for kills in (1, 2):
+            await world.look(seconds=600, kills=kills)
+            await world.read()
     world.host.later(seconds=15)
     world.lost("agentd.service")
     world.host.later(seconds=5)
     world.host.start()
-    world.app.note(world.host.event("instance-restarted"))
-    world.host.later(seconds=1)
+    if case == "app off":
+        world.host.later(hours=1)
+        world.restart_app()
+    else:
+        world.app.note(world.host.event("instance-restarted"))
+        world.host.later(seconds=1)
     await world.app.look()
-    # The first look after the start has old metrics. The next one asks.
+    lines, world.journal = world.journal, None
+    # The first look after the start has old metrics. The next one asks, and the
+    # machine does not answer.
+    await world.look(kills=0)
     await world.look()
+    world.journal = lines
+    await world.look()
+    if case == "after other kills":
+        assert await world.messages() == []
+        # The app has the answer already.
+        world.journal = []
+        world.restart_app()
+        await world.look(seconds=3600)
     [message] = await world.messages()
     data = message["data"]
     assert (data["confirmed"], data["kills"]) == (False, None)
     assert data["services"] == ["agentd.service"]
     assert "perhaps" in message["text"]
-    # It is no fact of the host: the operator gets no record of it.
-    assert "oom" not in {kind for kind, _ in await world.host.found()}
+    # Only the machine says it: the operator gets no record and no item.
+    kinds = [kind for kind, _ in await world.host.found()]
+    assert kinds.count("oom") == (2 if case == "after other kills" else 0)
+    assert await world.operator() == []
     world.restart_app()
-    await world.look()
-    await world.look()
+    await world.look(seconds=7200)
     assert len(await world.messages()) == 1
 
 

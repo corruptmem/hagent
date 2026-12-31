@@ -10,5 +10,5 @@
   of the machine, and the approval has an undo (TASK-301).
 - The definition field `machine.limits.processes` sets the process limit of one machine
   (TASK-301).
-- hagent keeps a limit that a person set only in Incus. An update of the app wrote the
-  limits of the definition before (TASK-301).
+- hagent keeps a limit that a person set only in Incus. An update of the app and a revert
+  to a version wrote the limits of the definition before (TASK-301).

@@ -3358,17 +3358,25 @@ no route that writes one.
   value, with the asked value.
 - An approval never lowers a limit. When a person already gave the machine more in
   Incus, that value stays.
-- An approval writes `machine.limits` of the definition. It also writes a **pending
-  write** in the same transaction: a row of `machine_limit_writes` with the value for
-  Incus. The app then changes only these limits in Incus, with no restart of the machine,
-  and deletes the rows. When Incus fails, the rows stay, and the app tries again. The
-  card says "Not applied yet" until Incus has the value. When a person changes the limit in
-  the definition before that, the newer value wins, and the app drops the old row.
+- `grant` has `base_limits`: the live limits that the grant starts from. An approval names
+  them. When Incus has other values by then, the approval fails with `conflict`.
+- **Incus first.** An approval and an undo hold the lock of the agent. The app reads the
+  live limits and the machine settings, and runs all checks of the save. Then it changes
+  these limits in Incus, with no restart of the machine. Only after Incus took them does
+  the app save the decision and the definition, in one transaction. When Incus fails, the
+  answer is the error `machine_unavailable`. The app saves nothing, and the request stays
+  as it was.
+- When the app stops between the two steps, the machine keeps the limits that Incus has,
+  and the person still has the card. The key `user.hagent.limits` holds the wanted limits
+  before and after the decision until the save (section 6). So no later start writes over
+  the live limits.
 - The decision holds `changes` (the text of each change), `written` (the values for
   Incus) and `before` (the old value of Incus and of the definition).
 - **Undo.** The app gives back the old value of Incus and the old value of the
   definition. They can be different: a person can set a limit only in Incus. The app keeps
-  a limit that is not the approved one any more. It also keeps a limit when the machine
+  a limit that is not the approved one any more. Directly before the change it reads the
+  use: the disk from the kernel, the memory and the processes from the metrics of Incus,
+  which are 8 seconds old at most. It keeps a limit when the machine
   uses more than 90 % of the old one, or when the use is not known. Else the kernel would
   stop programs at once, or each write would fail. A lower CPU limit only makes the
   machine slower, so this rule does not apply to it. When no limit can go back, the undo
@@ -3377,7 +3385,8 @@ no route that writes one.
 - The app needs an answer of Incus for this kind. Without it, a request and a decision
   fail with `conflict`.
 
-`machine/limit_grants.py` holds these rules, and `machine/limit_decisions.py` the undo.
+`machine/limit_grants.py` holds these rules, and `machine/limit_decisions.py` the order of
+the steps.
 
 A later kind: the daily budget. Each new kind is a change of this document.
 
@@ -4373,8 +4382,13 @@ the key. So a patch that failed runs again. A limit that a person set only in In
 stays: a start of the app, an update of the app and a restart of the machine do not
 change it. A new wanted value of one limit does not change the other limits. A
 machine from an app without this key keeps each limit that Incus has. The app then
-writes the key, and a limit that Incus does not have. A revert to a version still
-sets all limits to the wanted values.
+writes the key, and a limit that Incus does not have.
+
+The limits are no part of a version. After a revert, the machine has the limits from
+directly before it. The snapshot `before_revert` holds them, so also a revert that a stop
+of the app cut can end. The disk of the version can hold more than the old size permits.
+When its files use more than 90 % of this size, or when the use is not known, the disk
+keeps the size of the version. The log gives the reason.
 
 The app writes the root disk only when its size is another one. It then keeps the
 settings `limits.read`, `limits.write`, `limits.max`, `size.state` and
@@ -4395,7 +4409,7 @@ was full. The event is `memory_kills`.
 - It also has the names of the services that lost a process. Only the journal of the
   machine knows them. The app reads the lines that systemd (PID 1) wrote with one fixed
   message ID, and takes only names with the form of a unit. A wrong name can only mislead
-  the agent of this machine. The page of the operator does not show the names.
+  the agent of this machine. The API of the operator does not give the names.
 - The first kill gives a message at once. The next message waits for 10 minutes, and
   then for 1 hour while the kills go on. It holds all kills since the last message. While
   a message still waits in the inbox, the app adds the new kills to it. So many kills
@@ -4408,9 +4422,11 @@ was full. The event is `memory_kills`.
   stop by the app first reads the count of the kernel in the machine
   (`/sys/fs/cgroup/memory.events`). When it is higher, the stop waits until Incus shows
   the kills, for 12 seconds at most.
-- A machine that ends in another way can lose the last count. At its next run, the app
-  asks the journal once. A kill that only the journal names has `confirmed: false`, and
-  only the agent sees it.
+- The host can miss the last kills of a run: after a crash, or when the count did not come
+  in time. The app then asks the journal at the next run, until it gets one answer. It
+  stops 10 minutes after the first try. It stores the answer and sends it when the next
+  message may go out. Such a message has `confirmed: false`. Only the agent sees it: the
+  API of the operator does not list it.
 
 The event `resource_high` is a warning before the machine uses all of its memory, disk
 or processes.
@@ -4656,7 +4672,6 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `machine_wake_marks` | Version number | One | Replace on definition wake. Delete | `machine/definition_wake.py` |
 | `machine_resources` | One observation, the peaks and the untold kills | One | Replace on observation. Delete | `machine/resources.py` |
 | `machine_resource_warnings` | One state | Three, one for each resource | Replace on observation. Delete | `machine/resources.py` |
-| `machine_limit_writes` | Field and value | Four, one for each limit | Remove when Incus has the value. Delete | `machine/limit_grants.py` |
 | `machine_holds` | Time | One | Remove on release. Delete | `machine/states.py` |
 | `machine_steps` | Action and time | One | Clear after the action or at restart. Delete | `machine/states.py` |
 | `Machine disk` | One root volume | 10 GiB plus image allowance | Delete the machine and its snapshots | `machine/config.py`, `machine/limits.py`, `machine/lifecycle.py` |
