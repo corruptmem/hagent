@@ -346,11 +346,15 @@ class Root:
             self._send(process.pid, signal.SIGTERM)
         if others:
             self._wait(self._limits.stop_others, lambda: not below(os.getpid()))
-        # A process can start another one in the meantime.
+        # A process can start another one in the meantime. Each round sends the signal
+        # before it reads the clock: on a busy host one look can take more than the
+        # limit.
         end = time.monotonic() + 1
-        while (left := below(os.getpid())) and time.monotonic() < end:
+        while left := below(os.getpid()):
             for process in left:
                 self._send(process.pid, signal.SIGKILL)
+            if time.monotonic() >= end:
+                break
             self._sleep(0.02)
             self._reap()
 
