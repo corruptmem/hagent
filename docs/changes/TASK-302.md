@@ -1,1 +1,2 @@
 - Default agent: `agent_cli/options.py` holds the settings and reads the choices of the operator. `image/manifest.py` now writes the manifest at the build of the image. The manifest does not change.
+- Default agent: the skill `own-code` now has the title "Self-modification", and `own-context` has the title "Context management". The names stay, so the choices of the operator stay.
