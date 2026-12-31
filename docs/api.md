@@ -4787,13 +4787,17 @@ the key in the settings (TASK-231.8). It is `null` when `source` is not
 The general settings are `low_credit_threshold_usd`,
 `spend_difference_usd`, `price_overrides`,
 `genai_prices_auto_update`, `openrouter_anthropic_first_party`,
-`anthropic_max_output_tokens`, `compaction_max_output_tokens`,
 `cache_lifetime_overrides`, `pin_notify`,
 `database_warning_mb`, `stall_threshold_ms`, `true_last_reported` and `model_labels`. Each other setting is a harness setting. A harness
 has a harness setting only when its descriptor lists it. Each harness reads
 only its own settings. TASK-255 removed the pipeline and code harnesses
 with their settings. The table `code_settings_backup` keeps the last values
 of the code harness.
+
+TASK-305 removed the general settings `anthropic_max_output_tokens` and
+`compaction_max_output_tokens`. They had no effect: a machine names the limit in
+its own request. The app ignores a stored value of them, and a change or a reset
+that names them. The other settings of the request still apply.
 
 The app reads the setting names of an old history entry as the names that
 took their values. A name of a removed setting names no setting. A restore
@@ -4810,8 +4814,6 @@ The settings (the plain names):
 | `price_overrides` | Prices in USD per million tokens, keyed by `"<price provider>:<model>"`, for example `"openai:gpt-6"`. Each value has `input`, and can have `output`, `cache_read`, `cache_write` and `cache_write_lifetimes`. `cache_write_lifetimes` maps a cache lifetime to its cache-write rate, for example `{"12h": 5.0}`. An override wins over the other price sources. |
 | `genai_prices_auto_update` | `true` lets genai-prices fetch its newest price data from GitHub once an hour. The model catalogue then lists a new OpenAI model without an app release. The default is `true`. |
 | `openrouter_anthropic_first_party` | `true` sends each OpenRouter call of an `anthropic/*` model to the first-party Anthropic API only (OpenRouter provider routing: order `["anthropic"]`, `allow_fallbacks` `false`). OpenRouter then uses no other upstream provider, such as Amazon Bedrock or Google Vertex. When the Anthropic API is not available, the call fails. `false` lets OpenRouter select the upstream. A change applies from the next turn of each agent, without a restart. A turn in progress keeps the old routing. Other models and the OpenAI provider get no routing. The default is `true`. |
-| `anthropic_max_output_tokens` | The output token limit (`max_tokens`) of each request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. The meter reserves the same number of output tokens for the request. Thinking tokens count against the limit, so a low value can cut a reply after a long thought (`stop_reason` `max_tokens`). A value above the maximum output of the model is cut to that maximum, in the request and in the reservation. A model with no known maximum (Claude 3, Claude 4.0 and 4.1) gets the Pydantic AI default instead (4,096 without thinking). A model with extended thinking (no adaptive thinking) gets at least its thinking budget plus 4,096, because the API refuses a limit that is not above the budget. A change applies to each chat model that the app builds after it, normally from the next turn. Other providers do not get the setting. The default is `32000`. |
-| `compaction_max_output_tokens` | The output token limit (`max_tokens`) of each on-demand compaction request of a chat model of the provider `anthropic` (TASK-195): 1,024 to 128,000. It replaces `anthropic_max_output_tokens` for that request, and the meter reserves it. The summary and the thinking of the model must fit in it: a summary that the limit cuts fails the compaction. The default is `16000`. |
 | `cache_lifetime_overrides` | Entries of the **lifetime table**, keyed by `"<provider>:<model>"`. The table says which prompt cache lifetimes a model supports, and what a cache write costs for each lifetime. The meter reads it for the price of a cache write. Each value is `{"form": ..., "lifetimes": {<lifetime>: <write multiplier>}, "default": <lifetime> or null, "default_needs_markers": true or false}`. A lifetime is `in_memory`, `5m`, `30m`, `1h`, `12h` or `24h`. The form must suit the provider, and each lifetime and the default must suit the form. An entry adds a model or replaces a built-in entry. An entry with no lifetimes removes the lifetimes of a model. |
 | `allowed_models` | The models that agents may use (TASK-109): a list of at most 200 patterns of `"<provider>/<model>"`, for example `"*"` (each model, the default), `"openai/*"` or `"openrouter/anthropic/claude-*"`. A pattern with no `/` must start with `*`, for example `"*claude*"`: `"claude-*"` can never match, because each model starts with its provider. A save changes an empty list to `["*"]` (TASK-231.5). `*` matches any text, also `/`; `?` matches one character; the match is case sensitive. The list has no price limits: the installation daily budget limits cost. A model call that the app charges to an agent with a model out of the list fails before it reaches the provider. `null` allows each model (the default `["*"]`). The default allows the free variants of OpenRouter (model IDs that end in `:free`). Their providers can log the prompts or train on them, so the operator can narrow the list to keep home data from them. |
 | `pin_notify` | Who gets a notice of a new pin (TASK-158, see "Pin notice settings"). Only the operator changes it. The default is `{"users": [], "services": []}`: no notice. |

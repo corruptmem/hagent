@@ -13,8 +13,6 @@ export const GENERAL_SETTINGS = [
   "price_overrides",
   "genai_prices_auto_update",
   "openrouter_anthropic_first_party",
-  "anthropic_max_output_tokens",
-  "compaction_max_output_tokens",
   "cache_lifetime_overrides",
   "pin_notify",
   "database_warning_mb",
@@ -27,8 +25,6 @@ export const GENERAL_SETTINGS = [
  * stay settings of the API and of the app options. */
 export const SETTINGS_WITHOUT_UI = [
   "openrouter_anthropic_first_party",
-  "anthropic_max_output_tokens",
-  "compaction_max_output_tokens",
   "cache_lifetime_overrides",
 ];
 

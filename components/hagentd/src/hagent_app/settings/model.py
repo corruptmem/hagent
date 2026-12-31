@@ -125,8 +125,6 @@ GENERAL_SETTINGS = (
     "price_overrides",
     "genai_prices_auto_update",
     "openrouter_anthropic_first_party",
-    "anthropic_max_output_tokens",
-    "compaction_max_output_tokens",
     "cache_lifetime_overrides",
     "pin_notify",
     "database_warning_mb",
@@ -137,6 +135,10 @@ GENERAL_SETTINGS = (
     # TASK-223: the operator tier and note of each model.
     "model_labels",
 )
+# General settings that an earlier version had, and that had no effect
+# (TASK-305). A change and a reset ignore them, so that an old request still
+# works. ``SettingsService.load`` ignores each unknown stored name.
+REMOVED_SETTINGS = ("anthropic_max_output_tokens", "compaction_max_output_tokens")
 # The settings that an agent cannot change, also with the manage group
 # (TASK-109): the backstops of the operator. A harness setting is named
 # without its kind.
@@ -199,9 +201,6 @@ def operator_only(name: str) -> bool:
 
 
 Usd = Annotated[float, Field(ge=0, le=10000, allow_inf_nan=False)]
-# TASK-195: an output token limit (``max_tokens``) of a request. Claude
-# models give at most 128,000 output tokens.
-OutputTokens = Annotated[int, Field(ge=1024, le=128_000)]
 Rate = Annotated[float, Field(ge=0, le=100000, allow_inf_nan=False)]
 Multiplier = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
 
@@ -338,10 +337,6 @@ class GeneralPatch(_Strict):
     # TASK-198: send the OpenRouter calls of anthropic/* models to the
     # first-party Anthropic upstream only.
     openrouter_anthropic_first_party: bool | None = None
-    # TASK-195: the ``max_tokens`` of the requests of a direct Anthropic
-    # chat model, and of its on-demand compaction requests.
-    anthropic_max_output_tokens: OutputTokens | None = None
-    compaction_max_output_tokens: OutputTokens | None = None
     cache_lifetime_overrides: dict[str, CacheLifetimeEntry] | None = None
     # TASK-158: the targets of the pin notices. ``None``: no notice.
     pin_notify: PinNotifySettings | None = None
@@ -503,7 +498,8 @@ def parse_patch(body: Any, *, image_origins: Collection[str] = ()) -> SettingsPa
 
     A scoped name must name a registered harness and one of its harness
     settings (``HarnessDescriptor.setting_names``). Any other name is an
-    error, like an extra field. ``image_origins`` is the option of the machine
+    error, like an extra field, but a name of ``REMOVED_SETTINGS`` has no
+    effect. ``image_origins`` is the option of the machine
     harness with this name.
     """
     if not isinstance(body, Mapping):
@@ -513,6 +509,8 @@ def parse_patch(body: Any, *, image_origins: Collection[str] = ()) -> SettingsPa
     by_kind: dict[str, dict[str, Any]] = {}
     details: list[dict[str, Any]] = []
     for name, value in body.items():
+        if name in REMOVED_SETTINGS:
+            continue
         kind, setting = split_name(str(name))
         if kind is None:
             general[setting] = value

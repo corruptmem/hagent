@@ -89,8 +89,8 @@ class ProvidersConfig:
       puts into the request (``output_limits.py``).
     - ``anthropic_max_output_tokens``, ``compaction_max_output_tokens`` and
       ``default_cache_lifetime``: no part of the app reads them. A machine
-      names these values in its own requests. They stay, so that a stored
-      option or setting still loads.
+      names these values in its own requests. The fields stay, so that an old
+      ``options.json`` still loads.
     - ``chat_read_timeout_seconds``: the longest wait for the next chunk of
       a streamed chat request (TASK-76). The connect timeout is 10 s. The default
       is 120 s. A value above ``chat_request_timeout_seconds`` is cut to
@@ -116,8 +116,7 @@ class ProvidersConfig:
 
     The settings store (task-20) replaces the budgets, the price overrides,
     the decision models, ``genai_prices_auto_update``,
-    ``openrouter_anthropic_first_party``, the two Anthropic output limits
-    and the cache lifetime settings with
+    ``openrouter_anthropic_first_party`` and the cache lifetime entries with
     the values that the user sets in the management UI.
     """
 
@@ -132,8 +131,8 @@ class ProvidersConfig:
     installation_daily_budget_usd: float = 5.00
     unknown_price_reserve_usd: float | None = None
     chat_max_output_tokens: int = 4096
-    anthropic_max_output_tokens: int = 32_000
-    compaction_max_output_tokens: int = 16_000
+    anthropic_max_output_tokens: int | None = None
+    compaction_max_output_tokens: int | None = None
     chat_read_timeout_seconds: float = 120.0
     chat_request_timeout_seconds: float = 900.0
     drift_warn_ratio: float = 0.05

@@ -26,6 +26,7 @@ from hagent_app.settings.model import (
     GENERAL_SETTINGS,
     MODEL_LABEL_SUGGESTIONS,
     OPERATOR,
+    REMOVED_SETTINGS,
     Actor,
     HistoryEntry,
     SettingsPatchError,
@@ -145,8 +146,6 @@ def setting_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "price_overrides": dict(base.price_overrides),
         "genai_prices_auto_update": base.genai_prices_auto_update,
         "openrouter_anthropic_first_party": base.openrouter_anthropic_first_party,
-        "anthropic_max_output_tokens": base.anthropic_max_output_tokens,
-        "compaction_max_output_tokens": base.compaction_max_output_tokens,
         "cache_lifetime_overrides": dict(base.cache_lifetime_overrides),
         "pin_notify": {"users": [], "services": []},
         "database_warning_mb": DEFAULT_DATABASE_WARNING_MB,
@@ -282,6 +281,9 @@ class SettingsApi:
             )
         names = raw.get("settings")
         known = setting_names()
+        if isinstance(names, list):
+            # An old client can name a removed setting. An empty list resets nothing.
+            names = [n for n in names if n not in REMOVED_SETTINGS]
         if names is not None and (
             not isinstance(names, list)
             or not all(isinstance(n, str) and n in known for n in names)
