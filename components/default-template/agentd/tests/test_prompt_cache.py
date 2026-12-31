@@ -283,3 +283,22 @@ async def test_a_history_of_an_older_image_goes_on(settings: Settings) -> None:
     path.write_text(json.dumps(saved))
     first, _ = await chat.turn()
     assert _read(first) > 0
+
+
+async def test_the_meter_of_an_invocation_has_the_price_of_its_cache(
+    settings: Settings,
+) -> None:
+    """An invocation writes only short entries to the cache, also with the setting 1h.
+    They cost 1.25 times the input, not 2 times."""
+    chat = Chat(replace(settings, cache="1h"))
+    key = chat.fake.facts["chat_model"]["key"]
+    price = {"input": 1000, "output": 1000, "cache_read": 100, "cache_write": 1250}
+    row = {"key": key, "callable": True, "problem": None, "price": price}
+    chat.fake.facts["allowed_models"] = [row]
+    first, _ = await chat.turn("invocation")
+    written = first["cache_creation_input_tokens"]
+    assert written > 0
+    assert first["cache_creation"]["ephemeral_1h_input_tokens"] == 0
+    tokens = first["input_tokens"] + 20
+    cost = (1000 * tokens + 1250 * written) / 1e6
+    assert f"cost of this turn: {cost:.4f} USD" in chat.provider.meters[-1]

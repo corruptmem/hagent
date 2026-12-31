@@ -64,6 +64,7 @@ AGENT = {
             "trace",
             "turns",
             "waits",
+            "workfile",
             "worker",
         )
     ),

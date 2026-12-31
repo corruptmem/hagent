@@ -76,9 +76,10 @@ def _usd(value: object) -> str:
 class Meter:
     """The facts of one run. ``cost`` gives the cost of the turn so far. ``budget`` asks
     the app for the budget, and ``first`` is the one that the run just read. ``notes``
-    has lines that the next call shows one time. ``mark`` is the mark of the prompt
-    cache, and a model with no such mark drops it. ``last`` is the usage of the last
-    call."""
+    has lines that the next call with an answer shows one time. ``mark`` is the mark of
+    the prompt cache, and a model with no such mark drops it. ``last`` is the usage of
+    the last call, or ``None`` when the provider did not tell it. ``called`` is false
+    before the first call: the saved history has the last one then."""
 
     turn: str
     started: datetime
@@ -90,6 +91,15 @@ class Meter:
     notes: list[str] = field(default_factory=list)
     mark: CachePoint | None = None
     last: RequestUsage | None = None
+    called: bool = False
+    shown: int = 0
+
+    def ended(self, usage: RequestUsage | None, *, answered: bool) -> None:
+        """A call ended. ``usage`` is what the provider told, or ``None``."""
+        self.last, self.called = usage, True
+        if answered:
+            del self.notes[: self.shown]
+        self.shown = 0
 
     async def add(self, messages: list[ModelMessage]) -> list[ModelMessage]:
         """``messages`` with the meter at their end. The given ones do not change."""
@@ -114,15 +124,16 @@ class Meter:
             f"last call: {self._last(messages)}",
             *self.notes,
         ]
-        self.notes.clear()
+        self.shown = len(self.notes)
         return "\n".join(["<meter>", *lines, "</meter>"])
 
     def _last(self, messages: Sequence[ModelMessage]) -> str:
         """The input of the last call. For the first call of a turn, the saved history
         has it."""
-        usage = self.last or next(
-            (m.usage for m in reversed(messages) if isinstance(m, ModelResponse)), None
-        )
+        usage = self.last
+        if not self.called:
+            old = (m.usage for m in reversed(messages) if isinstance(m, ModelResponse))
+            usage = next(old, None)
         if usage is None or not usage.input_tokens:
             return UNKNOWN
         return (

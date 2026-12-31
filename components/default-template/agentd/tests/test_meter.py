@@ -8,6 +8,7 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fake_channel import FakeChannel
@@ -23,7 +24,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo
 from pydantic_ai.usage import RequestUsage
-from test_agent import _do, _returned
+from test_agent import FakeModel, _do, _returned
 from test_context import settings as settings  # noqa: PLC0414 - a fixture
 from test_models import ANTHROPIC, OPENAI, OPENROUTER, _models, _turn
 
@@ -32,6 +33,7 @@ from agent_cli.channel import ChannelUnavailableError
 from agent_cli.history import History
 from agent_cli.meter import RULE, UNKNOWN, Meter, context_window
 from agent_cli.settings import Settings
+from agent_cli.spending import MeteredModel, Price, Used, _Call
 
 START = datetime(2026, 12, 31, 10, 0, 2, tzinfo=UTC)
 
@@ -93,7 +95,8 @@ async def test_the_meter_has_each_value() -> None:
     assert found["last call"] == "30000 tokens of input, 28000 of them cached"
     assert 100 <= int(found["messages"].split()[1]) < 200
     assert found["context edit"] == "used"
-    # A note comes one time.
+    # A note goes when a model answered.
+    meter.ended(usage, answered=True)
     assert "context edit" not in _text(await meter.add(messages))
 
 
@@ -186,3 +189,47 @@ def test_the_mark_stands_before_the_meter() -> None:
     assert isinstance(part, UserPromptPart)
     assert part.content[0] == CachePoint(ttl="1h")
     assert _text(sent).startswith("<meter>")
+
+
+async def test_a_call_with_no_usage_makes_the_last_call_and_the_cost_unknown() -> None:
+    """The numbers of an earlier call must not come again. The sum for the limit keeps
+    the estimate."""
+    used = Used()
+    meter = _meter()
+    meter.cost = lambda: used.known_usd
+    model = MeteredModel(
+        FakeModel(lambda *_: "ok").make("k"),
+        "k",
+        Price(10, 1, 12.5, 10),
+        Mock(limit=None),
+        used,
+        max_requests=9,
+        meter=meter,
+    )
+    known = RequestUsage(input_tokens=1000, cache_read_tokens=500)
+    for usage, last in ((known, "1000 tokens of input"), (RequestUsage(), UNKNOWN)):
+        reply = ModelResponse(parts=[TextPart("ok")], usage=usage)
+        messages: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart("Hi")]),
+            ModelResponse(parts=[TextPart("ok")], usage=known),
+        ]
+        model._count(messages, _Call(response=reply, whole=True), 1)
+        found = _fields(_text(await meter.add(messages)))
+        assert found["last call"].startswith(last)
+    assert found["cost of this turn"] == "unknown USD"
+    assert used.cost_usd is not None
+    assert used.cost_usd > 0.0055
+
+
+async def test_a_note_stays_until_a_call_has_an_answer() -> None:
+    meter = _meter()
+    meter.notes.append("context edit: refused")
+    for _ in range(2):
+        assert "context edit" in _text(await meter.add([]))
+    meter.ended(None, answered=False)
+    assert "context edit" in _text(await meter.add([]))
+    meter.notes.append("context edit: new")
+    meter.ended(None, answered=True)
+    text = _text(await meter.add([]))
+    assert "refused" not in text
+    assert "context edit: new" in text
