@@ -119,8 +119,7 @@ no file, the service uses the scripted model. A change of the file applies at th
 start, so run `update`. `status` shows the models of this start.
 
 - **The models.** An agent can use only the models that the settings name. A new agent
-  gets the default of the app, `openai/gpt-5-mini`, when the list has it, in each place of
-  the list. Else it gets the first model of the list. The default list is
+  gets the first model that the list names. The default list is
   `openrouter/meta/muse-ember-1.1` and `openai/gpt-6-luna`, so a new agent gets the first
   one. To name others, set `HAGENT_PLAYGROUND_MODELS` for `install`, or
   change `models` in the settings of the service.

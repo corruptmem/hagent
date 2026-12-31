@@ -330,7 +330,9 @@ async def test_permissions_show_the_same_models_as_the_channel(
         "price": relay.price(MODEL),
     }
     allowed.append("openai/*")
-    assert relay.allowed_keys("machine")[0] == OTHER
+    assert relay.allowed_keys("machine")[0] == ember
+    allowed[:] = [ember, "openai/*"]
+    assert relay.allowed_keys("machine")[0] == luna
     assert relay.allowed_keys("machine", MODEL)[0] == MODEL
     assert "anthropic/unlisted" not in relay.allowed_keys(
         "machine", "anthropic/unlisted"

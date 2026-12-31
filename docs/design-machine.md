@@ -1666,7 +1666,7 @@ budget day from the meter (TASK-210.4).
   not answer, each value is `null`: the app does not know the limits then.
 - `allowed_models` gives each permitted model key once. The previous
   choice of an existing machine comes first if permitted. Next comes
-  `openai/gpt-5-mini` if permitted, then literal entries in setting order,
+  `openai/gpt-6-luna` if a pattern permits it, then literal entries in setting order,
   then catalogue matches. A literal entry can name a model outside the
   catalogue. No row contains a pattern.
 - `callable` is true when the relay knows the model, the provider has a
