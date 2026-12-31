@@ -439,7 +439,6 @@ class MachineComponent:
         self.limit_check.config = config
         self._db = ctx.db
         self._reader = AgentReader(ctx.db)
-        self._metadata = Metadata(ctx.db, self._reader, self._skills, self._daily_usd)
         self._incus = IncusClient(config)
         self.machines = Machines(config, self._incus)
         self.machines.gate = self.gate
@@ -450,6 +449,13 @@ class MachineComponent:
             ctx.db, self._incus, data_dir / WORK_DIR, origins=config.image_origins
         )
         await self.images.load()
+        self._metadata = Metadata(
+            ctx.db,
+            self._reader,
+            self._skills,
+            self._daily_usd,
+            self.images.manifest_of,
+        )
         self.restores = MachineRestores(
             self._incus, data_dir / RESTORE_DIR, Path(config.pool_dir)
         )

@@ -162,6 +162,8 @@ HARNESS_FIELDS = frozenset(
         "machine.provider_tools",
         # TASK-241.7: the remotes of the repositories of a machine agent.
         "machine.repos",
+        # TASK-297.1: the skills and the settings of the template.
+        "machine.template",
     }
 )
 
