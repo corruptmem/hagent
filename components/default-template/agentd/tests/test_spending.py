@@ -12,7 +12,7 @@ import pytest
 from fake_channel import FakeChannel
 from fake_provider import Provider
 from folders import main_folder, main_turns
-from pydantic_ai import ModelHTTPError
+from pydantic_ai import ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -395,3 +395,22 @@ def _in(seconds: float) -> str:
 def _read(fake: FakeChannel, item: str) -> Item:
     (found,) = [i for i in fake.channel().read() if i.id == item]
     return found
+
+
+async def test_the_quick_check_of_a_room_counts_too(settings: Settings) -> None:
+    fake = _priced()
+    small_model = "openai/gpt-5-nano"
+    row = {"key": small_model, "callable": True, "problem": None}
+    fake.facts["allowed_models"].append({**row, "price": PRICE})
+    fake.members = [{"kind": "agent", "id": fake.facts["agent_id"], "name": "Me"}]
+    for text in ("Old", "The heating is off."):
+        fake.write("room-1", {"kind": "person", "id": "p", "name": "Ada"}, text)
+    item = fake.news(2, 2)
+    small = replace(settings, max_requests=1, small_model=small_model)
+    model = FakeModel(lambda *_: "yes")
+    turns = main_turns(small, fake.channel(), model.make)
+    with pytest.raises(UsageLimitExceeded):
+        await turns.chat(_read(fake, item), reply=False)
+    assert len(model.seen) == 1
+    end = _steps(_turns(settings)[0])[-1]
+    assert end["cost_usd"] > 0

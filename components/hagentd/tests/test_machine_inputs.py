@@ -408,3 +408,32 @@ async def test_a_new_unit_drops_the_number_that_a_person_set(
     # One link form has the new unit and no old value.
     [sent] = await env.inputs.link_inputs(agent.id)
     assert (sent["unit"], sent["value"], sent["user_id"]) == (new, initial, None)
+
+
+HEAT = {
+    "name": "Heat",
+    "platform": "number",
+    "device_class": "temperature",
+    "unit": "°C",
+    "min": 0,
+    "max": 200,
+}
+
+
+@pytest.mark.parametrize("sent", ["°C", None], ids=["old unit", "no unit"])
+async def test_a_late_number_in_another_unit_is_refused(
+    env: Env, sent: str | None
+) -> None:
+    agent = await env.machine_agent()
+    await _put(env, agent.id, "it", HEAT)
+    await _change(env, agent.id, "it", 20)
+    assert len(await _waiting(env, agent.id, 1)) == 1
+    await env.read(agent.id)
+    await _put(env, agent.id, "it", {**HEAT, "unit": "°F"})
+    with pytest.raises(StoreError) as refused:
+        await _change(env, agent.id, "it", 20, unit=(sent,))
+    assert refused.value.code == "unit_changed"
+    assert "°F" in refused.value.message
+    [row] = await env.inputs.rows(agent.id)
+    assert (row.value, row.value_at) == (None, None)
+    assert await env.read(agent.id) == []

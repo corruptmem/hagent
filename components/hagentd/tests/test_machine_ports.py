@@ -27,6 +27,7 @@ from hagent_app.ingress.client import Clients, parse_networks
 from hagent_app.ingress.origin import (
     API_PREFIX,
     UiHosts,
+    origin_ports,
 )
 from hagent_app.link.component import LinkComponent
 from hagent_app.machine import origins as origins_module
@@ -42,6 +43,7 @@ from hagent_app.machine.origins import admission
 from helpers.wait import polls
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
+from yarl import URL
 
 CONFIG = MachineConfig()
 HOSTILE = {
@@ -826,3 +828,44 @@ async def test_a_browser_navigation_cannot_call_a_webhook(
         response = await main.get(url, headers=headers)
         assert response.status == 200, headers
     assert len(upstream.requests) == 2
+
+
+async def test_the_egress_proxy_protects_each_port_of_hagent(env: Env) -> None:
+    """A reverse proxy in front of hagent listens on the port of a UI origin.
+    The machine must not reach it through the egress proxy."""
+    assert origin_ports(["https://a.example", "http://b.example:81"]) == {443, 81}
+    config = env.machine._machines().config
+    assert env.machine.egress is not None
+    protected = env.machine.egress.protected
+    for port in (8443, 80, 8099, config.origin_port_first, config.origin_port_last):
+        assert port in protected, port
+    assert 443 not in protected
+
+
+async def test_a_ui_port_is_no_webhook(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any]
+) -> None:
+    agent = await env.machine_agent()
+    status, _ = await env.call(
+        agent.id, "PUT", "/ports/hook", {"port": upstream.port, "mode": "ui"}
+    )
+    assert status == 201
+    for method in ("GET", "POST"):
+        response = await main.request(method, f"/hooks/{agent.id}/hook/")
+        assert response.status == 404, method
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize(
+    "tail", ["in%2F..%2Fx", "in%2fx", "in%5C..%5Cx", "in/%2e%2e/x", "in\\x"]
+)
+async def test_an_encoded_separator_is_not_found(
+    env: Env, upstream: Upstream, main: TestClient[Any, Any], tail: str
+) -> None:
+    agent = await env.machine_agent()
+    seen = await _hook(env, agent, upstream)
+    await _opt_in(main, agent, seen)
+    url = URL(f"{main.make_url('/')}hooks/{agent.id}/hook/{tail}", encoded=True)
+    async with aiohttp.ClientSession() as session, session.post(url, data=b"{}") as r:
+        assert r.status == 404, tail
+    assert upstream.requests == []

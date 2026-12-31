@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hagent_app.agents.definition import AgentDefinition
+from hagent_app.agents.definition import AgentDefinition, HATools
 from hagent_app.tools import scope as new
 from hagent_app.tools.registry import RegistryUnavailableError
 from helpers.agents import definition
@@ -163,3 +163,24 @@ async def test_exceptions_on_service_references(tmp_path: Path) -> None:
             )
             assert result.error_code == "out_of_scope"
         assert not h.ha.commands_of("call_service")
+
+
+def test_an_old_definition_gets_no_wider_access() -> None:
+    """TASK-248.1: an old output of a read agent opens no other entity, no
+    listed service and no indirect domain."""
+
+    def ha(old: dict[str, Any], *outputs: str) -> HATools:
+        data = definition(tools={"ha": old}, outputs=list(outputs))
+        return AgentDefinition.model_validate_json(json.dumps(data)).tools.ha
+
+    old = {"level": "read", "scope": {"entities": ["light.hall"]}}
+    read = ha({**old, "services": ["lock.open"]}, "light.lounge", "scene.night")
+    assert read.control.entities == ("light.lounge",)
+    assert sorted(read.read.entities) == ["light.hall", "scene.night"]
+    assert read.services.allow == ()
+    control = ha({**old, "level": "control", "services": ["light.turn_on"]})
+    assert (control.services.any_, control.services.allow) == (
+        False,
+        ("light.turn_on",),
+    )
+    assert not control.admin

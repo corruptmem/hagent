@@ -364,6 +364,24 @@ describe("haAccess", () => {
     );
   });
 
+  it("adds all entities with Read or Control in its own scope (TASK-246)", () => {
+    const d = def("control", { entities: ["light.hall"] }, [], [], {
+      outputs: [],
+    });
+    const read = addAll(d, "read");
+    expect(read.tools.ha.read).toEqual({ ...EMPTY, all: true });
+    expect(read.tools.ha.control.entities).toEqual(["light.hall"]);
+    const control = addAll(d, "control");
+    expect(control.tools.ha.control).toEqual({ ...EMPTY, all: true });
+    expect(() => addAll(control, "read")).toThrow(AccessError);
+    const effect = removalEffect(
+      read,
+      removeTarget(read, { kind: "all", name: "" }),
+      { kind: "all" },
+    );
+    expect(effect).toMatch(/loses the access to all entities/);
+  });
+
   it("refuses each HA change for admin", () => {
     const d = def("admin", {}, [], [], { outputs: [] });
     for (const row of haRows(d, REG)) {

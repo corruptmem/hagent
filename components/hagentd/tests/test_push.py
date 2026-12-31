@@ -8,6 +8,7 @@ import logging
 import sqlite3
 import stat
 import tarfile
+import time
 from collections.abc import AsyncIterator, Collection, Sequence
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from hagent_app.backup.export import export
 from hagent_app.common.people import Person
 from hagent_app.login.component import SESSION_COOKIE
+from hagent_app.login.sessions import IDLE_SECONDS, key_of
 from hagent_app.pins.notify import NoticeSender, PinNotice, PinTargets, Receiver
 from hagent_app.pins.phones import Delivery, PhoneMessage
 from hagent_app.push import PushComponent
@@ -614,3 +616,16 @@ def test_the_key_file_is_private(tmp_path: Path) -> None:
     assert load_or_create_key(tmp_path).public == key.public
     path.write_text("not a key")
     assert load_or_create_key(tmp_path).public != key.public
+
+
+async def test_an_expired_session_gets_no_notice_before_the_sweep(
+    env: Env, push: FakePushService
+) -> None:
+    browser = await _browser(env, ANN)
+    await _turn_on(browser, push, "phone")
+    assert env.login.sessions is not None
+    session = env.login.sessions._by_key[key_of(browser.cookies[SESSION_COOKIE])]
+    session.seen_at = time.time() - IDLE_SECONDS - 1
+    assert await _rows(env) == 1
+    assert await _send(env, {ANN.id}) == frozenset()
+    assert push.sent == []

@@ -488,3 +488,15 @@ async def test_stop_fails_running_and_keeps_queued(env: Env) -> None:
 
 
 # ------------------------------------------- AC6: records, cost and retries
+
+
+async def test_turned_off_and_unknown_agents_are_refused(env: Env) -> None:
+    agent = await env.agent()
+    await env.h.agents.set_enabled(agent.id, False)
+    off = await env.router.invoke(req(agent))
+    assert off.status == "error"
+    assert off.error_code == "agent_off"
+    assert (await env.row(off.invocation_id))["status"] == "error"
+    unknown = await env.router.invoke(InvocationRequest("f" * 32, "invoke"))
+    assert unknown.error_code == "agent_not_found"
+    assert env.turns.calls == []

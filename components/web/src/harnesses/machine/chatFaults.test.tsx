@@ -231,6 +231,36 @@ describe("a send of the chat", () => {
     expect(later).not.toBe(first);
   });
 
+  it("keeps the ID and the files of a lost answer across a reload", async () => {
+    const { calls } = app();
+    const view = await open();
+    await userEvent.upload(
+      screen.getByTestId("attach-input"),
+      new File(["png"], "hall.png", { type: "image/png" }),
+    );
+    await screen.findByRole("button", { name: "Remove hall.png" });
+    const release = hold(chatPost);
+    await userEvent.type(box(), "Look at this{Enter}");
+    await release(true);
+    await waitFor(() => {
+      expect(box()).toHaveValue("Look at this");
+    });
+    view.unmount();
+    await open();
+    expect(box()).toHaveValue("Look at this");
+    expect(
+      screen.getByRole("button", { name: "Remove hall.png" }),
+    ).toBeVisible();
+    await userEvent.type(box(), "{Enter}");
+    await release();
+    await waitFor(() => {
+      expect(posts(calls)).toHaveLength(2);
+    });
+    const [first, again] = sent(calls);
+    expect(again).toEqual(first);
+    expect(again?.attachments).toEqual(["file-1"]);
+  });
+
   it("forgets the ID of a message that the operator removed", async () => {
     const { calls } = app();
     await open();

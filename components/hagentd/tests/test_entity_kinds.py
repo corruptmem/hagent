@@ -772,3 +772,14 @@ async def test_each_option_reaches_the_agent_and_the_link(
     assert {k: sent.get(k) for k in want} == want
     [device] = await env.machine.outputs.link_devices(agent.id)
     assert {k: device.get(k) for k in FULL_DEVICE} == FULL_DEVICE
+
+
+async def test_a_password_has_no_first_value(env: Env) -> None:
+    """The spec is not secret: the management API shows it."""
+    agent = await env.machine_agent()
+    spec = {"name": "Code", "platform": "text", "initial": "first-secret"}
+    body = {**spec, "mode": "password"}
+    assert (await env.call(agent.id, "PUT", "/inputs/code", body))[0] == 400
+    # A text with a first value cannot become a password with it either.
+    assert (await env.call(agent.id, "PUT", "/inputs/code", spec))[0] == 201
+    assert (await env.call(agent.id, "PUT", "/inputs/code", body))[0] == 400

@@ -583,3 +583,18 @@ async def test_a_foreign_home_assistant_gets_one_question_and_no_secret(
         assert (method, path, body) == ("GET", "/local/playground.txt", b"")
         assert set(headers) == {"Host", "Accept-Encoding"}
         assert PROOF not in path
+
+
+def test_the_way_out_leads_only_to_the_providers() -> None:
+    for host in way_out.HOSTS:
+        line = f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode()
+        assert way_out.permitted(line) == host
+    for line in (
+        b"CONNECT homeassistant.lan:8123 HTTP/1.1",
+        b"CONNECT 192.0.2.5:443 HTTP/1.1",
+        b"CONNECT api.openai.com:80 HTTP/1.1",
+        b"CONNECT api.openai.com.example.com:443 HTTP/1.1",
+        b"CONNECT example.com:443 HTTP/1.1 api.openai.com:443",
+        b"GET http://api.openai.com/ HTTP/1.1",
+    ):
+        assert way_out.permitted(line) is None

@@ -14,12 +14,14 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+import aiohttp
 import pytest
 from aiohttp import web
 from hagent_app.agents import Agent, AgentDefinition
 from helpers.wait import WAIT_SECONDS, polls, wait_until
 from test_machine_chat import Env
 from test_machine_chat import env as env  # noqa: PLC0414 - the fixture
+from yarl import URL
 
 CARD = {
     "name": "Receiver",
@@ -387,3 +389,22 @@ async def test_a_link_that_ends_while_the_body_comes(
     assert a2a_port.requests == []
     assert await env.db("SELECT id FROM invocations WHERE source = 'peer'") == []
     assert await env.db("SELECT id FROM machine_port_calls") == []
+
+
+@pytest.mark.parametrize("task", ["..", ".", "%2e%2e", "%2E"])
+async def test_a_dot_task_id_reaches_no_port(
+    env: Env, a2a_port: Port, task: str
+) -> None:
+    sender, receiver = await _pair(env, port=a2a_port.port)
+    connector = aiohttp.UnixConnector(path=str(env.sock(sender.id)))
+    for tail in (f"tasks/{task}", f"tasks/{task}:cancel"):
+        url = URL(f"http://127.0.0.1:3180/a2a/{receiver.id}/{tail}", encoded=True)
+        method = "POST" if tail.endswith(":cancel") else "GET"
+        async with (
+            aiohttp.ClientSession(connector=connector, connector_owner=False) as s,
+            s.request(method, url) as response,
+        ):
+            assert response.status == 400, tail
+            assert _code(await response.json(content_type=None)) == "not_supported"
+    await connector.close()
+    assert _card_requests(a2a_port) == []

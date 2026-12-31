@@ -18,6 +18,7 @@ management API (``test_machine_requests.py`` has the fixture). The rules:
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 from hagent_app.agents import Agent
@@ -372,3 +373,51 @@ async def test_an_undo_of_an_old_level_rise_moves_control_back(env: Env) -> None
     assert env.ha_calls() == []
     # The read access of V-1 stays.
     assert (await env.call(agent, "GET", "/ha/api/states/lock.front"))[0] == 200
+
+
+async def test_an_undo_keeps_the_access_of_a_later_grant(env: Env) -> None:
+    """Review I1: request B controls ``light.lounge``. The operator gave
+    it through the domain of request A, so B named only the entity. The
+    undo of A keeps the domain and says why."""
+    agent = await env.agent(KITCHEN)
+    first = await env.ask(agent, level="control", control={"domains": ["light"]})
+    assert (await env.decide(agent, first, "approve"))[0] == 200
+    # The operator moves the domain out of control for a moment, so that B
+    # asks for the entity.
+    await _edit(env, agent, "control", domains=[])
+    second = await env.ask(
+        agent, level="control", control={"entities": ["light.lounge"]}
+    )
+    await _edit(env, agent, "control", domains=["light"])
+    assert (await env.decide(agent, second, "approve"))[0] == 200
+    assert await env.turn_on(agent, "light.lounge") == 200
+
+    status, done = await _undo(env, agent, first)
+    assert status == 200, done
+    (last,) = done["undos"]
+    assert last["taken_back"] == []
+    assert last["kept"] == [
+        {
+            "part": "light.*",
+            "reason": "it was removed in version 3 and added again later",
+        }
+    ]
+    assert await env.turn_on(agent, "light.lounge") == 200
+
+
+async def test_an_undo_of_a_grant_after_the_expiry_revokes_it(env: Env) -> None:
+    """The scope goes back also after the expiry. The request cannot open
+    again, so its state is ``revoked``."""
+    agent = await env.agent(KITCHEN)
+    found = await env.ask(agent, level="control", control={"entities": ["light.hall"]})
+    assert (await env.decide(agent, found, "approve"))[0] == 200
+    env.clock.shift = timedelta(days=7, seconds=1)
+    status, done = await _undo(env, agent, found)
+    assert (status, done["state"]) == (200, "revoked")
+    assert done["decision"]["granted"]["control"]["entities"] == ["light.hall"]
+    assert done["undos"][0]["taken_back"] == ["light.hall"]
+    assert await _open_pins(env) == 0
+    env.h.ha.commands.clear()
+    assert await env.turn_on(agent, "light.hall") == 403
+    assert env.ha_calls() == []
+    assert (await _undo(env, agent, found))[0] == 409

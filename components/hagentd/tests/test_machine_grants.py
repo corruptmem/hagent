@@ -607,3 +607,42 @@ def test_approval_cannot_override_an_exception(path: str) -> None:
     asked = _access(path, **{path: {"entities": ["light.hall"]}})
     with pytest.raises(DefinitionInvalidError, match="cannot give access"):
         grants.merge(asked, asked, current, 1, _view())
+
+
+@pytest.mark.parametrize("new", [{"entities": ["lock.front"]}, {"domains": ["lock"]}])
+def test_a_refused_service_never_opens_a_new_part_at_control(new: Any) -> None:
+    """The agent has control with ``any`` on. New control then comes with
+    each direct service of its domain, so a subset that refuses such a
+    service fails. A refused indirect service stays closed, and a refused
+    service of another domain opens nothing new: no problem."""
+    current = _def(tools__ha=_scope("control", entities=["light.kitchen"]))
+    asked = _access(
+        "control",
+        control=new,
+        services=["lock.lock", "light.turn_on", "script.turn_on"],
+    )
+    subset = grants.parse_subset(_ha("control", control=new), asked)
+    with pytest.raises(RequestError) as err:
+        grants.merge(asked, subset, current, 1, _view())
+    assert err.value.code == "bad_request"
+    assert "lock.lock" in err.value.message
+    subset = grants.parse_subset(
+        _ha("control", control=new, services=["lock.lock"]), asked
+    )
+    _, merged = grants.merge(asked, subset, current, 1, _view())
+    services = merged.tools.ha.services
+    assert not service_permitted(services, "script", "turn_on")
+    assert "light.turn_on" not in services.allow
+
+
+def test_a_subset_cannot_add_any() -> None:
+    asked = _access(read={"entities": ["light.hall"]}, services=["light.turn_on"])
+    subset = _ha(services={"any": True, "allow": ["light.turn_on"]})
+    assert _code(grants.parse_subset, subset, asked) == "bad_request"
+    asked = _access(
+        read={"entities": ["light.hall"]}, services={"any": True, "allow": []}
+    )
+    assert grants.parse_subset(subset | {"services": {"any": True}}, asked).any_
+    # An old subset with a level: the level goes.
+    old = _ha("control", read={"entities": ["light.hall"]})
+    assert grants.parse_subset(old, asked) == Access(grants.Targets(("light.hall",)))

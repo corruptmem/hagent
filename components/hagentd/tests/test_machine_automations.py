@@ -679,3 +679,43 @@ async def test_an_agent_asks_for_the_rights(home: Env) -> None:
     status, _ = await _undo(home, agent, done)
     assert status == 200
     assert (await home.current(agent)).definition.tools.ha.automations.empty
+
+
+async def test_run_of_some_automations_shows_only_these(home: Env) -> None:
+    agent = await _agent(home, RUN)
+    _, found = await home.call(agent, "GET", "/automations")
+    assert [a["entity_id"] for a in found["automations"]] == [NIGHT]
+    assert "config" not in found["automations"][0]
+
+
+async def test_a_change_that_the_card_cannot_show(
+    home: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = await _agent(home, PROPOSE)
+    base = {**CONFIG, "description": "Hello[U+200B]world"}
+    await home.h.ha.add_automation(NIGHT, "night1", base)
+    hidden = {**CONFIG, "description": "Hello\u200bworld"}
+    _, asked = await _edit(home, agent, hidden, base=digest(base))
+    path = f"/requests/{asked['id']}/content"
+    _, content = await home.manage(agent, "GET", path)
+    assert [d["text"] for d in content["diff"] if d["mark"] in "+-"] == [
+        "description: Hello[U+005B]U+200B]world",
+        "description: Hello[U+200B]world",
+    ]
+    monkeypatch.setattr(
+        "hagent_app.machine.automation_decisions.diff", lambda *_: [("@", "x")]
+    )
+    assert (await _approve(home, agent, asked))[0] == 409
+    assert writes(home) == []
+
+
+async def test_undo_puts_the_content_before_back(home: Env) -> None:
+    agent = await _agent(home, PROPOSE)
+    _, asked = await _edit(home, agent)
+    _, done = await _approve(home, agent, asked)
+    status, undone = await _undo(home, agent, done)
+    assert status == 200
+    assert undone["undos"][0]["taken_back"] == [f"the change of {NIGHT}"]
+    assert home.h.ha.automations["night1"] == {"id": "night1", **CONFIG}
+    # One undo for one decision.
+    assert (await _undo(home, agent, done))[0] == 409

@@ -367,3 +367,32 @@ def test_only_the_start_of_the_containers_gets_the_keys(
     assert seen.pop("up")
     orders = {"events", "wait", "down", "restart", "ps", "build", "pull"}
     assert seen == dict.fromkeys(orders, False)
+
+
+def test_a_bad_file_with_keys_stops_the_start_and_shows_no_key(
+    keys: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = keys.read_text()
+    for mode in (0o640, 0o604, 0o644, 0o620):
+        keys.chmod(mode)
+        with pytest.raises(play.PlaygroundError, match="chmod 600"):
+            play.configured()
+    # A stop must work.
+    assert play.configured(start=False).scripted
+    keys.chmod(0o600)
+    for text, problem in (
+        ("", "has no key"),
+        (KEY, "line 1 of"),
+        (f"{KEY}=1", "line 1 of"),
+        (f"{good}HAGENT_OPENAI_API_KEY={KEY} {KEY}", "line 5 of"),
+        (f"HAGENT_OPENAI_API_KEY={KEY}", "needs the key HAGENT_OPENROUTER_API_KEY"),
+    ):
+        keys.write_text(text)
+        with pytest.raises(play.PlaygroundError, match=problem) as err:
+            play.configured()
+        assert KEY not in str(err.value)
+    keys.write_text(good)
+    for models in ("*", "openai/*", "gpt-6-luna", "other/model"):
+        monkeypatch.setenv(play.MODELS, models)
+        with pytest.raises(play.PlaygroundError, match="<provider>/<model>"):
+            play.configured()

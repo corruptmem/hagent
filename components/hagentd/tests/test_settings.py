@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -26,6 +27,9 @@ from hagent_app.http import ChangeEvent, ChangeEvents, HttpServer
 from hagent_app.providers import (
     BudgetExceededError,
     CallSpec,
+    DecisionModel,
+    DecisionRequest,
+    ProviderHTTPError,
     ProvidersComponent,
 )
 from hagent_app.providers.prices import TokenUsage
@@ -33,8 +37,12 @@ from hagent_app.settings import SettingsComponent
 from hagent_app.storage import Database
 from helpers.fake_providers import (
     OPENAI_KEY,
+    QUESTIONS,
+    VALUES,
     FakeProviders,
+    Reply,
     provider_options,
+    route,
 )
 
 NEW_KEY = "sk-test-settings-SENTINEL-0003-abcd"
@@ -283,3 +291,54 @@ async def test_meter_enforces_the_definition_budget(tmp_path: Path) -> None:
         assert await meter.agent_budget_usd(agent.id) == Decimal("0.3")
     finally:
         await _stop(env, db)
+
+
+async def test_invalid_key_errors_hold_no_key(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    bad = NEW_KEY + " with space"
+    status, body = await env.request("PUT", "/api/settings/keys/openai", {"key": bad})
+    assert (status, body["error"]["code"]) == (422, "invalid_key")
+    assert NEW_KEY not in json.dumps(body)
+    status, body = await env.request(
+        "PUT", "/api/settings/keys/openai", {"key": NEW_KEY, "x": 1}
+    )
+    assert (status, body["error"]["code"]) == (400, "invalid_body")
+    assert NEW_KEY not in json.dumps(body)
+    status, _ = await env.request("PUT", "/api/settings/keys/other", {"key": NEW_KEY})
+    assert status == 404
+    _no_key(caplog.text)
+
+
+async def test_providers_use_the_settings_key_at_once(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    request = DecisionRequest(DecisionModel("openai", "gpt-6-luna"), VALUES, QUESTIONS)
+    env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
+    await env.providers.decisions.decide(request, agent_id="a1")
+    assert env.fake.seen[-1].headers["authorization"] == f"Bearer {OPENAI_KEY}"
+
+    await env.request("PUT", "/api/settings/keys/openai", {"key": NEW_KEY})
+    env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
+    await env.providers.decisions.decide(request, agent_id="a1")
+    assert env.fake.seen[-1].headers["authorization"] == f"Bearer {NEW_KEY}"
+
+    # An error that echoes the key is redacted, and no log holds the key.
+    env.fake.reply(
+        route("openai", "/decisions"),
+        Reply(status=401, text=f'{{"error": "bad key {NEW_KEY}"}}'),
+    )
+    with pytest.raises(ProviderHTTPError) as info:
+        await env.providers.decisions.decide(request, agent_id="a1")
+    _no_key(str(info.value))
+    _no_key(caplog.text)
+
+    # A delete returns to the option key.
+    status, body = await env.request("DELETE", "/api/settings/keys/openai")
+    assert status == 200
+    assert body["keys"]["openai"]["source"] == "options"
+    env.fake.reply(route("openai", "/decisions"), Reply("decision-openai"))
+    await env.providers.decisions.decide(request, agent_id="a1")
+    assert env.fake.seen[-1].headers["authorization"] == f"Bearer {OPENAI_KEY}"

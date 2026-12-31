@@ -362,3 +362,22 @@ def test_the_old_fields_map_to_the_limit(
             "max_unanswered": limit,
             "when_full": rule,
         }
+
+
+async def test_a_fire_does_not_merge_into_a_cancelled_item(
+    chat_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = chat_env
+    agent = await env.machine_agent(concurrency={"mode": "restart"})
+    first = await env.submit(_fire(agent, "1"))
+    await first.taken()
+    gate = _Gate(env, monkeypatch, "cancel")
+    call = await env.submit(_invoke(agent))
+    await asyncio.wait_for(gate.at.wait(), 30)
+    last = await env.submit(_fire(agent, "2"))
+    gate.go.set()
+    assert (await _end(first)).status == "cancelled"
+    assert (await _end(call)).status == "cancelled"
+    await last.taken()
+    await _waits(env, agent.id, "default", 1)
+    assert await _states(env, agent) == ["2"]

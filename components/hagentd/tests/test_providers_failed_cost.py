@@ -31,6 +31,8 @@ from hagent_app.providers.errors import (
     provider_refused,
 )
 from hagent_app.providers.http import ProviderHTTP
+from hagent_app.providers.meter import CallSpec
+from hagent_app.providers.prices import TokenUsage
 from helpers.fake_providers import Reply, fixture, route
 from helpers.providers_env import ProvidersEnv
 from helpers.sse_server import SSEServer, keep_alive
@@ -321,3 +323,17 @@ async def test_provider_http_marks_an_error_after_the_send(
             await http.post("openai", "https://api.openai.com/v1/decisions", {})
     assert info.value.sent is sent
     assert info.value.status is None
+
+
+async def test_estimate_with_no_price_counts_the_reservation(
+    providers_env: StartEnv,
+) -> None:
+    env = await providers_env(unknown_price_reserve_usd=0.5)
+    meter = env.component.meter
+    spec = CallSpec("a1", "openai", "chat", "no-such-model", "openai")
+    async with meter.call(spec, TokenUsage(input_tokens=100, output_tokens=50)) as call:
+        call.stream = {"streamed": True, "estimated_output_tokens": 10}
+        call.usage_unknown()
+    [row] = await env.calls()
+    assert row["cost_source"] == "reserved"
+    assert row["cost_pusd"] == row["reserved_pusd"] == 500_000_000_000

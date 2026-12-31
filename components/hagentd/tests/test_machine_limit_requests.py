@@ -354,3 +354,20 @@ async def test_an_undo_gives_the_old_limits_back(env: Env) -> None:
     # No later converge brings the approved value back.
     await env.machine.converge(agent.id)
     assert _incus(env, agent) == before
+
+
+async def test_a_person_approves_a_smaller_amount(env: Env) -> None:
+    agent = await _own(env)
+    request = await _ask(env, agent, memory_mib=4096, disk_gib=20)
+    subset = {"memory_mib": 1536}
+    status, preview = await env.decide(
+        agent, request, "approve", subset=subset, dry_run=True
+    )
+    assert status == 200
+    assert preview["grant"]["changes"] == ["Memory: 1228 to 1536 MiB (1.3 times)"]
+    assert _incus(env, agent)[0] == "1228MiB"
+    status, found = await _approve(env, agent, request, subset=subset)
+    assert status == 200, found
+    assert found["state"] == "partially_approved"
+    assert found["decision"]["not_granted"] == {"memory_mib": 4096, "disk_gib": 20}
+    assert _incus(env, agent) == ("1536MiB", "100ms/100ms", "2000", 10)

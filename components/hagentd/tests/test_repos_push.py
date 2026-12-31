@@ -38,6 +38,7 @@ from hagent_app.repos.remote import (
     PushState,
     RemoteConfig,
     RemoteUrlError,
+    anonymous_url,
     check_url,
     credential,
     load_state,
@@ -721,3 +722,16 @@ def test_the_state_file_is_app_private(tmp_path: Path) -> None:
     assert load_state(tmp_path).url == "https://example.invalid/o/r.git"
     path.write_text("not json")
     assert load_state(tmp_path).url is None
+
+
+def test_the_public_check_reads_the_https_form() -> None:
+    assert (
+        anonymous_url("git@example.invalid:owner/repo.git")
+        == "https://example.invalid/owner/repo.git"
+    )
+    assert (
+        anonymous_url("ssh://git@example.invalid:2222/owner/repo.git")
+        == "https://example.invalid/owner/repo.git"
+    )
+    url = "https://example.invalid/owner/repo.git"
+    assert anonymous_url(url) == url

@@ -606,3 +606,24 @@ async def test_the_prune_deletes_old_messages_and_empty_old_rooms(
     assert await rooms.env.db("SELECT 1 FROM room_mentions") == []
     # The numbers go on after the prune.
     assert (await rooms.post(a, room))["id"] == 2
+
+
+async def test_a_peer_reads_no_old_text_of_an_agent_that_left(rooms: Rooms) -> None:
+    """Ben left. Cid has no link with Ben, so Cid does not read Ben."""
+    a, b, c = [await rooms.env.machine_agent(name=n) for n in ("Ada", "Ben", "Cid")]
+    await _peers(rooms.env, a, send_to=[c.id], accept_from=[c.id])
+    await _peers(rooms.env, c, send_to=[a.id], accept_from=[a.id])
+    room, other = await rooms.room(a, b), await rooms.room(a, b)
+    await rooms.post(b, room, text="from Ben")
+    await rooms.post(a, room, text="from Ada")
+    left = await rooms.agent(b, "POST", f"/{room}/leave")
+    assert left == {"id": room, "left": True}
+    # Ben left one room and stays in the other one.
+    await rooms.post(b, other)
+    await rooms.agent(a, "POST", f"/{room}/members", {"agent_id": c.id})
+    page = await rooms.agent(c, "GET", f"/{room}/messages")
+    assert [m["text"] for m in page["messages"]] == [None, "from Ada"]
+    # A person can show the whole history.
+    await rooms.person("PUT", f"/{room}/members/{c.id}")
+    page = await rooms.agent(c, "GET", f"/{room}/messages")
+    assert [m["text"] for m in page["messages"]] == ["from Ben", "from Ada"]

@@ -552,3 +552,48 @@ async def test_a_withheld_message_is_no_news_after_a_new_permission(talk: Talk) 
     await _peers(talk.env, b, send_to=[a.id], accept_from=[a.id])
     await talk.later()
     assert await talk.spans(b) == [(1, 1, 1)]
+
+
+async def _reboot(talk: Talk, agent: Agent) -> None:
+    """The operator restarts the machine."""
+    machine = talk.env.machine
+    await machine.step(agent.id, "restart")
+    await wait_until(lambda: agent.id not in machine._steps)
+
+
+async def test_person_deletes_room_and_news(talk: Talk) -> None:
+    a, b = await _linked(talk.env, "A", "B")
+    room = await talk.rooms.room(a, b)
+    await talk.hear(b)
+    await talk.rooms.post(a, room)
+    await talk.later()
+    assert await talk.env.db(NEWS)
+    await talk.rooms.person("DELETE", f"/{room}")
+    assert not await talk.env.db(NEWS)
+    for table in ("rooms", "room_members", "room_messages", "room_wakes"):
+        assert not await talk.env.db(f"SELECT * FROM {table}")  # noqa: S608
+
+
+async def test_the_messages_of_a_reboot_arrive_one_time(talk: Talk) -> None:
+    a, b = await _linked(talk.env, "Ada", "Ben")
+    room = await talk.rooms.room(a, b)
+    await talk.hear(b)
+    # One item that the agent has, one that waits.
+    await talk.rooms.post(a, room)
+    await talk.later()
+    (had,) = await talk.news(b)
+    await talk.rooms.post(a, room)
+    await talk.later()
+    await _reboot(talk, b)
+    assert (await talk.member(room, b))["can_hear"] is False
+    await talk.rooms.post(a, room)
+    await talk.later(60)
+    # An older program gets no item of a kind that it does not know.
+    assert await talk.news(b) == []
+    await talk.hear(b)
+    await talk.later(0)
+    assert await talk.spans(b) == [(2, 3, 2)]
+    # The item that the agent had comes back at the end of its lease.
+    talk.env.clock.shift += timedelta(hours=1)
+    (again,) = await talk.news(b)
+    assert (again["id"], again["attempt"]) == (had["id"], 2)
