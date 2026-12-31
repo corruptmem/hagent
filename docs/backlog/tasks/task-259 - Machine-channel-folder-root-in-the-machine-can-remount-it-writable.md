@@ -1,10 +1,10 @@
 ---
 id: TASK-259
 title: 'Machine channel folder: root in the machine can remount it writable'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-19 03:03'
-updated_date: '2026-12-25 21:06'
+updated_date: '2026-12-31 06:39'
 labels:
   - machine
   - security
@@ -26,10 +26,10 @@ B. Replace the raw.lxc bind with a read-only Incus disk device, as for /hagent/b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Root in the machine cannot write into the host channel folder by any remount, and cannot delete or replace the socket; the Incus test proves it
-- [ ] #2 A host user other than root still cannot connect to the socket (test)
-- [ ] #3 The app, the default agent and the runner still reach the channel on the socket and on TCP
-- [ ] #4 A machine that runs gets the fix at its next start, and design-machine.md section 3.1 states the new rule
+- [x] #1 Root in the machine cannot write into the host channel folder by any remount, and cannot delete or replace the socket; the Incus test proves it
+- [x] #2 A host user other than root still cannot connect to the socket (test)
+- [x] #3 The app, the default agent and the runner still reach the channel on the socket and on TCP
+- [x] #4 A machine that runs gets the fix at its next start, and design-machine.md section 3.1 states the new rule
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,3 +39,9 @@ B. Replace the raw.lxc bind with a read-only Incus disk device, as for /hagent/b
 
 2026-12-25 backlog review at 6339f742. In Progress, because the sandbox test of 2026-12-23 proved the fault. The fix has not started: allowlist.py still writes the bind with ro.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The three folders below /hagent are locked read-only disk devices, and root of the host owns their folders. A machine gets this at its next start, and the page of its agent asks for the restart. Proof on a real Incus: 61 of 62 tests pass and 1 is skipped (the kernel lacks its ABI). The default agent of main ran as a machine of the app with a direct connection to the socket. Three reviews. Landed as 12a8505f. Not live yet.
+<!-- SECTION:FINAL_SUMMARY:END -->
