@@ -54,7 +54,7 @@ from agent_cli.context import (
     compaction,
     target_tokens,
 )
-from agent_cli.controls import pick
+from agent_cli.controls import chosen, pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
 from agent_cli.files import attach_file
 from agent_cli.history import (
@@ -78,6 +78,8 @@ from agent_cli.models import (
     call_state,
     error_text,
     has_cap,
+    model_key,
+    portable,
     run_settings,
 )
 from agent_cli.prompts import prompt
@@ -133,6 +135,12 @@ NO_PROMPT = (
 NO_OUTPUTS = (
     "The provider refused a later call of this turn, so this history does not"
     " have my tool calls and their results. I can have used tools before that."
+)
+# For a turn with a model or an effort that the operator chose for its message.
+HISTORY_STAYS = (
+    "The cause can be the model or the effort that you chose for this message. The"
+    " earlier chat did not change. Choose another one in the message box, and send the"
+    " message again."
 )
 # The prompt of a turn that the history does not have, because the process died.
 LEARNED = (
@@ -422,7 +430,7 @@ class Turns:
 
         alone = turn.answer is None
         window = context_window(basis.facts, key, model.context_window)
-        target = target_tokens(self._settings, window)
+        target = self._target(basis, turn, window)
         folder = turn.record.folder.name
         # An invocation runs beside the chat, and no session keeps its messages.
         file = (
@@ -447,7 +455,7 @@ class Turns:
                 # with much tool output drops its own prompt.
                 pin(text).content,
                 output_type=output,
-                message_history=history,
+                message_history=portable(history, model.system),
                 model=self._metered(basis, turn.record.used, key, model, meter),
                 model_settings=run_settings(
                     key,
@@ -482,6 +490,21 @@ class Turns:
             # An edit in the last step of the turn counts too.
             messages = await asyncio.to_thread(file.changed, messages) or messages
         return result.output, messages
+
+    def _target(self, basis: Basis, turn: Turn, window: int | None) -> int:
+        """The size of the history for the compaction. It cuts the saved history for
+        good. So a small model that the operator chose for one message does not cut more
+        than the default model does. When the history is too long for it, the provider
+        refuses the call."""
+        target = target_tokens(self._settings, window)
+        if not chosen(turn.item):
+            return target
+        try:
+            key = model_key(self._settings, basis.facts)
+        except NoModelError:
+            return max(target, target_tokens(self._settings, None))
+        window = context_window(basis.facts, key, None)
+        return max(target, target_tokens(self._settings, window))
 
     def _metered(
         self,
@@ -649,9 +672,13 @@ class Turns:
         """Run a turn. When the provider refuses its first call, the saved
         history can be the cause, and then each later turn would fail too. So
         try the histories of ``smaller``, at most three. No tool ran before such
-        a try."""
+        a try.
+
+        When the operator chose the model or the effort for this message, that is a
+        likely cause too. A choice for one turn never costs history, so there is no
+        other try."""
         output = REPLY_OUTPUT if turn.reply else QUIET_OUTPUT
-        more = smaller(history)
+        more = [] if chosen(turn.item) else smaller(history)
         past, turn.lost = history, ""
         while True:
             # One capture holds the messages of one run only.
@@ -699,6 +726,8 @@ class Turns:
             raise err
         failure = _failure(err)
         refused = _content_refused(err)
+        if refused and chosen(turn.item):
+            failure = f"{failure} {HISTORY_STAYS}"
         kept, lost, ending = run.messages, run.lost, failure
         if unused:
             # No call worked: the saved history stays.

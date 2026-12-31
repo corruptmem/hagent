@@ -195,6 +195,18 @@ describe("the links of the agent in the header", () => {
     expect(within(menu).getAllByRole("menuitem")[1]).toHaveFocus();
   });
 
+  it("names the cause of an outside link that is off", async () => {
+    windowOf(...PHONE);
+    app([link({ url: "https://example.com:99999/" })]);
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Links of this agent/ }),
+    );
+    expect(screen.getByRole("menuitem")).toHaveTextContent(
+      "Off: this address is not valid",
+    );
+  });
+
   it("uses the menu for many links in a wide window", async () => {
     windowOf(...WIDE);
     app(["a", "b", "c", "d"].map((key) => link({ key, label: key })));

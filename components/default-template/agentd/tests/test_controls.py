@@ -9,15 +9,28 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from fake_channel import FakeChannel
+from fake_channel import Call, FakeChannel
+from folders import main_folder
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo
 from test_agent import _do, _until
 from test_agent import settings as settings  # noqa: PLC0414 - the fixture
 
 from agent_cli import controls
-from agent_cli.channel import Item
-from agent_cli.controls import EFFORT, MODEL, Controls, declaration, pick
+from agent_cli.channel import ChannelError, Item
+from agent_cli.controls import EFFORT, MODEL, Controls, chosen, declaration, pick
+from agent_cli.history import History
 from agent_cli.models import NoModelError
 from agent_cli.settings import Settings
+from agent_cli.turns import HISTORY_STAYS
 
 LUNA, TERRA, OPUS = "openai/gpt-6-luna", "openai/gpt-6.1-terra", "anthropic/claude-x"
 PRICE = {"input": 0.25, "cache_read": 0.03, "cache_write": 0.25, "output": 2.0}
@@ -314,7 +327,7 @@ async def test_the_controls_follow_the_models(settings: Settings) -> None:
         await _until(lambda: len(fake.calls) >= calls + 2)
         assert puts() == 1
         # The app refuses the options, or is away: the next look tries again.
-        fake.refuse["PUT /messages/options"] = (400, "bad_request")
+        fake.refuse["PUT /messages/options"] = (429, "rate_limited")
         fake.facts |= _facts(_row(LUNA), _row(TERRA), _row(OPUS))
         upkeep.look()
         await _until(lambda: puts() == 2)
@@ -333,3 +346,136 @@ async def test_an_older_app_gets_no_controls(settings: Settings) -> None:
     fake = FakeChannel()
     Controls(fake.channel(), settings)._declare()
     assert [c.path for c in fake.calls] == ["/self"]
+
+
+async def test_the_controls_keep_an_option_that_comes_in_between(
+    settings: Settings,
+) -> None:
+    """The model of the agent can declare an option between the read and the write."""
+    fake = FakeChannel()
+    fake.facts |= _facts(_row(LUNA), _row(TERRA))
+    channel = fake.channel()
+    plan = {"key": "plan_only", "type": "toggle", "label": "Plan", "default": False}
+    read = channel.options
+
+    def late() -> Any:
+        found = read()
+        if plan not in fake.options:
+            channel.set_options([*found[0], plan], found[1])
+        return found
+
+    channel.options = late  # type: ignore[method-assign]
+    Controls(channel, settings)._declare()
+    assert [o["key"] for o in fake.options] == [MODEL, EFFORT, "plan_only"]
+    # The write with the old version changed nothing.
+    assert fake.version == 2
+
+
+async def test_an_app_with_small_limits_gets_the_effort_only_and_no_repeat(
+    settings: Settings,
+) -> None:
+    fake = FakeChannel()
+    fake.facts |= _facts(_row(LUNA), _row(TERRA))
+    channel = fake.channel()
+    write = channel.set_options
+
+    def old_app(options: Any, version: int) -> None:
+        if MODEL in _by_key(options):
+            fake.calls.append(Call("PUT", "refused", None, None))
+            raise ChannelError("bad_request", "a value has 1 to 32 characters", 400)
+        write(options, version)
+
+    channel.set_options = old_app  # type: ignore[method-assign]
+    upkeep = Controls(channel, settings)
+    for _ in range(3):
+        upkeep._declare()
+    assert [o["key"] for o in fake.options] == [EFFORT]
+    assert sum(c.method == "PUT" for c in fake.calls) == 2
+    # Other models are a new declaration.
+    fake.facts["allowed_models"].append(_row(OPUS))
+    upkeep._declare()
+    assert sum(c.method == "PUT" for c in fake.calls) == 3
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_an_empty_choice_is_no_choice(empty: Any) -> None:
+    item = _message(**{MODEL: empty, EFFORT: empty})
+    # The default model is not in the list.
+    settings = Settings(model=OPUS)
+    assert not chosen(item)
+    facts = _facts(_row(LUNA))
+    assert pick(settings, facts, item) == pick(settings, facts, _message())
+
+
+# ------------------------------------------------- the history of the chat
+
+
+def _saved(settings: Settings, turns: int = 1, size: int = 1) -> list[Any]:
+    old = [
+        message
+        for n in range(turns)
+        for message in (
+            ModelRequest(parts=[UserPromptPart(f"Old question {n} " + "x" * size)]),
+            ModelResponse(
+                parts=[
+                    ThinkingPart("", signature="s", provider_name="openai"),
+                    TextPart(f"Old answer {n}"),
+                ],
+                provider_name="openai",
+            ),
+        )
+    ]
+    History(main_folder(settings)).save(old)
+    return History(main_folder(settings)).load()
+
+
+@pytest.mark.parametrize("choice", [{MODEL: TERRA}, {EFFORT: "minimal"}])
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_a_choice_that_the_provider_refuses_keeps_the_whole_history(
+    settings: Settings, choice: dict[str, str], status: int
+) -> None:
+    old = _saved(settings)
+    fake = FakeChannel()
+    fake.facts |= _facts(_row(LUNA), _row(TERRA))
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Any:
+        # The other model takes only a call with no history.
+        if len(messages) > 1 and "Next" not in str(messages[-1]):
+            return ModelHTTPError(status, "m", {"error": {"message": "too long"}})
+        return "Hello."
+
+    item = fake.put("message", {"text": "Hi", "options": choice})
+    model = await _do(settings, fake, script, item)
+    assert len(model.seen) == 1
+    (answer,) = fake.posted()
+    assert "too long" in answer["text"]
+    assert HISTORY_STAYS in answer["text"]
+    assert "lost" not in answer["text"]
+    history = History(main_folder(settings))
+    assert history.load()[: len(old)] == old
+    assert not history.lost
+    # The default model then has the whole chat.
+    item = fake.put("message", {"text": "Next", "options": {}})
+    model = await _do(settings, fake, script, item)
+    assert "Old question 0" in str(model.seen[0])
+    assert fake.posted()[-1]["text"] == "Hello."
+
+
+async def test_a_small_model_for_one_message_cuts_no_history(
+    settings: Settings,
+) -> None:
+    """The compaction of a model with a small window must not cut the saved chat."""
+    old = _saved(settings, turns=12, size=8000)
+    fake = FakeChannel()
+    fake.facts |= _facts(
+        _row(LUNA, context_window=400_000), _row(TERRA, context_window=8000)
+    )
+    item = fake.put("message", {"text": "Hi", "options": {MODEL: TERRA}})
+    model = await _do(settings, fake, lambda *_: "Hello.", item)
+    assert model.keys == [TERRA]
+    assert History(main_folder(settings)).load()[: len(old)] == old
+    # As the default, the small model gets a chat that fits.
+    fake.facts |= _facts(_row(TERRA, context_window=8000))
+    item = fake.put("message", {"text": "More"})
+    model = await _do(settings, fake, lambda *_: "Hello.", item)
+    assert "Old question 0" not in str(model.seen[0])

@@ -369,13 +369,21 @@ class Channel:
                     return message
         return None
 
-    def options(self) -> list[dict[str, Any]]:
-        """The options of the message box that this agent declared."""
-        return list(self.call("GET", "/messages/options")["options"])
+    def options(self) -> tuple[list[dict[str, Any]], int]:
+        """The options of the message box that this agent declared, with their
+        version."""
+        found = self.call("GET", "/messages/options")
+        return list(found["options"]), int(found["version"])
 
-    def set_options(self, options: Sequence[Mapping[str, Any]]) -> None:
-        """Replace the options of the message box."""
-        self.call("PUT", "/messages/options", {"options": list(options)})
+    def set_options(self, options: Sequence[Mapping[str, Any]], version: int) -> None:
+        """Replace the options of the message box. ``conflict``: they changed after
+        ``version``. An older app does not read the version."""
+        self.call(
+            "PUT",
+            "/messages/options",
+            {"options": list(options)},
+            params={"if_version": version},
+        )
 
     # ------------------------------------------------------------- rooms
 

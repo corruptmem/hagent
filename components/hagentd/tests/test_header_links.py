@@ -83,6 +83,10 @@ async def _shown(main: Http, agent_id: str) -> list[dict[str, Any]]:
         "https://example.com:0/",
         "https://example.com:99999/",
         "https://example.com:x/",
+        "https://xn--a/",
+        "https://xn--/",
+        "https://a.xn--a-.example/",
+        "https://" + ".".join(["a" * 60] * 5) + "/",
         "https://example.com/" + "a" * 2000,
         42,
         None,
@@ -102,6 +106,9 @@ def test_an_unsafe_address_is_refused(url: object) -> None:
         ("HTTPS://Example.COM/A?b=C#d", "https://example.com/A?b=C#d", "example.com"),
         ("https://xn--bcher-kva.example/", None, "xn--bcher-kva.example"),
         ("https://192.0.2.7:8443/x", None, "192.0.2.7:8443"),
+        # The form of a browser.
+        ("https://example.com:00443/", "https://example.com/", "example.com"),
+        ("https://example.com:00084/", "https://example.com:84/", "example.com:84"),
         # The part after the host cannot change the host.
         ("https://example.com/@evil.example", None, "example.com"),
         ("https://example.com?u=https://a@b", None, "example.com"),
@@ -126,6 +133,17 @@ def test_an_https_address_shows_its_host(
         "bell\x07",
         "turn\u202eed",
         "zero\u200bwidth",
+        "\u2800",
+        "\u3164",
+        "\u115f",
+        "\u1160",
+        "\uffa0",
+        "a\u034fb",
+        "A\ufe00",
+        "A\U000e0100",
+        "A" + "\u0300" * 20,
+        "q\u0323\u0307\u0301",
+        "\u0301a",
         "\u2060",
         "\ue000",
         "\u0301",
@@ -136,6 +154,16 @@ def test_an_https_address_shows_its_host(
 def test_a_label_with_a_hidden_character_is_refused(label: object) -> None:
     with pytest.raises(HeaderError):
         parse("a", {**SITE, "label": label})
+
+
+def test_a_label_can_have_the_marks_of_a_script() -> None:
+    for label in (
+        "Cafe\u0301",
+        "\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48",
+        "\u0939\u093f\u0928\u094d\u0926\u0940",
+    ):
+        assert parse("a", {"label": label, "url": SITE["url"]}).label
+    assert parse("a", {"label": "Cafe\u0301", "url": SITE["url"]}).label == "Caf\u00e9"
 
 
 def test_a_label_is_only_text() -> None:

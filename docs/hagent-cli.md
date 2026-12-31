@@ -564,13 +564,14 @@ Route: `PUT /messages/options`
 | Argument | Meaning |
 |---|---|
 | `JSON` | The list of the options. An empty list removes them. - reads stdin. |
+| `--if-version N` | Only when the options still have this version: the one of message get-options. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
 
-Errors: `bad_request`, `rate_limited`.
+Errors: `bad_request`, `conflict`, `rate_limited`.
 
-An option of the type choice has 2 to 64 choices: [{value, label, hint}]. The list replaces the old one, so send also the options of message get-options that must stay.
+An option of the type choice has 2 to 64 choices: [{value, label, hint}]. The list replaces the old one, so send also the options of message get-options that must stay. The program of an agent can change its own options at the same time. So send the version too, and read again after conflict.
 
 ```sh
 hagent-cli message set-options '[{"key": "plan_only", "type": "toggle", "label": "Plan only", "default": false}]'

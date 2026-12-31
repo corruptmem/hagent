@@ -983,17 +983,27 @@ final with its options, and exits with 4.",
         verb: "set-options",
         about: "Declare the controls of the message box.",
         routes: &["PUT /messages/options"],
-        args: &[pos(
-            "options",
-            "JSON",
-            To::Body("options"),
-            Ty::Value,
-            "The list of the options. An empty list removes them.",
-        )],
-        errors: &["bad_request", "rate_limited"],
+        args: &[
+            pos(
+                "options",
+                "JSON",
+                To::Body("options"),
+                Ty::Value,
+                "The list of the options. An empty list removes them.",
+            ),
+            arg(
+                "if-version",
+                "N",
+                To::Query("if_version"),
+                Ty::Int,
+                "Only when the options still have this version: the one of message get-options.",
+            ),
+        ],
+        errors: &["bad_request", "conflict", "rate_limited"],
         example: "hagent-cli message set-options '[{\"key\": \"plan_only\", \"type\": \"toggle\", \"label\": \"Plan only\", \"default\": false}]'",
         notes: "An option of the type choice has 2 to 64 choices: [{value, label, hint}]. The list \
-replaces the old one, so send also the options of message get-options that must stay.",
+replaces the old one, so send also the options of message get-options that must stay. The program of an agent can \
+change its own options at the same time. So send the version too, and read again after conflict.",
         ..DEFAULT
     },
     // -------------------------------------------------------------- pin

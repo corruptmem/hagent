@@ -54,9 +54,20 @@ _URL = re.compile(
     r"(?P<rest>[/?#][A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*)?",
     re.IGNORECASE | re.ASCII,
 )
+# The characters that a person cannot see, but with a category of visible ones or of
+# marks: the fillers of Hangul and Khmer, the empty Braille pattern, the joiner of marks
+# and the variation selectors.
+_HIDDEN = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+    "\U000e0100-\U000e01ef]"
+)
+# The marks on one character: some scripts need two. More of them leave the line.
+MAX_MARKS = 2
+MAX_HOST = 253
 # A browser reads a host with such an end as an IPv4 address.
 _NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*", re.ASCII)
 _MAX_PORT = 65535
+HTTPS_PORT = 443
 # The code of each refused declaration.
 BAD = "bad_request"
 _FIELDS = frozenset({"label", "icon", "port", "path", "url"})
@@ -110,22 +121,39 @@ class Link:
 
 def _label(value: Any) -> str:
     text = value.strip() if isinstance(value, str) else ""
-    # Only a short text: the loop below reads each character.
-    fits = 1 <= len(text) <= MAX_LABEL
+    # Only a short text: the lines below read each character.
+    if fits := 1 <= len(text) <= MAX_LABEL:
+        text = unicodedata.normalize("NFC", text)
+        fits = len(text) <= MAX_LABEL
     kinds = [unicodedata.category(c) for c in text] if fits else []
+    marks = "".join("m" if k[0] == "M" else "x" for k in kinds)
     if (
         not fits
         # Control, format (also the ones that turn the direction), private and
         # unknown characters, and the line ends of Unicode.
         or any(k[0] == "C" or k in {"Zl", "Zp"} for k in kinds)
         or not any(k[0] in "LNPS" for k in kinds)
+        or _HIDDEN.search(text)
+        or marks.startswith("m")
+        or "m" * (MAX_MARKS + 1) in marks
     ):
         msg = (
             f"the label must be one line of 1 to {MAX_LABEL} characters, with no"
-            " hidden character"
+            " hidden character and no stack of accents"
         )
         raise HeaderError(BAD, msg)
     return text
+
+
+def _real_name(label: str) -> bool:
+    """False for an international name (``xn--``) that no browser can read."""
+    if not label.startswith("xn--"):
+        return True
+    try:
+        label.encode("ascii").decode("idna")
+    except UnicodeError:
+        return False
+    return True
 
 
 def _url(value: Any) -> str:
@@ -138,14 +166,18 @@ def _url(value: Any) -> str:
     if found is None:
         raise HeaderError(BAD, msg)
     host = found["host"].lower()
+    if len(host) > MAX_HOST or not all(map(_real_name, host.split("."))):
+        raise HeaderError(BAD, msg)
     if _NUMBER.fullmatch(host.rsplit(".", 1)[-1]):
         try:
             IPv4Address(host)
         except AddressValueError:
             raise HeaderError(BAD, msg) from None
-    port = found["port"] or ""
-    if port and not 1 <= int(port[1:]) <= _MAX_PORT:
+    number = int(found["port"][1:]) if found["port"] else HTTPS_PORT
+    if not 1 <= number <= _MAX_PORT:
         raise HeaderError(BAD, msg)
+    # The same form as in a browser.
+    port = "" if number == HTTPS_PORT else f":{number}"
     return f"https://{host}{port}{found['rest'] or ''}"
 
 

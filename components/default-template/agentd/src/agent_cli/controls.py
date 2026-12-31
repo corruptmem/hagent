@@ -16,8 +16,10 @@ control comes with each operator message, in ``data.options`` of its inbox item.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -55,6 +57,8 @@ BATCH = ":batch"
 EFFORTS = tuple(THINKING_TOKENS)
 # The program looks for a change after each item, and after this time.
 LOOK_SECONDS = 600.0
+# The tries of one look: each conflict or refusal takes one.
+MOST_TRIES = 5
 CHOOSE = "Choose another model in the message box, and send the message again"
 
 
@@ -206,26 +210,35 @@ def declaration(
     return [*[o for o in own() if o is not None][:room], *others]
 
 
+def _chosen(item: Item, key: str) -> str:
+    """The value that the operator chose for the control ``key``, or ``DEFAULT``."""
+    options = item.data.get("options") if item.kind == "message" else None
+    value = options.get(key) if isinstance(options, Mapping) else None
+    return str(value) if value else DEFAULT
+
+
+def chosen(item: Item) -> bool:
+    """True when the operator chose a model or an effort for this message only."""
+    return any(_chosen(item, key) != DEFAULT for key in OWN)
+
+
 def pick(
     settings: Settings, facts: Mapping[str, Any], item: Item
 ) -> tuple[str, str | None]:
     """The model and the effort of the turn of ``item``. Raise ``NoModelError`` with a
     clear cause when the chosen model is not callable any more."""
-    options = item.data.get("options") if item.kind == "message" else None
-    options = options if isinstance(options, Mapping) else {}
-    key = options.get(MODEL) or DEFAULT
-    effort = options.get(EFFORT) or DEFAULT
-    if key == DEFAULT:
+    key, effort = _chosen(item, MODEL), _chosen(item, EFFORT)
+    default = key == DEFAULT
+    if default:
         key = model_key(settings, facts)
         if effort == DEFAULT:
             return key, reasoning_effort(settings, facts)
         present = None
     else:
-        key = str(key)
         # The effort of ``chat_model`` belongs to the default model only.
         present = settings.effort if settings.effort in EFFORTS else None
     row = next((r for r in _rows(facts) if r["key"] == key), None)
-    if options.get(MODEL, DEFAULT) != DEFAULT:
+    if not default:
         if row is None:
             msg = f"the model {key} is not allowed any more. {CHOOSE}"
             raise NoModelError(msg)
@@ -237,7 +250,7 @@ def pick(
         if effort not in EFFORTS:
             msg = f"unknown effort: {effort}"
             raise NoModelError(msg)
-        present = str(effort)
+        present = effort
     cap = (row or {}).get("effort_cap")
     if cap in EFFORTS and (
         present not in EFFORTS or EFFORTS.index(present) > EFFORTS.index(cap)
@@ -254,6 +267,8 @@ class Controls:
         self._channel = channel
         self._settings = settings
         self._look = asyncio.Event()
+        # The declarations that the app refused, as JSON. The same one never goes again.
+        self._refused: deque[str] = deque(maxlen=10)
 
     def look(self) -> None:
         """An item ended: the models or the options can have changed."""
@@ -281,7 +296,25 @@ class Controls:
         if "allowed_models" not in facts:
             # An older app.
             return
-        now = self._channel.options()
-        wanted = declaration(self._settings, facts, now)
-        if wanted != now:
-            self._channel.set_options(wanted)
+        for _ in range(MOST_TRIES):
+            now, version = self._channel.options()
+            full = declaration(self._settings, facts, now)
+            # An older app refuses the list of models. It takes the effort alone.
+            small = [o for o in full if o.get("key") != MODEL]
+            wanted = next((w for w in (full, small) if not self._bad(w)), None)
+            if wanted is None or wanted == now:
+                return
+            try:
+                self._channel.set_options(wanted, version)
+            except ChannelError as err:
+                if err.code == "bad_request":
+                    log.info("the app refused the controls: %s", log_cause(err))
+                    self._refused.append(json.dumps(wanted))
+                elif err.code != "conflict":
+                    raise
+                # After a conflict: the agent changed its options since the read.
+            else:
+                return
+
+    def _bad(self, options: Sequence[Mapping[str, Any]]) -> bool:
+        return json.dumps(options) in self._refused

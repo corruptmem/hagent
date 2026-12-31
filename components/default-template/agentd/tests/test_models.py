@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -26,6 +27,16 @@ from fake_provider import (
 from folders import main_turns
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ThinkingPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -39,6 +50,7 @@ from agent_cli.models import (
     check_settings,
     effort_settings,
     model_client,
+    portable,
     run_settings,
 )
 from agent_cli.settings import Settings
@@ -616,3 +628,65 @@ async def test_a_capped_claude_opus_4_5_gets_an_effort_and_a_budget(
         assert effort_settings(key, model, "low", small, capped=True) == {
             "anthropic_effort": "low"
         }
+
+
+@pytest.mark.parametrize("second", [OPENAI, ANTHROPIC])
+async def test_a_tool_call_of_another_provider_gets_an_id_that_each_one_takes(
+    settings: Settings, second: str
+) -> None:
+    """Some models of OpenRouter use such an ID, and Anthropic refuses it."""
+
+    def shell() -> str:
+        return "ok"
+
+    odd = "functions.shell:0|" + "x" * 80
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart("Hi")]),
+        ModelResponse(
+            parts=[ToolCallPart("shell", {}, odd)],
+            provider_name="openrouter",
+            model_name="v/kimi",
+        ),
+        ModelRequest(parts=[ToolReturnPart("shell", "ok", odd)]),
+        ModelResponse(parts=[TextPart("Done.")], provider_name="openrouter"),
+    ]
+    assert portable(history, "openrouter") == history
+    provider = Provider()
+    async with _models(settings, provider) as make:
+        model = make(second)
+        found = portable(history, model.system)
+        await Agent(model, instructions="Help.", tools=[shell]).run(
+            "More", message_history=found
+        )
+    text = json.dumps(provider.seen[0][2])
+    assert odd not in text
+    (ident,) = set(re.findall(r"call_[0-9a-f]{32}", text))
+    assert text.count(ident) == 2
+    # The same ID in each turn, so the prompt cache stays.
+    assert portable(history, model.system) == found == portable(found, model.system)
+
+
+async def test_an_answer_of_openrouter_is_not_one_of_openai(
+    settings: Settings,
+) -> None:
+    provider = Provider()
+    async with _models(settings, provider) as make:
+        names = {key: make(key).system for key in (OPENAI, OPENROUTER, ANTHROPIC)}
+    assert names == {
+        OPENAI: "openai",
+        OPENROUTER: "openrouter",
+        ANTHROPIC: "anthropic",
+    }
+    # An older program saved it with the name of OpenAI.
+    thought = ThinkingPart("why", id="reasoning", provider_name="openai")
+    old = ModelResponse(
+        parts=[thought, TextPart("Hi", provider_name="openai")],
+        provider_name="openai",
+        model_name="openai/gpt-6-luna",
+    )
+    own = replace(old, model_name="gpt-6-luna-2026-09-22")
+    fixed, same = portable([old, own], "openai")
+    assert isinstance(fixed, ModelResponse)
+    assert fixed.provider_name == "openrouter"
+    assert [getattr(p, "provider_name", "") for p in fixed.parts] == ["openrouter"] * 2
+    assert same == own

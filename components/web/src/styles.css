@@ -5443,6 +5443,15 @@ button.agent-link:hover {
   background: var(--hg-color-hover);
 }
 
+/* A long label must not push the name of the agent out of the bar, and a high
+ * character must not leave the line. */
+.agent-link-label {
+  max-width: 16ch;
+  padding-block: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 button.agent-link.off {
   color: var(--hg-color-text-muted);
   text-decoration: line-through;

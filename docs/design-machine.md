@@ -2493,7 +2493,7 @@ Declaration:
 | Request | Body | Response |
 |---|---|---|
 | `GET /messages/options` | none | `200` with the declaration (`{"options": [], "version": 0}` when there is none) |
-| `PUT /messages/options` | `{"options": [...]}` | `200` with the declaration. The new declaration replaces the old one. |
+| `PUT /messages/options?if_version=<n>` | `{"options": [...]}` | `200` with the declaration. The new declaration replaces the old one. With the optional `if_version`, only when the declaration still has this `version` (0 when there is none). Else `409 conflict`, and nothing changes. |
 
 Errors: `bad_request` (the rules above). At most 60 changes in one hour
 (`rate_limited`).
@@ -2549,12 +2549,21 @@ options from `GET /self`. The model of the agent does not declare them.
 - When the chosen model is not allowed or not callable any more, the agent
   answers with the cause and asks for another choice. It does not use
   a different model with no notice.
+- A choice for one message never costs history. When the provider refuses the history
+  with the chosen model or effort, the program does not try a shorter one. The
+  saved history stays, and the answer tells the operator to choose another one. A chosen
+  model with a small context window does not lower the limit of the compaction. A
+  tool call of another provider gets an ID that each provider takes.
 - The program looks at the models at its start, after each item and each 10
   minutes. It writes only a changed declaration.
 - The program keeps each other option. When the model of the agent declares an
   option with the key `model` or `effort`, that one replaces the option of the
   program. `PUT /messages/options` replaces the whole list, so an agent that adds
-  an option also sends the options that `GET` returned.
+  an option also sends the options that `GET` returned, with their version. The
+  program does the same and reads again after a `conflict`. An older app ignores
+  `if_version`, so there the last write wins.
+- An older app refuses the list of models. The program then declares only Effort, and
+  it does not send the refused declaration again.
 
 #### 5.7.8 Attachments: `/files/...`
 
@@ -2661,10 +2670,10 @@ address.
 | Field | Rules |
 |---|---|
 | `key` | 1 to 32 characters `[a-z0-9_-]`. The path of the request holds it. |
-| `label` | Required. 1 to 24 characters, one line, with no control character and no hidden character. Model text. |
+| `label` | Required. 1 to 24 characters, one line, with no control character, no hidden character and at most 2 marks on one character. Model text. |
 | `icon` | `link` (the default), `book`, `calendar`, `camera`, `chart`, `home`, `list`, `map` or `star`. |
 | `port`, `path` | The name of a declared port with the mode `ui` (section 5.6), and an optional path that starts with `/`. The path has no query. |
-| `url` | Instead of `port`: an `https` address of at most 2000 characters. It has a host name or an IPv4 address, and no user name or password. |
+| `url` | Instead of `port`: an `https` address of at most 2000 characters. It has a host name or an IPv4 address, and no user name or password. The app writes the host in lower case and removes the port 443. |
 | `host` | Set by the app: the host of `url`. |
 | `state` | Set by the app: `active`, or `off` when the port is gone or has another mode. A new declaration of the port makes the link active again. |
 
@@ -2686,6 +2695,8 @@ The agent is not trusted, so the page follows these rules:
   hagent has this form.
 - A page of a port opens on the sandbox origin of the agent (section 5.6), in a new
   tab. The management API makes this address. The agent gives only the name of the port.
+  The page is code of the agent in its own origin, so it can send its visitor to any
+  address, as each page of a `ui` port can. The link shows it as a page of the agent.
 - An `https` address first opens a small box that shows its full host. The link in
   this box opens the address in a new tab. That tab gets no access to the page of
   hagent and no referrer (`noopener noreferrer`).

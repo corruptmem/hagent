@@ -74,7 +74,9 @@ export function HeaderLinks({ agentId }: { agentId: string }) {
         const text = (
           <>
             <LinkIcon link={link} />
-            <span className="agent-link-label">{nameText(link.label, 24)}</span>
+            <span className="agent-link-label" title={nameText(link.label, 24)}>
+              {nameText(link.label, 24)}
+            </span>
           </>
         );
         return target && target.host === null ? (
@@ -211,7 +213,11 @@ function LinkRow({ link, onOpen }: { link: HeaderLink; onOpen: () => void }) {
         tabIndex={-1}
         className="menu-item disabled"
       >
-        {text("Off: the agent does not serve this page now")}
+        {text(
+          link.port === null
+            ? "Off: this address is not valid"
+            : "Off: the agent does not serve this page now",
+        )}
       </div>
     );
   return (

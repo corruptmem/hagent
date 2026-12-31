@@ -248,7 +248,12 @@ class Options:
     async def get(self, agent_id: str) -> Declaration:
         return await self._db.run(lambda c: read(c, agent_id))
 
-    async def put(self, agent_id: str, body: Any) -> Declaration:
+    async def put(
+        self, agent_id: str, body: Any, if_version: int | None = None
+    ) -> Declaration:
+        """Replace the declaration. With ``if_version``, only when it still has this
+        version: else ``conflict``, and nothing changes. So a program that adds an
+        option does not remove the one that another program added since its read."""
         options = check_declaration(body)
         moment = self.now()
         stamp = moment.timestamp()
@@ -264,6 +269,13 @@ class Options:
 
         def run(conn: sqlite3.Connection) -> Declaration:
             with transaction(conn):
+                found = read(conn, agent_id).version
+                if if_version is not None and if_version != found:
+                    msg = (
+                        f"the options have version {found} now, not {if_version}. Read"
+                        " them again, and add your change to them"
+                    )
+                    raise OptionsError("conflict", msg)
                 conn.execute(
                     "INSERT INTO machine_options (agent_id, options, version,"
                     " updated_at) VALUES (?, ?, 1, ?) ON CONFLICT (agent_id) DO"
