@@ -82,10 +82,12 @@ run = "uv run pytest -n ${HAGENT_TEST_WORKERS:-14} --dist worksteal"
 description = "Integration tests against HA Core in memory"
 depends = ["test-integration-ha2610", "test-integration-ha2611"]
 
+# short_stacks.py makes the debug mode of asyncio, which the HA test plugin turns
+# on, much cheaper. It must load before asyncio, so it needs -p and "python -m".
 [tasks.test-integration-ha2610]
 hide = true
 dir = "components/integration"
-run = "uv run pytest -n ${HAGENT_INTEGRATION_WORKERS:-8} --dist worksteal"
+run = "uv run python -m pytest -p short_stacks -n ${HAGENT_INTEGRATION_WORKERS:-8} --dist worksteal"
 
 [tasks.test-integration-ha2611]
 hide = true
