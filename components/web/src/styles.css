@@ -5305,8 +5305,30 @@ button.machine-option-menu > .icon {
   position: fixed;
   z-index: 60;
   top: auto;
-  width: 260px;
+  display: flex;
+  flex-direction: column;
   max-width: calc(100vw - 24px);
+  overflow: hidden;
+}
+
+/* The search stays while the choices scroll. */
+.machine-option-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+input.machine-option-search {
+  flex: none;
+  width: 100%;
+  min-height: 36px;
+  margin-bottom: 6px;
+}
+
+.machine-option-none {
+  margin: 0;
+  padding: 10px;
+  color: var(--hg-color-text-muted);
 }
 
 .machine-option-popover .menu-item {
@@ -5320,9 +5342,7 @@ button.machine-option-menu > .icon {
 
 .machine-option-popover .menu-item-sub {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 button.machine-option[aria-checked="true"] {
@@ -5376,6 +5396,119 @@ button.machine-budget .meter-bar {
 
 .pins-button.critical > .icon {
   color: var(--hg-color-error-text);
+}
+
+/* The links of the agent in the top bar (TASK-297.5). The dashed frame and the
+ * words "By the agent" set them apart from the controls of hagent. */
+.agent-links {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border: 1px dashed var(--hg-color-border);
+  border-radius: 8px;
+}
+
+.agent-links-by {
+  margin-right: 4px;
+  color: var(--hg-color-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.agent-link,
+button.agent-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  height: 26px;
+  min-height: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--hg-color-text);
+  font-size: 13px;
+  font-weight: var(--hg-font-weight-normal);
+  text-decoration: underline;
+  text-decoration-color: var(--hg-color-text-muted);
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.agent-link:hover,
+button.agent-link:hover {
+  background: var(--hg-color-hover);
+}
+
+/* A long label must not push the name of the agent out of the bar, and a high
+ * character must not leave the line. */
+.agent-link-label {
+  max-width: 16ch;
+  padding-block: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+button.agent-link.off {
+  color: var(--hg-color-text-muted);
+  text-decoration: line-through;
+}
+
+.agent-link > .icon {
+  flex: none;
+  color: var(--hg-color-text-muted);
+}
+
+.agent-links-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+button.agent-links-menu {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: 32px;
+  min-height: 0;
+  padding: 0 10px;
+  border: 1px dashed var(--hg-color-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hg-color-text);
+  font-size: 13px;
+  font-weight: var(--hg-font-weight-normal);
+}
+
+.agent-links-count {
+  color: var(--hg-color-text-muted);
+}
+
+.menu-popover.agent-links-popover {
+  right: 0;
+  left: auto;
+  width: 300px;
+}
+
+.agent-links-popover .menu-item {
+  padding-block: 6px;
+}
+
+/* The host shows in full: a cut host could look like another one. */
+.agent-links-popover .menu-item-sub {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.agent-links-note {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
 }
 
 /* The panel: glass at the right of the chat, or over the chat. */
@@ -7820,8 +7953,37 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     border-radius: 22px;
   }
 
+  button.agent-links-menu {
+    justify-content: center;
+    gap: 4px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 8px;
+  }
+
+  .agent-links-word {
+    display: none;
+  }
+
+  /* The menu has the width of the window. */
+  .agent-links-wrap {
+    position: static;
+  }
+
+  .menu-popover.agent-links-popover {
+    top: 100%;
+    right: 12px;
+    left: 12px;
+    width: auto;
+  }
+
+  input.machine-option-search {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
   /* The name of the agent needs the room. */
-  .topbar:has(.pins-button)
+  .topbar:has(.pins-button, .agent-links-menu)
     :is(
       .status-pill-ms,
       .status-pill.success .status-pill-word,
@@ -7830,7 +7992,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     display: none;
   }
 
-  .topbar:has(.pins-button) .status-pill {
+  .topbar:has(.pins-button, .agent-links-menu) .status-pill {
     justify-content: center;
     min-width: 44px;
   }

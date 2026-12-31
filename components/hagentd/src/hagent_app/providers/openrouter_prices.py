@@ -5,7 +5,7 @@ OpenRouter publishes the prices of its chat models at
 key. The refresh (``refresh.py``) stores each model's
 ``pricing`` object in the ``openrouter_prices`` table and replaces the
 OpenRouter layer of the price table. It also keeps the context window, the
-reasoning support and the first-seen time of each chat model, for the model
+reasoning support, the first-seen time and the dates of each chat model, for the model
 catalogue (``catalogue.py``).
 """
 
@@ -15,6 +15,7 @@ import json
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Any
 
 from hagent_app.providers.prices import PriceTable
@@ -61,6 +62,9 @@ class ListFacts:
     first_seen: str | None = None
     # The highest output limit, or ``None`` when the list does not give one.
     max_output: int | None = None
+    # ISO dates: the release of the model, and the day when OpenRouter ends it.
+    released: str | None = None
+    expires: str | None = None
 
 
 def parse_list_facts(body: Any) -> dict[str, ListFacts]:
@@ -79,7 +83,13 @@ def parse_list_facts(body: Any) -> dict[str, ListFacts]:
         most = top.get("max_completion_tokens") if isinstance(top, Mapping) else None
         params = item.get("supported_parameters")
         reasoning = "reasoning" in params if isinstance(params, list) else None
-        out[item["id"]] = ListFacts(length, reasoning, max_output=_count(most))
+        out[item["id"]] = ListFacts(
+            length,
+            reasoning,
+            max_output=_count(most),
+            released=_day(item.get("created")),
+            expires=_iso_day(item.get("expiration_date")),
+        )
     return out
 
 
@@ -88,17 +98,36 @@ def _count(value: Any) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
+def _day(value: Any) -> str | None:
+    """The date of a Unix time, or ``None``."""
+    seconds = _count(value)
+    if seconds is None:
+        return None
+    try:
+        return datetime.fromtimestamp(seconds, UTC).date().isoformat()
+    except ValueError, OverflowError, OSError:
+        return None
+
+
+def _iso_day(value: Any) -> str | None:
+    """The date at the start of an ISO text, or ``None``."""
+    try:
+        return date.fromisoformat(value[:10]).isoformat()
+    except TypeError, ValueError:
+        return None
+
+
 async def load_facts(db: Database) -> dict[str, ListFacts]:
     """Return the stored facts of the OpenRouter chat models."""
 
     def run(conn: sqlite3.Connection) -> dict[str, ListFacts]:
         rows = conn.execute(
-            "SELECT model, context_length, reasoning, first_seen, max_output"
-            " FROM openrouter_prices WHERE kind = 'chat'"
+            "SELECT model, context_length, reasoning, first_seen, max_output,"
+            " released, expires FROM openrouter_prices WHERE kind = 'chat'"
         ).fetchall()
         return {
             row[0]: ListFacts(
-                row[1], None if row[2] is None else bool(row[2]), row[3], row[4]
+                row[1], None if row[2] is None else bool(row[2]), *row[3:]
             )
             for row in rows
         }
@@ -137,12 +166,14 @@ async def store_lists(
                         None if fact.reasoning is None else int(fact.reasoning),
                         seen.get(model) or fetched_at,
                         fact.max_output,
+                        fact.released,
+                        fact.expires,
                     )
                 )
             conn.executemany(
                 "INSERT OR REPLACE INTO openrouter_prices (model, kind, pricing,"
-                " fetched_at, context_length, reasoning, first_seen, max_output)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " fetched_at, context_length, reasoning, first_seen, max_output,"
+                " released, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
 

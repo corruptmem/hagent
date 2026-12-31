@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from genai_prices.data_snapshot import get_snapshot
 from pydantic_ai.profiles.openai import openai_model_profile
 
-from hagent_app.providers.families import NOT_CHAT, chat_capable, twin
+from hagent_app.providers.families import NOT_CHAT, chat_capable, openrouter_id, twin
 from hagent_app.providers.openrouter_prices import ListFacts
 from hagent_app.providers.prices import Rates, genai_rates
 
@@ -310,6 +310,34 @@ class ModelCatalogue:
         """The highest output limit of an OpenRouter model, when its list has one."""
         facts = self._facts.get(model)
         return None if facts is None else facts.max_output
+
+    def released(self, provider: str, model: str) -> str | None:
+        """The release date of a model (ISO), from the OpenRouter list. genai-prices
+        has no dates."""
+        listed = openrouter_id(provider, model)
+        facts = None if listed is None else self._facts.get(listed)
+        return None if facts is None else facts.released
+
+    def retired(self, provider: str, model: str) -> bool:
+        """True when a source says that the provider does not serve the model any more.
+        False also when no source tells it. An end at OpenRouter says nothing about
+        the provider itself."""
+        if provider == "openrouter":
+            if not self._facts:
+                return False
+            facts = self._facts.get(model)
+            today = datetime.now(UTC).date().isoformat()
+            return facts is None or bool(facts.expires and facts.expires <= today)
+        return any(
+            info.id == model
+            and (info.deprecated or (info.description or "").startswith("Retired"))
+            for info in _genai_models(provider)
+        )
+
+    @property
+    def knows_released(self) -> bool:
+        """False for a list that an older release stored."""
+        return any(facts.released for facts in self._facts.values())
 
     @property
     def knows_max_output(self) -> bool:

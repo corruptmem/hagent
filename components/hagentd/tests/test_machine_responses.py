@@ -328,8 +328,12 @@ async def test_permissions_show_the_same_models_as_the_channel(
         "problem_code": None,
         "callable": True,
         "price": relay.price(MODEL),
+        "named": True,
+        "released": None,
+        "retired": False,
         "context_window": relay.context_window(MODEL),
     }
+    assert [row["named"] for row in rows].count(True) == 3
     allowed.append("openai/*")
     assert relay.allowed_keys("machine")[0] == ember
     allowed[:] = [ember, "openai/*"]

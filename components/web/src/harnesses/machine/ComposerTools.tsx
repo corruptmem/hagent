@@ -23,7 +23,7 @@ import { usageTodayQuery } from "../../api/usage";
 import { BudgetBar } from "../../components/BudgetBar";
 import { used } from "../../components/budget";
 import { formatBytes } from "../../components/format";
-import { Icon } from "../../components/ui";
+import { Icon, PHONE_QUERY, useMediaQuery } from "../../components/ui";
 import { formatAmount, formatLimit, formatPercent } from "./amounts";
 import { PathIcon } from "./PathIcon";
 import { useMachineNav } from "./nav";
@@ -189,17 +189,33 @@ type ChoiceOption = Extract<MachineOption, { type: "choice" }>;
 interface MenuPlace {
   bottom: number;
   left: number;
+  width: number;
+  maxHeight: number;
 }
 
 const MENU_WIDTH = 260;
+/** A list of models: the price stands on one line. */
+const LIST_WIDTH = 340;
+const MENU_HEIGHT = 520;
 const EDGE = 12;
+const GAP = 6;
+/** With more choices, the menu has a search. */
+const SEARCH_FROM = 9;
+/** The composer moves after the on-screen keyboard opened. */
+const KEYBOARD_MS = 150;
 
-function menuPlace(button: HTMLElement): MenuPlace {
+function menuPlace(button: HTMLElement, long: boolean): MenuPlace {
   const box = button.getBoundingClientRect();
-  const width = Math.min(MENU_WIDTH, window.innerWidth - 2 * EDGE);
+  const width = Math.min(
+    long ? LIST_WIDTH : MENU_WIDTH,
+    window.innerWidth - 2 * EDGE,
+  );
   return {
-    bottom: Math.max(EDGE, window.innerHeight - box.top + 6),
+    bottom: Math.max(EDGE, window.innerHeight - box.top + GAP),
     left: Math.max(EDGE, Math.min(box.left, window.innerWidth - width - EDGE)),
+    width,
+    // At least two rows, also in a very low window.
+    maxHeight: Math.min(MENU_HEIGHT, Math.max(120, box.top - GAP - EDGE)),
   };
 }
 
@@ -223,6 +239,20 @@ function OptionMenu({
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const open = place !== null;
+  // A long list, for example of models, has a search.
+  const long = option.choices.length >= SEARCH_FROM;
+  const [query, setQuery] = useState("");
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = option.choices.filter((c) => {
+    const text = `${c.label} ${c.value} ${c.hint ?? ""}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+  // On a phone the focus in the search would open the keyboard at once.
+  const phone = useMediaQuery(PHONE_QUERY);
+  const show = () => {
+    setQuery("");
+    if (button.current) setPlace(menuPlace(button.current, long));
+  };
   const current =
     option.choices.find((c) => c.value === value) ?? option.choices[0];
 
@@ -233,24 +263,44 @@ function OptionMenu({
       if (!menu.current?.contains(target) && !button.current?.contains(target))
         setPlace(null);
     };
-    const away = () => {
-      setPlace(null);
+    // The keyboard of a phone changes the size, so the menu follows its button.
+    let later = 0;
+    const move = () => {
+      const again = () => {
+        if (button.current) setPlace(menuPlace(button.current, long));
+      };
+      again();
+      window.clearTimeout(later);
+      later = window.setTimeout(again, KEYBOARD_MS);
     };
     document.addEventListener("mousedown", outside);
-    window.addEventListener("resize", away);
+    window.addEventListener("resize", move);
+    window.visualViewport?.addEventListener("resize", move);
     // The checked choice takes the focus, as in a native list.
-    menu.current
-      ?.querySelector<HTMLElement>("[aria-checked=true]")
-      ?.focus({ preventScroll: true });
+    const checked = menu.current?.querySelector<HTMLElement>(
+      "[aria-checked=true]",
+    );
+    const search = menu.current?.querySelector<HTMLElement>("input");
+    if (search && !phone) search.focus({ preventScroll: true });
+    else checked?.focus({ preventScroll: true });
+    if (long) checked?.scrollIntoView({ block: "nearest" });
     return () => {
+      window.clearTimeout(later);
       document.removeEventListener("mousedown", outside);
-      window.removeEventListener("resize", away);
+      window.removeEventListener("resize", move);
+      window.visualViewport?.removeEventListener("resize", move);
     };
+    // Only at the opening: a later run would take the focus from the search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const close = () => {
     setPlace(null);
     button.current?.focus();
+  };
+  const pick = (picked: string) => {
+    onPick(picked);
+    close();
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -269,12 +319,20 @@ function OptionMenu({
       ...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitemradio]") ??
         []),
     ];
+    const typing = e.target instanceof HTMLInputElement;
+    if (typing && e.key === "Enter") {
+      // The message box must not send.
+      e.preventDefault();
+      if (query && found[0]) pick(found[0].value);
+      return;
+    }
+    if (items.length === 0 || (typing && /^(Home|End)$/.test(e.key))) return;
     const at = items.indexOf(document.activeElement as HTMLElement);
     const next =
       e.key === "ArrowDown"
         ? (at + 1) % items.length
         : e.key === "ArrowUp"
-          ? (at - 1 + items.length) % items.length
+          ? (Math.max(at, 0) - 1 + items.length) % items.length
           : e.key === "Home"
             ? 0
             : e.key === "End"
@@ -294,16 +352,17 @@ function OptionMenu({
         className="machine-option machine-option-menu"
         aria-label={name}
         title={name}
-        aria-haspopup="menu"
+        aria-haspopup={long ? "dialog" : "menu"}
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => {
-          setPlace(open || !button.current ? null : menuPlace(button.current));
+          if (open) setPlace(null);
+          else show();
         }}
         onKeyDown={(e) => {
           if (open || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
           e.preventDefault();
-          if (button.current) setPlace(menuPlace(button.current));
+          show();
         }}
       >
         <span className="machine-option-label">{option.label}</span>
@@ -315,35 +374,58 @@ function OptionMenu({
             <div
               ref={menu}
               id={menuId}
-              role="menu"
-              aria-label={option.label}
+              role={long ? "dialog" : undefined}
+              aria-label={long ? option.label : undefined}
               className="menu-popover machine-option-popover"
-              style={{ bottom: place.bottom, left: place.left }}
+              style={place}
               onKeyDown={onKey}
             >
-              {option.choices.map((c) => (
-                <button
-                  key={c.value}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={c.value === current?.value}
-                  className="menu-item"
-                  onClick={() => {
-                    onPick(c.value);
-                    close();
+              {long ? (
+                <input
+                  type="search"
+                  className="machine-option-search"
+                  aria-label={`Search ${option.label}`}
+                  placeholder="Search"
+                  autoComplete="off"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
                   }}
-                >
-                  <span className="menu-item-main">
-                    <span className="menu-item-name">{c.label}</span>
-                    {c.hint ? (
-                      <span className="menu-item-sub">{c.hint}</span>
+                />
+              ) : null}
+              <div
+                role="menu"
+                aria-label={option.label}
+                className="machine-option-list"
+              >
+                {(long ? found : option.choices).map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={c.value === current?.value}
+                    className="menu-item"
+                    onClick={() => {
+                      pick(c.value);
+                    }}
+                  >
+                    <span className="menu-item-main">
+                      <span className="menu-item-name">{c.label}</span>
+                      {c.hint ? (
+                        <span className="menu-item-sub">{c.hint}</span>
+                      ) : null}
+                    </span>
+                    {c.value === current?.value ? (
+                      <Icon name="check" size={14} />
                     ) : null}
-                  </span>
-                  {c.value === current?.value ? (
-                    <Icon name="check" size={14} />
-                  ) : null}
-                </button>
-              ))}
+                  </button>
+                ))}
+              </div>
+              {long && found.length === 0 ? (
+                <p className="machine-option-none" role="status">
+                  Nothing found.
+                </p>
+              ) : null}
             </div>,
             document.body,
           )

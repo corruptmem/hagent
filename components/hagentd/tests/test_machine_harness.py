@@ -114,6 +114,11 @@ class _Relay:
     def call_problem(self, key: str, agent_id: str) -> str | None:
         return self.model_problem(key, agent_id)
 
+    def listing(self, kind: str, key: str) -> dict[str, Any]:
+        assert kind == "machine"
+        assert key
+        return {"named": False, "released": None, "retired": False}
+
     def price(self, key: str) -> dict[str, float] | None:
         return PRICE if key == "openai/gpt-5.2" else None
 
@@ -430,6 +435,9 @@ async def test_self_keeps_the_old_image_contract_after_a_save(relayed: Env) -> N
             "callable": True,
             "effort_cap": None,
             "price": PRICE,
+            "named": False,
+            "released": None,
+            "retired": False,
             "context_window": 400_000,
         }
 

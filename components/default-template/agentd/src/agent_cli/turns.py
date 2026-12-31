@@ -54,6 +54,7 @@ from agent_cli.context import (
     compaction,
     target_tokens,
 )
+from agent_cli.controls import chosen, pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
 from agent_cli.files import attach_file
 from agent_cli.history import (
@@ -79,7 +80,7 @@ from agent_cli.models import (
     error_text,
     has_cap,
     model_key,
-    reasoning_effort,
+    portable,
     run_settings,
 )
 from agent_cli.prompts import prompt
@@ -135,6 +136,19 @@ NO_PROMPT = (
 NO_OUTPUTS = (
     "The provider refused a later call of this turn, so this history does not"
     " have my tool calls and their results. I can have used tools before that."
+)
+# For a turn with a model or an effort that the operator chose for its message.
+HISTORY_STAYS = (
+    "The cause can be the model or the effort that you chose for this message. The"
+    " earlier chat did not change. Choose another one in the message box, and send the"
+    " message again."
+)
+# The same, but the provider refused a later call: tools of the turn can have run.
+WORK_STAYS = (
+    "The cause can be the model or the effort that you chose for this message. The"
+    " earlier chat did not change. But I already did a part of the work for this"
+    " message, and it stays done. Look at it before you send the message again with"
+    " another choice: else the same work can happen twice."
 )
 # The prompt of a turn that the history does not have, because the process died.
 LEARNED = (
@@ -392,9 +406,8 @@ class Turns:
         *,
         output: Any,
     ) -> tuple[Any, list[ModelMessage]]:
-        key = model_key(self._settings, basis.facts)
+        key, effort = pick(self._settings, basis.facts, turn.item)
         model = self._models(key)
-        effort = reasoning_effort(self._settings, basis.facts)
         skills, levels, note, guide = (
             await asyncio.to_thread(
                 metadata.skills, self._settings.metadata, self._settings.skills
@@ -424,7 +437,7 @@ class Turns:
 
         alone = turn.answer is None
         window = context_window(basis.facts, key, model.context_window)
-        target = target_tokens(self._settings, window)
+        target = self._target(basis, turn, window)
         folder = turn.record.folder.name
         # An invocation runs beside the chat, and no session keeps its messages.
         file = (
@@ -451,7 +464,7 @@ class Turns:
                 # with much tool output drops its own prompt.
                 pin(text).content,
                 output_type=output,
-                message_history=history,
+                message_history=portable(history, model),
                 model=self._metered(basis, used, key, model, meter, alone=alone),
                 model_settings=run_settings(
                     key,
@@ -482,6 +495,21 @@ class Turns:
                 event_stream_handler=None if answer is None else stream,
             )
         return result.output, result.all_messages()
+
+    def _target(self, basis: Basis, turn: Turn, window: int | None) -> int:
+        """The size of the history for the compaction. It cuts the saved history for
+        good. So a small model that the operator chose for one message does not cut more
+        than the default model does. When the history is too long for it, the provider
+        refuses the call."""
+        target = target_tokens(self._settings, window)
+        if not chosen(turn.item):
+            return target
+        try:
+            key = model_key(self._settings, basis.facts)
+        except NoModelError:
+            return max(target, target_tokens(self._settings, None))
+        window = context_window(basis.facts, key, None)
+        return max(target, target_tokens(self._settings, window))
 
     def _metered(  # noqa: PLR0913 - the parts of the model
         self,
@@ -654,9 +682,13 @@ class Turns:
         """Run a turn. When the provider refuses its first call, the saved
         history can be the cause, and then each later turn would fail too. So
         try the histories of ``smaller``, at most three. No tool ran before such
-        a try."""
+        a try.
+
+        When the operator chose the model or the effort for this message, that is a
+        likely cause too. A choice for one turn never costs history, so there is no
+        other try."""
         output = REPLY_OUTPUT if turn.reply else QUIET_OUTPUT
-        more = smaller(history)
+        more = [] if chosen(turn.item) else smaller(history)
         past, turn.lost = history, ""
         while True:
             # One capture holds the messages of one run only.
@@ -704,6 +736,8 @@ class Turns:
             raise err
         failure = _failure(err)
         refused = _content_refused(err)
+        if refused and chosen(turn.item):
+            failure = f"{failure} {HISTORY_STAYS if unused else WORK_STAYS}"
         kept, lost, ending = run.messages, run.lost, failure
         if unused:
             # No call worked: the saved history stays.

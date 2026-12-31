@@ -1,3 +1,4 @@
+import { queryOptions } from "@tanstack/react-query";
 import { appUrl } from "../base";
 import { request, sendForm } from "./client";
 import type { ReasoningEffort, ValidationIssue } from "./types";
@@ -40,6 +41,21 @@ export type MachineOption =
       choices: { value: string; label: string; hint?: string }[];
     }
   | { key: string; type: "toggle"; label: string; default: boolean };
+
+/** A link that the agent put into the header of its page (5.7.9). The label is
+ * text of the machine. */
+export interface HeaderLink {
+  key: string;
+  label: string;
+  icon: string;
+  /** The port of the agent, or null for an outside address. */
+  port: string | null;
+  path: string | null;
+  /** The address to open. Null: the link is off. */
+  url: string | null;
+  host: string | null;
+  state: "active" | "off";
+}
 
 /** The values of the options that the operator changed. */
 export type OptionValues = Record<string, string | boolean>;
@@ -803,6 +819,8 @@ export const machineChatKeys = {
   requests: (agentId: string) => ["machine-chat", agentId, "requests"] as const,
   problems: (agentId: string) => ["machine-chat", agentId, "problems"] as const,
   options: (agentId: string) => ["machine-chat", agentId, "options"] as const,
+  headerLinks: (agentId: string) =>
+    ["machine-chat", agentId, "header-links"] as const,
   inbox: (agentId: string, state: "waiting" | "ended") =>
     ["machine-chat", agentId, "inbox", state] as const,
   turns: (agentId: string, filters: TurnFilters) =>
@@ -814,3 +832,17 @@ export const machineChatKeys = {
   grant: (agentId: string, requestId: string, subset: string) =>
     ["machine-chat", agentId, "grant", requestId, subset] as const,
 };
+
+export const headerLinksQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: machineChatKeys.headerLinks(agentId),
+    queryFn: async ({ signal }) =>
+      (
+        await request<{ links: HeaderLink[] }>(
+          "GET",
+          `${base(agentId)}/machine/header-links`,
+          undefined,
+          signal,
+        )
+      ).links,
+  });

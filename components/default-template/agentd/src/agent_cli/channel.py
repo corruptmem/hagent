@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -368,6 +368,22 @@ class Channel:
                 ):
                     return message
         return None
+
+    def options(self) -> tuple[list[dict[str, Any]], int]:
+        """The options of the message box that this agent declared, with their
+        version."""
+        found = self.call("GET", "/messages/options")
+        return list(found["options"]), int(found["version"])
+
+    def set_options(self, options: Sequence[Mapping[str, Any]], version: int) -> None:
+        """Replace the options of the message box. ``conflict``: they changed after
+        ``version``. An older app does not read the version."""
+        self.call(
+            "PUT",
+            "/messages/options",
+            {"options": list(options)},
+            params={"if_version": version},
+        )
 
     # ------------------------------------------------------------- rooms
 

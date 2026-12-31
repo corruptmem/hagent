@@ -24,6 +24,20 @@ def chat_capable(model: str) -> bool:
     return bool(_CHAT_FAMILY.match(model)) and not NOT_CHAT.search(model)
 
 
+def openrouter_id(provider: str, model: str) -> str | None:
+    """The ID of the same model in the OpenRouter list, or ``None``. Anthropic writes
+    ``claude-opus-4-5``, and OpenRouter ``anthropic/claude-opus-4.5``."""
+    if provider == "openrouter":
+        return model
+    if provider == "openai":
+        return f"openai/{model}"
+    if provider != "anthropic":
+        return None
+    name = re.sub(r"-(latest|[0-9]{8})$", "", model)
+    name = re.sub(r"(?<![0-9])([0-9]{1,2})-([0-9]{1,2})(?![0-9])", r"\1.\2", name)
+    return f"anthropic/{name.removesuffix('.0')}"
+
+
 def twin(provider: str, model: str) -> tuple[str, str] | None:
     """The same OpenAI model through the other provider, or ``None``:
     ``openai:<model>`` and ``openrouter:openai/<model>``."""

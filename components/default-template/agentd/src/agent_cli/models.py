@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
 
 import httpx2
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from opentelemetry import propagate
 from pydantic_ai.exceptions import ModelHTTPError, ModelQuotaExceededError
-from pydantic_ai.messages import CachePoint
+from pydantic_ai.messages import CachePoint, ModelMessage, ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.openai import (
@@ -407,6 +408,76 @@ class ChargedStream(OpenAIStreamedResponse):
         return {**found, **_charge(chunk.usage)} or None
 
 
+class OpenRouterProvider(OpenAIProvider):
+    """The channel for OpenRouter. With the name of ``OpenAIProvider``, the model of
+    OpenAI takes an answer of OpenRouter for its own one. It then sends the foreign IDs
+    and the reasoning, and OpenAI refuses the call."""
+
+    @property
+    def name(self) -> str:
+        return "openrouter"
+
+
+# Anthropic refuses another ID of a tool call. OpenAI takes at most 64 characters.
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _named(message: ModelMessage) -> ModelMessage:
+    """An answer of OpenRouter that an older program saved with the name of OpenAI."""
+    if (
+        not isinstance(message, ModelResponse)
+        or message.provider_name != "openai"
+        or "/" not in (message.model_name or "")
+    ):
+        return message
+    name = "openrouter"
+    parts: list[Any] = [
+        replace(cast("Any", p), provider_name=name)
+        if getattr(p, "provider_name", None) == "openai"
+        else p
+        for p in message.parts
+    ]
+    return replace(message, parts=parts, provider_name=name)
+
+
+def _vendor(name: str | None) -> str:
+    """The company in the name of a model of OpenRouter, for example ``anthropic``.
+    The rest of the name can differ between a call and its answer."""
+    return (name or "").removeprefix(OPENROUTER).partition("/")[0].lstrip("~")
+
+
+def _same_maker(message: ModelResponse, model: Model) -> bool:
+    """True when the API behind ``model`` made the tool calls of ``message``. Behind
+    OpenRouter, each vendor has its own API."""
+    return message.provider_name == model.system and (
+        model.system != "openrouter"
+        or _vendor(message.model_name) == _vendor(model.model_name)
+    )
+
+
+def portable(history: Sequence[ModelMessage], model: Model) -> list[ModelMessage]:
+    """``history`` for ``model``. A tool call of another provider, or of another vendor
+    of OpenRouter, can have an ID that this one refuses, for example
+    ``functions.shell:0``. It gets a new ID, always the same one. The own answers of
+    the vendor do not change, so its prompt cache stays."""
+    found = [_named(m) for m in history]
+    new = {
+        ident: f"call_{hashlib.sha256(ident.encode()).hexdigest()[:32]}"
+        for m in found
+        if isinstance(m, ModelResponse) and not _same_maker(m, model)
+        for p in m.parts
+        if (ident := getattr(p, "tool_call_id", None)) and not _CALL_ID.fullmatch(ident)
+    }
+    if not new:
+        return found
+
+    def part(p: Any) -> Any:
+        ident = new.get(getattr(p, "tool_call_id", None) or "")
+        return replace(p, tool_call_id=ident) if ident else p
+
+    return [replace(cast("Any", m), parts=[part(p) for p in m.parts]) for m in found]
+
+
 class ChargedModel(OpenAIChatModel):
     """Keeps the cost of a call in the details of its response."""
 
@@ -437,10 +508,11 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
                 cache=False if settings.cache == "off" else _fixed_part(settings.cache),
             ),
         )
-    provider = OpenAIProvider(
+    openai = key.startswith(OPENAI)
+    provider = (OpenAIProvider if openai else OpenRouterProvider)(
         base_url=settings.openai_base_url, api_key="hagent", http_client=http
     )
-    if key.startswith(OPENAI):
+    if openai:
         # Newer OpenAI models refuse function tools in chat completions. Only
         # with a profile, Pydantic AI asks for the encrypted reasoning.
         return OpenAIResponsesModel(
