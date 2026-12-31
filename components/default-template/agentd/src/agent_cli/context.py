@@ -1,15 +1,16 @@
 """The context of the agent as a file that it can edit in a turn.
 
-``context.json`` of the session has the messages of the last model call. It is a JSON
-list with one message on each line. ``ContextFile`` writes it before each call. For the
-first call of a turn, it waits for the answer: no tool ran before, and the provider can
-refuse the saved history, so the file keeps that until then. When the agent changed the
-file since the last call, the next call uses the changed messages and the ones that came
-after them.
+After each model call, the agent gets the messages of the call as ``context.edit.json``
+(``workfile``). It is a JSON list with one message on each line. Before the next call,
+``ContextFile`` takes the file. When the agent changed it, the call uses the changed
+messages and the ones that came after them.
 
-The program checks a changed file before it uses it (``check``). A bad one changes
-nothing: the file gets the old content again, the bad one stays as
-``context.refused.json``, and the meter of the next call tells the reason. When the
+``context.json`` stays the history of the program. A change gets into it when the
+provider took the first call with it. The same holds for the first call of a turn: the
+provider can refuse the saved history.
+
+The program checks a changed file before it uses it. A bad one changes nothing. It stays
+as ``context.refused.json``, and the meter of the next call tells the reason. When the
 provider refuses the first call after an edit, the old messages come back too.
 
 ``agent-cli context`` lists the parts of the file and does the same check.
@@ -18,7 +19,7 @@ provider refuses the first call after an edit, the old messages come back too.
 from __future__ import annotations
 
 import argparse
-import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Sequence
@@ -49,27 +50,32 @@ from agent_cli.edit import (
     BadContextError,
     check,
     fingerprint,
-    parse,
     prompt_text,
     size_of,
 )
 from agent_cli.history import (
     CONTEXT,
     History,
-    dump,
     line_of,
     not_open,
+    saved_form,
     without_reasoning,
-    write_file,
 )
 from agent_cli.journal import log_cause
 from agent_cli.settings import Settings
 from agent_cli.store import Store, StoreError, checked_name
 from agent_cli.tools import Turn
+from agent_cli.waits import last_write
+from agent_cli.workfile import (
+    WorkFile,
+    need_version,
+    stamped,
+    unstamped,
+    version_of,
+)
 
 log = logging.getLogger(__name__)
 
-REFUSED_FILE = "context.refused.json"
 # The statuses that the content of a call can cause: the saved history, the
 # prompt or a tool output.
 CONTENT_REFUSED = frozenset({400, 413, 422})
@@ -127,30 +133,18 @@ def _live(new: ModelMessage, old: Sequence[tuple[Any, Any]]) -> ModelMessage:
 
 
 def edited(
-    data: bytes,
+    messages: Sequence[ModelMessage],
     shown: Sequence[bytes],
     live: Sequence[ModelMessage],
-    *,
-    prompt: str,
-    limit: int,
-) -> list[ModelMessage] | None:
-    """The messages of the changed file ``data``. ``shown`` has the lines that the file
-    had for the messages ``live``. ``None``: only the form changed. Raise
-    ``BadContextError`` for a file that no call can use."""
-    messages = parse(data)
-    lines = [line_of(m) for m in messages]
-    if lines == list(shown):
-        return None
-    check(messages, prompt=prompt, limit=limit)
+) -> list[ModelMessage]:
+    """The checked ``messages`` of a changed file, for the run. ``shown`` has the lines
+    that the file had for the messages ``live``."""
     same = dict(zip(shown, live, strict=True))
     old: list[tuple[Any, Any]] = []
     for line, message in same.items():
         (before,) = ModelMessagesTypeAdapter.validate_json(b"[%s]" % line)
         old += zip(before.parts, message.parts, strict=True)
-    return [
-        same[line] if line in same else _live(message, old)
-        for line, message in zip(lines, messages, strict=True)
-    ]
+    return [same.get(line_of(m)) or _live(m, old) for m in messages]
 
 
 def _unmeasured(message: ModelMessage) -> ModelMessage:
@@ -163,25 +157,32 @@ def _unmeasured(message: ModelMessage) -> ModelMessage:
 
 @dataclass
 class ContextFile(AbstractCapability[Turn]):
-    """Holds the messages of one run and ``context.json`` together, and their size below
-    ``target``. ``prompt`` is the text of the turn with the folder name ``turn``.
-    ``notes`` are the lines for the next meter."""
+    """Gives the agent the context of one run as a file, takes its changes, and holds
+    the history below ``target``. ``prompt`` is the text of the turn with the folder
+    name ``turn``. ``notes`` are the lines for the next meter.
+
+    Each look at the files runs to its end, also when a stop comes (``last_write``).
+    Else a late write could replace what the end of the turn saves."""
 
     history: History
     turn: str
     prompt: str
     target: int
     notes: list[str]
-    # The content of the file and its messages, one line each. ``None``: the program
-    # could not write it, so a change of it means nothing.
-    _data: bytes | None = field(default=None, init=False)
-    _lines: list[bytes] = field(default_factory=list, init=False)
-    # The messages of the first call, until the provider took them.
-    _first: list[ModelMessage] | None = field(default=None, init=False)
+    # The provider took a call of this run.
     _begun: bool = field(default=False, init=False)
-    # The messages from before an edit that no call used yet.
+    # The agent has a file. The lines of its messages, and how many of them each older
+    # copy has. A copy counts while the messages at its start did not change.
+    _given: bool = field(default=False, init=False)
+    _lines: list[bytes] = field(default_factory=list, init=False)
+    _copies: dict[str, int] = field(default_factory=dict, init=False)
+    # The messages from before an edit that no call used yet, and its note.
     _undo: list[ModelMessage] | None = field(default=None, init=False)
+    _used: str = field(default="", init=False)
     _back: list[ModelMessage] | None = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        self._file = WorkFile(self.history.path.parent)
 
     @property
     def limit(self) -> int:
@@ -192,7 +193,7 @@ class ContextFile(AbstractCapability[Turn]):
     def env(self) -> dict[str, str]:
         """For ``agent-cli context`` in the shell of the agent."""
         return {
-            FILE_VAR: str(self.history.path),
+            FILE_VAR: str(self._file.path),
             PROMPT_VAR: fingerprint(self.prompt),
             LIMIT_VAR: str(self.limit),
         }
@@ -200,19 +201,17 @@ class ContextFile(AbstractCapability[Turn]):
     async def before_model_request(
         self, ctx: RunContext[Turn], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        before = list(ctx.messages)
         self._undo = self._back = None
-        found = await asyncio.to_thread(self.changed, before)
-        if found is not None:
-            self._undo = before
-            ctx.messages[:] = found
-            request_context = replace(request_context, messages=list(found))
+        if not self._begun:
+            await last_write(self._clean)
+        elif await last_write(self._look, ctx.messages):
+            request_context = replace(request_context, messages=list(ctx.messages))
         guard: TieredCompaction[Turn] = compaction(self.target)
         request_context = await guard.before_model_request(ctx, request_context)
         if self._begun:
-            await asyncio.to_thread(self._write, list(ctx.messages), ctx.deps)
-        else:
-            self._first = list(ctx.messages)
+            # The provider did not see an edit yet, so the history is the one before it.
+            safe = ctx.messages if self._undo is None else self._undo
+            await last_write(self._save, list(safe), ctx.deps)
         return request_context
 
     async def after_model_request(
@@ -222,10 +221,16 @@ class ContextFile(AbstractCapability[Turn]):
         request_context: ModelRequestContext,
         response: ModelResponse,
     ) -> ModelResponse:
+        """The provider took the messages, and no tool of the response runs yet."""
         del request_context
-        if self._first is not None:
-            first, self._first, self._begun = self._first, None, True
-            await asyncio.to_thread(self._write, first, ctx.deps)
+        sent = list(ctx.messages)
+        if sent and isinstance(sent[-1], ModelResponse):
+            sent.pop()
+        if not self._begun or self._undo is not None:
+            edit = self._undo is not None
+            self._begun, self._undo = True, None
+            await last_write(self._save, sent, ctx.deps, edit=edit)
+        await last_write(self._give, sent)
         return response
 
     async def prepare_model_request(
@@ -248,68 +253,136 @@ class ContextFile(AbstractCapability[Turn]):
         status = error.status_code if isinstance(error, ModelHTTPError) else None
         if self._undo is None or status not in CONTENT_REFUSED:
             raise error
-        bad = self._data
         self._back, self._undo = self._undo, None
         ctx.messages[:] = self._back
-        await asyncio.to_thread(self._refuse, bad or b"", "the provider refused it")
-        await asyncio.to_thread(self._write, list(self._back), ctx.deps)
+        with contextlib.suppress(ValueError):
+            self.notes.remove(self._used)
+        await last_write(self._refuse, "the provider refused it")
         raise RetryModelRequest from error
 
-    def changed(self, messages: Sequence[ModelMessage]) -> list[ModelMessage] | None:
-        """The messages with the edit of the agent, or ``None`` with no good edit. The
-        first ones of ``messages`` are the ones of the file."""
-        if self._data is None:
-            return None
+    async def finish(
+        self, messages: list[ModelMessage], turn: Turn
+    ) -> list[ModelMessage]:
+        """The messages at the end of the run. An edit in its last step counts too. A
+        later one stays for the next turn, which refuses it."""
+        found = list(messages)
+
+        def look() -> None:
+            self._look(found)
+            # A stop from here on also keeps the edit.
+            turn.seen = found
+
+        await last_write(look)
+        return found
+
+    def _clean(self) -> None:
+        """A turn can stop before the program looks at the file, for example in a
+        crash. No later turn uses its change: nothing tells how old it is."""
         try:
-            data = self.history.path.read_bytes()
+            if self._file.leftover():
+                why = "the turn ended before a call could use it"
+                self._tell(why, self._file.refused)
         except OSError as err:
-            self._refuse(b"", f"the file is not there ({err.strerror})")
-            return None
-        if data == self._data:
-            return None
-        count = len(self._lines)
+            log.warning("cannot clean up the old context: %s", log_cause(err))
+
+    def _look(self, messages: list[ModelMessage]) -> bool:
+        """Take the file of the agent, and put a good change into ``messages``. True
+        when there was one."""
+        if not self._given:
+            return False
+        self._given = False
         try:
-            found = edited(
-                data,
-                self._lines,
-                messages[:count],
-                prompt=fingerprint(self.prompt),
-                limit=self.limit,
-            )
+            data = self._file.take()
+        except OSError as err:
+            log.warning("cannot take the context of the agent: %s", log_cause(err))
+            self._tell(f"the program cannot read the file ({err.strerror})", None)
+            return False
+        if data is None:
+            self._tell("the file is not there", None)
+            return False
+        try:
+            found = self._merged(data, messages)
         except BadContextError as err:
-            self._refuse(data, str(err))
-            return None
+            self._refuse(str(err))
+            return False
         if found is None:
+            self._file.drop()
+            return False
+        self._undo = list(messages)
+        self.history.edited = True
+        messages[:] = found
+        return True
+
+    def _merged(
+        self, data: bytes, messages: Sequence[ModelMessage]
+    ) -> list[ModelMessage] | None:
+        """``messages`` with the change of ``data``, or ``None`` with no change."""
+        changed, version = unstamped(data)
+        if version == version_of([line_of(m) for m in changed]):
             return None
-        was, now = (size_of(m) for m in (messages[:count], found))
-        self.notes.append(f"context edit: used. About {was} tokens became {now}")
+        check(changed, prompt=fingerprint(self.prompt), limit=self.limit)
+        need_version(version)
+        count = self._copies.get(version)
+        if count is None:
+            msg = (
+                "the file comes from an old copy, and the context changed since then."
+                f" Start again from {self._file.path}"
+            )
+            raise BadContextError(msg)
+        found = edited(changed, self._lines[:count], messages[:count])
+        was, now = size_of(messages[:count]), size_of(found)
+        self._used = f"context edit: used. About {was} tokens became {now}"
+        self.notes.append(self._used)
         return [_unmeasured(m) for m in (*found, *messages[count:])]
 
-    def _refuse(self, data: bytes, why: str) -> None:
-        """Keep the bad file, and tell the agent. ``_write`` or the end of the turn
-        brings the old content back."""
-        text = f"context edit: refused, nothing changed. Cause: {why}"
-        log.warning("refused a changed context")
-        if data:
-            path = self.history.path.with_name(REFUSED_FILE)
-            try:
-                write_file(path, data)
-                text += f". Your file is {path}"
-            except OSError as err:
-                log.warning("cannot keep the refused context: %s", log_cause(err))
-        self.notes.append(text)
-
-    def _write(self, messages: list[ModelMessage], turn: Turn) -> None:
-        """A full disk never stops the turn."""
+    def _refuse(self, why: str) -> None:
+        """Keep the file that the program took, and tell the agent."""
+        path: Path | None = None
+        self.history.edited = False
         try:
-            self._lines = self.history.show(
-                messages, self.turn, lost=turn.lost, first=not turn.past
-            )
-            self._data = dump(self._lines)
-            turn.lost = ""
+            path = self._file.refuse()
         except OSError as err:
-            self._data = None
+            log.warning("cannot keep the refused context: %s", log_cause(err))
+        self._tell(why, path)
+
+    def _tell(self, why: str, path: Path | None) -> None:
+        log.warning("refused a changed context")
+        kept = f". Your file is {path}" if path else ""
+        self.notes.append(f"context edit: refused, nothing changed. Cause: {why}{kept}")
+
+    def _save(
+        self, messages: list[ModelMessage], turn: Turn, *, edit: bool = False
+    ) -> None:
+        """``edit``: the messages have a change of the agent that the provider took. A
+        full disk never stops the turn."""
+        try:
+            self.history.show(messages, self.turn, lost=turn.lost, first=not turn.past)
+            turn.lost = ""
+            if edit:
+                self.history.has_edit()
+        except OSError as err:
             log.warning("cannot write the context: %s", log_cause(err))
+
+    def _give(self, messages: list[ModelMessage]) -> None:
+        """Give the agent the messages of the call."""
+        plain = saved_form(messages)
+        lines = [line_of(m) for m in plain]
+        if lines[: len(self._lines)] != self._lines:
+            self._copies.clear()
+        self._lines = lines
+        self._copies[version_of(lines)] = len(lines)
+        try:
+            data = stamped(plain, lines, fingerprint(self.prompt))
+            try:
+                self._file.publish(data)
+            except FileExistsError:
+                # A job in the background wrote a file while the model worked.
+                self._file.take()
+                self._refuse("the file came while a model call ran")
+                self._file.publish(data)
+            self._given = True
+        except (OSError, BadContextError) as err:
+            log.warning("cannot give the context to the agent: %s", log_cause(err))
             self.notes.append(
                 "context edit: not possible now, the program cannot write the file"
             )
@@ -370,10 +443,13 @@ the message 12: `.[12].parts[0]` in jq. The message 12 is on line 14 of the file
 first line is "[".
 
 To make your context smaller, change the file: replace a long text by a short one, or
-remove whole messages. Keep each tool call together with its result, and keep the prompt
-of this turn. Your next model call uses the file. A bad file changes nothing, and the
-meter tells you why. A FILE in place of the context is a draft: check it here, and then
-copy it over the context.
+remove whole messages. Keep each tool call together with its result, and keep the
+message with the prompt of this turn as it is, with its metadata. Your next model call
+uses the file. A bad file changes nothing, and the meter tells you why.
+
+A FILE in place of the context is a draft: check it here, and then copy it over the
+context. Messages that came after your copy stay. When the context changed in another
+way since then, the program refuses the draft. Then start again from the present file.
 
 exit code: 0 the file is good, 1 it is not, 2 a wrong command or no context
 """
@@ -418,12 +494,14 @@ def main(argv: Sequence[str]) -> int:
     prompt = os.environ.get(PROMPT_VAR) if own else None
     limit = os.environ.get(LIMIT_VAR) if own else None
     try:
-        messages = parse(data)
+        messages, version = unstamped(data)
         print(f"file: {file}")
         size = size_of(messages)
         print(f"messages: {len(messages)}, about {size} tokens\n")
         print(listing(messages, prompt, found.largest))
         check(messages, prompt=prompt, limit=int(limit) if limit else None)
+        if prompt:
+            need_version(version)
     except BadContextError as err:
         print(f"\ncheck: refused. {err}")
         return 1

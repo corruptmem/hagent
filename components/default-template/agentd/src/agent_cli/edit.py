@@ -41,6 +41,17 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode(errors="replace")).hexdigest()[:16]
 
 
+def prompt_at(messages: Sequence[ModelMessage], prompt: str) -> int | None:
+    """The place of the message with the prompt of the turn, by its fingerprint."""
+    for index in range(len(messages) - 1, -1, -1):
+        for part in messages[index].parts:
+            if isinstance(part, UserPromptPart) and (
+                fingerprint(prompt_text(part)) == prompt
+            ):
+                return index
+    return None
+
+
 def size_of(messages: Sequence[ModelMessage]) -> int:
     """About how many tokens ``messages`` have, with no instructions: the file does not
     have them. The meter, the check and the command all use this size."""
@@ -80,11 +91,7 @@ def check(
         msg = "the last message is not of the kind request"
         raise BadContextError(msg)
     check_pairs(messages)
-    if prompt is not None and not any(
-        isinstance(p, UserPromptPart) and fingerprint(prompt_text(p)) == prompt
-        for m in messages
-        for p in m.parts
-    ):
+    if prompt is not None and prompt_at(messages, prompt) is None:
         msg = "the prompt of the current turn is not there, or its text changed"
         raise BadContextError(msg)
     size = size_of(messages)
@@ -95,7 +102,8 @@ def check(
 
 def check_pairs(messages: Sequence[ModelMessage]) -> None:
     """Each tool call needs its result in the next request, and each result its call."""
-    waits: dict[str, str] = {}
+    # The place and the tool of each call with no result yet.
+    waits: dict[str, tuple[str, str]] = {}
     for index, message in enumerate(messages):
         if not message.parts:
             msg = f"the message {index} has no parts. Remove the whole message"
@@ -107,29 +115,43 @@ def check_pairs(messages: Sequence[ModelMessage]) -> None:
                     f"the message {index} has only reasoning. Remove the whole message"
                 )
                 raise BadContextError(msg)
-            waits = {
-                p.tool_call_id: f"{index}.{number}"
-                for number, p in enumerate(message.parts)
-                if isinstance(p, ToolCallPart)
-            }
+            for number, call in enumerate(message.parts):
+                if not isinstance(call, ToolCallPart):
+                    continue
+                if call.tool_call_id in waits:
+                    first, _ = waits[call.tool_call_id]
+                    msg = (
+                        f"the tool calls {first} and {index}.{number} have the same ID"
+                    )
+                    raise BadContextError(msg)
+                waits[call.tool_call_id] = f"{index}.{number}", call.tool_name
             continue
         for number, part in enumerate(message.parts):
-            ident = _answers(part)
-            if ident is not None and waits.pop(ident, None) is None:
+            answered = _answers(part)
+            if answered is None:
+                continue
+            ident, name = answered
+            place, tool = waits.pop(ident, ("", ""))
+            if not place:
                 msg = f"the tool result {index}.{number} has no call before it"
+                raise BadContextError(msg)
+            if name != tool:
+                msg = (
+                    f"the tool result {index}.{number} is not of the tool of its call"
+                    f" {place}"
+                )
                 raise BadContextError(msg)
     _check_open(waits)
 
 
-def _answers(part: Any) -> str | None:
-    """The ID of the tool call that ``part`` of a request answers."""
-    if getattr(part, "tool_name", None) is None:
-        return None
+def _answers(part: Any) -> tuple[str, str] | None:
+    """The ID and the tool of the call that ``part`` of a request answers."""
+    name = getattr(part, "tool_name", None)
     ident = getattr(part, "tool_call_id", None)
-    return ident if isinstance(ident, str) else None
+    return (ident, name) if isinstance(ident, str) and name is not None else None
 
 
-def _check_open(waits: Mapping[str, str]) -> None:
-    for place in waits.values():
+def _check_open(waits: Mapping[str, tuple[str, str]]) -> None:
+    for place, _ in waits.values():
         msg = f"the tool call {place} has no result after it"
         raise BadContextError(msg)

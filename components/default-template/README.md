@@ -284,7 +284,9 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | Path | Content |
 |---|---|
 | `sessions/NAME/session.json` | The times, the tokens, the cost and the origin of the session. |
-| `sessions/NAME/context.json` | The history that the next model call gets. See "The context and its cost". |
+| `sessions/NAME/context.json` | The history that the next turn gets. See "The context and its cost". |
+| `sessions/NAME/context.edit.json` | The copy that the agent can change while a turn runs. |
+| `sessions/NAME/context.refused.json` | The last bad change of the agent. |
 | `sessions/NAME/turns/YYYY-MM/NNNN-ID/` | One folder for each turn. |
 | `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
 | `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
@@ -312,10 +314,12 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 The context is all that the model gets in a call: the instructions, the tools and the
 messages. The agent pays for all of it in each call.
 
-**The meter.** Each call ends with a block `<meter>`. It has the turn, the time, the
-model, the cost of today and of the turn, the size of the messages, the context window
-(the most tokens of a call) and the cached tokens of the last call. A value that nobody
-knows is `unknown`. The program makes the block for one call, and no history has it.
+**The meter.** Each model call of a turn ends with a block `<meter>`. It has the turn,
+the time, the model, the cost of today and of the turn, the size of the messages, the
+context window (the most tokens of a call) and the cached tokens of the last call. A
+value that nobody knows is `unknown`. So is the cost of the turn after a call with no
+usage. The program makes the block for one call, and no history has it. The quick check
+of a room is no turn, so it has no meter.
 
 The prompt cache of a provider keeps the start of a prompt, so that the next call pays
 less for it. The mark of this cache stands before the meter. So the meter does not
@@ -323,24 +327,33 @@ change the start of the next prompt. GPT-5.6 and later need the mark: without it
 read only the instructions from the cache. An OpenRouter model of another company than
 OpenAI gets no mark.
 
-**The file.** While a turn runs, `context.json` has the messages of the last model call.
-It is a JSON list with one message on each line. The agent can change it in the shell,
-and the next call uses the change. The program checks the change first: the file parses,
-each tool call has its result, the prompt of the turn is there, and the size is at most
-2 times the limit of the history. A bad change does nothing. The file gets its old
-content back, the bad one stays as `context.refused.json`, and the meter tells the
-reason. The old messages also come back when the provider refuses the first call after
-a change.
+**The file.** After each model call of a turn, the agent gets the messages of the call as
+`context.edit.json`. It is a JSON list with one message on each line. The agent can
+change it in the shell, and the next call uses the change. The messages that came after
+the file stay. `context.json` is the history of the program. The program never uses a
+change before a check, and `context.json` gets it only after the provider took a call
+with it.
+
+The program checks these points:
+
+- The file parses.
+- Each tool call has its result, and each result has the tool of its call.
+- The prompt of the turn is there, with its `metadata`.
+- The size is at most 2 times the limit of the history.
+- The file does not come from an old copy. The `metadata` of the prompt has a version. A
+  copy is old when an edit or the automatic compaction changed its messages later.
+
+A bad change does nothing. The bad file stays as `context.refused.json`, and the meter
+tells the reason. The old messages also come back when the provider refuses the first
+call after a change. When a turn ends before the program looks at a change, for example
+in a crash, the next turn refuses it in the same way.
 
 `agent-cli context` lists the parts of the context with their size and does the same
-check. `agent-cli context --help` has the rules.
+check. It cannot see that a copy is old. `agent-cli context --help` has the rules.
 
-`context.good.json` is there only while a turn runs. It is a copy of the last good file.
-When the process dies after a bad change, the next start uses the copy.
-
-An older agent reads the file too, because it is still one JSON list. A file of an older
-agent needs no change. An invocation runs beside the chat with a history of its own. It
-has a meter, but no file.
+An older agent reads `context.json` too, because it is still one JSON list. A file of an
+older agent needs no change. An invocation runs beside the chat with a history of its
+own. It has a meter, but no file.
 
 **The limit of the history.** `AGENTD_HISTORY_TOKENS` sets the size at which the program
 removes old tool results and then the oldest messages. With `auto`, the default, it is

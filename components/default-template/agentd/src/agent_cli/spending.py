@@ -111,13 +111,19 @@ def price_of(
 @dataclass(slots=True)
 class Used:
     """The calls, the tokens and the cost of one turn. ``cost_usd`` is ``None`` when a
-    call has no known price."""
+    call has no known price. ``sure`` is false when it has an estimate for a call that
+    the provider did not measure."""
 
     requests: int = 0
     input: int = 0
     cached: int = 0
     output: int = 0
     cost_usd: float | None = 0.0
+    sure: bool = True
+
+    @property
+    def known_usd(self) -> float | None:
+        return self.cost_usd if self.sure else None
 
     def add(self, usage: RequestUsage, cost: float | None) -> None:
         self.input += usage.input_tokens
@@ -379,13 +385,13 @@ class MeteredModel(WrapperModel):
         response, usage = call.response, RequestUsage()
         cost: float | None = 0.0
         sure = False
+        reported: RequestUsage | None = None
         if response is not None:
             usage = response.usage
             # A call always has an input. Without its number, the call ended early or
             # the provider does not tell. It still counts what it did.
             known = usage.input_tokens > 0
-            if known and self._meter is not None:
-                self._meter.last = usage
+            reported = usage if known else None
             if not known:
                 said = _size([response]) // CHARACTERS
                 usage = RequestUsage(
@@ -405,6 +411,10 @@ class MeteredModel(WrapperModel):
             self._spending.unsure(most - (cost or 0))
         self._spending.add(usage, cost)
         self._used.add(usage, cost)
+        self._used.sure = self._used.sure and sure
+        if self._meter is not None:
+            answered = response is not None and bool(response.parts)
+            self._meter.ended(reported, answered=answered)
 
     async def _metered(self, messages: list[ModelMessage]) -> list[ModelMessage]:
         return messages if self._meter is None else await self._meter.add(messages)

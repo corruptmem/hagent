@@ -63,6 +63,7 @@ from agent_cli.history import (
     after_cut,
     after_failure,
     after_stop,
+    closed,
     open_turn,
     smaller,
 )
@@ -147,8 +148,6 @@ LEARNED = (
     "[The {kind} {id}. The process stopped at the end of its turn {turn}, so this"
     " history has only my answer. The folder of the turn has its steps.]"
 )
-# The answer of a turn whose process died before its end.
-CUT = "[The process stopped in this turn, so nobody got an answer.]"
 # ``metadata.skills`` of a session that gets none.
 NO_SKILLS: tuple[list[Any], dict[str, Any], str] = ([], {}, "")
 SKILLS_HEAD = "# Skills from other sources"
@@ -443,7 +442,7 @@ class Turns:
             turn.record.started,
             key,
             window,
-            lambda: turn.record.used.cost_usd,
+            lambda: turn.record.used.known_usd,
             self._channel.budget,
             first=basis.facts.get("budget") or {},
             notes=[] if file is None else self._notes,
@@ -456,7 +455,9 @@ class Turns:
                 pin(text).content,
                 output_type=output,
                 message_history=portable(history, model.system),
-                model=self._metered(basis, turn.record.used, key, model, meter),
+                model=self._metered(
+                    basis, turn.record.used, key, model, meter, alone=alone
+                ),
                 model_settings=run_settings(
                     key,
                     model,
@@ -487,8 +488,7 @@ class Turns:
             )
         messages = result.all_messages()
         if file is not None:
-            # An edit in the last step of the turn counts too.
-            messages = await asyncio.to_thread(file.changed, messages) or messages
+            messages = await file.finish(messages, turn)
         return result.output, messages
 
     def _target(self, basis: Basis, turn: Turn, window: int | None) -> int:
@@ -506,15 +506,21 @@ class Turns:
         window = context_window(basis.facts, key, None)
         return max(target, target_tokens(self._settings, window))
 
-    def _metered(
+    def _metered(  # noqa: PLR0913 - the parts of the model
         self,
         basis: Basis,
         used: Used,
         key: str,
         model: Model,
         meter: Meter | None = None,
+        *,
+        alone: bool = False,
     ) -> Model:
-        price = price_of(basis.facts, key, self._settings.cache)
+        # An invocation has only the short entries of the prompt cache.
+        cache = self._settings.cache
+        if alone and cache == "1h":
+            cache = "5m"
+        price = price_of(basis.facts, key, cache)
         most = self._settings.max_requests
         return MeteredModel(
             model,
@@ -523,7 +529,7 @@ class Turns:
             self._spending,
             used,
             max_requests=most,
-            hour=self._settings.cache == "1h",
+            hour=cache == "1h",
             meter=meter,
         )
 
@@ -632,8 +638,7 @@ class Turns:
         reply, view = turn.reply, turn.view
         room = turn.item.kind in ROOM_KINDS
         history = await asyncio.to_thread(self._history.load)
-        if open_turn(history) is not None:
-            history = after_cut(history, CUT)
+        history = closed(history)
         turn.past = history
         question = await self._question(turn.item)
         item = await bring_files(turn.item, self._channel, turn.record.folder)
@@ -1014,7 +1019,7 @@ class Turns:
         """A failure, for example a full disk, never stops the turn: its work is
         done."""
         try:
-            await asyncio.to_thread(self._history.save, messages, lost)
+            await last_write(self._history.save, messages, lost)
         except OSError as err:
             log.warning("cannot save the chat history: %s", log_cause(err))
             cause = err.strerror or str(err) or type(err).__name__

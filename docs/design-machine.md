@@ -1625,6 +1625,9 @@ budget day from the meter (TASK-210.4).
 `GET /self?only=budget` returns only `agent_id` and `budget` (TASK-297.4). It is fast,
 so a program can ask before each model call. An older app ignores `only` and returns all
 facts.
+The default agent does this for its meter: a block with the cost and the size of the
+context at the end of each model call of a turn. The quick check of a room is no turn, so
+it has no meter.
 
 ```json
 {

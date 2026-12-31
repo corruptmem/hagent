@@ -27,7 +27,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from agent_cli.edit import BadContextError, check_pairs, parse
+from agent_cli.edit import BadContextError, parse
 from agent_cli.files import without_files
 from agent_cli.journal import log_cause
 from agent_cli.rooms import Mark
@@ -35,6 +35,10 @@ from agent_cli.rooms import Mark
 log = logging.getLogger(__name__)
 # The file of the history in the folder of a session.
 CONTEXT = "context.json"
+# A changed copy of the agent (``workfile``), until the history has its change.
+CLAIMED = "context.claimed.json"
+# The answer of a turn whose process died before its end.
+CUT = "[The process stopped in this turn, so nobody got an answer.]"
 # In the last message of the file while its turn runs, with the folder name of the turn.
 # No provider gets it.
 OPEN = "open_turn"
@@ -117,7 +121,7 @@ def line_of(message: ModelMessage) -> bytes:
 
 def dump(lines: Sequence[bytes]) -> bytes:
     """A JSON list with one message on each line. A model can edit it with line tools,
-    and each older program reads it too."""
+    and an older program reads it too."""
     return b"[\n" + b",\n".join(lines) + b"\n]\n" if lines else b"[]\n"
 
 
@@ -145,12 +149,12 @@ class History:
 
     def __init__(self, folder: Path) -> None:
         self._path = folder / CONTEXT
-        # What the program wrote last in a turn that runs. The agent can change the file
-        # at that time, and the process can die before it checks the change.
-        self._good = folder / "context.good.json"
+        self._claimed = folder / CLAIMED
         self._note = folder / "context.lost"
         # A loss that is not in the file ``_note`` yet, or an empty text.
         self._unwritten = ""
+        # This process has a change of the agent that is not on the disk yet.
+        self.edited = False
 
     @property
     def lost(self) -> str:
@@ -175,30 +179,6 @@ class History:
     def path(self) -> Path:
         return self._path
 
-    def _undo_bad_edit(self) -> None:
-        """Bring the last good file back, when a turn ended with its process after a
-        bad change of the file."""
-        try:
-            good = self._good.read_bytes()
-        except OSError:
-            return
-        try:
-            data = self._path.read_bytes()
-        except FileNotFoundError:
-            data = b""
-        if data == good:
-            return
-        try:
-            if messages := parse(data):
-                check_pairs(messages)
-                return
-        except BadContextError as err:
-            log.warning("a changed context is not valid: %s", err)
-        try:
-            write_file(self._path, good)
-        except OSError as err:
-            log.warning("cannot bring the context back: %s", log_cause(err))
-
     def first_turn_runs(self) -> bool:
         """True when the file has only messages of the first turn, which still runs."""
         try:
@@ -210,7 +190,6 @@ class History:
         )
 
     def load(self) -> list[ModelMessage]:
-        self._undo_bad_edit()
         try:
             return ModelMessagesTypeAdapter.validate_json(self._path.read_bytes())
         except FileNotFoundError:
@@ -251,11 +230,15 @@ class History:
         without its note."""
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
-        self._replace(
-            [line_of(without_files(_plain(not_open(m)))) for m in messages], lost
-        )
+        self._replace([line_of(m) for m in saved_form(messages)], lost)
+        if self.edited:
+            self.has_edit()
+
+    def has_edit(self) -> None:
+        """The file has the change of the agent, so the changed copy can go."""
+        self.edited = False
         with contextlib.suppress(OSError):
-            self._good.unlink(missing_ok=True)
+            self._claimed.unlink(missing_ok=True)
 
     def _replace(self, lines: Sequence[bytes], lost: str) -> None:
         with replacing(self._path, dump(lines)):
@@ -274,19 +257,16 @@ class History:
         *,
         lost: str = "",
         first: bool = False,
-    ) -> list[bytes]:
+    ) -> None:
         """Write the messages of a model call of ``turn``, in the form of ``save`` and
-        with the same ``lost``. ``first``: the session had no history before. Return the
-        line of each message."""
-        shown = [without_files(_plain(not_open(m))) for m in messages]
+        with the same ``lost``. ``first``: the session had no history before."""
+        shown = saved_form(messages)
         if shown:
             last = shown[-1]
             note = {OPEN: turn} | ({FIRST: True} if first else {})
             shown[-1] = replace(last, metadata={**(last.metadata or {}), **note})
         lines = [line_of(m) for m in shown]
         self._replace(lines, lost)
-        write_file(self._good, dump(lines))
-        return lines
 
     def _keep(self) -> None:
         """Keep the history file also as ``context.bad``, but never in place of a
@@ -301,6 +281,11 @@ class History:
         tmp.unlink(missing_ok=True)
         tmp.hardlink_to(self._path)
         tmp.replace(bad)
+
+
+def saved_form(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with no instructions, no pin and no file content."""
+    return [without_files(_plain(not_open(m))) for m in messages]
 
 
 def _plain(message: ModelMessage) -> ModelMessage:
@@ -405,6 +390,11 @@ def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMess
 def after_cut(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:
     """The history of a turn whose process ended in it, with ``text`` as its answer."""
     return after_failure([*messages[:-1], not_open(messages[-1])], text)
+
+
+def closed(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with an end for a turn whose process ended in it."""
+    return messages if open_turn(messages) is None else after_cut(messages, CUT)
 
 
 def after_stop(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:

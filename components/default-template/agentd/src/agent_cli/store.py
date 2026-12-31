@@ -47,9 +47,14 @@ from pathlib import Path
 from typing import IO, Any, Self
 
 from agent_cli.delivery import DELIVERED, NOWHERE, Deliveries, Delivery
+from agent_cli.edit import BadContextError, parse
 from agent_cli.history import (
     EndedItems,
     History,
+    closed,
+    dump,
+    line_of,
+    open_turn,
     read_json,
     try_write,
     write_file,
@@ -671,6 +676,9 @@ class Store:
         for old, new in OLD_SESSION.items():
             with contextlib.suppress(FileNotFoundError):
                 files[old] = (folder / new).read_bytes()
+        chat = "threads/chat.json"
+        if chat in files:
+            files[chat] = _with_end(files[chat])
         _make(self._root / "threads")
         for name, data in files.items():
             write_file(self._root / name, data)
@@ -876,6 +884,18 @@ class _Links:
             shutil.rmtree(path, ignore_errors=True)
         else:
             path.unlink(missing_ok=True)
+
+
+def _with_end(data: bytes) -> bytes:
+    """The history ``data`` for an older program, which does not know a turn that its
+    process did not end. It keeps a history that does not parse as ``chat.bad``."""
+    try:
+        messages = parse(data)
+    except BadContextError:
+        return data
+    if open_turn(messages) is None:
+        return data
+    return dump([line_of(m) for m in closed(messages)])
 
 
 def _aside(path: Path, name: Path) -> None:
