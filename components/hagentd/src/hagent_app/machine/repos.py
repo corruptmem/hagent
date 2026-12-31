@@ -686,7 +686,7 @@ class MachineRepos:
             return
         await self.registered(agent_id, name)
         key = key_of(agent_id, name)
-        if (release := await self.releases.newest(agent_id, key)) is not None:
+        if (release := await self.releases.newest(agent_id)) is not None:
             async with self._sync_lock(key):
                 await self.releases.offer(key, self.pusher.revision(key), release)
 

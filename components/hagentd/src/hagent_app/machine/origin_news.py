@@ -33,7 +33,6 @@ from hagent_app.machine.origin import (
     Origins,
     Refs,
     of_program,
-    of_template,
 )
 from hagent_app.repos.push import Revision
 from hagent_app.repos.wire import ZERO
@@ -118,7 +117,8 @@ class OriginNews:
         news = {
             b: c
             for b, c in refs.heads.items()
-            if refs.told.get(b) != c and (of_program(b) or (b == "main" and not copy))
+            if refs.told.get(b) != c
+            and (of_program(b) or b in refs.offers or (b == "main" and not copy))
         }
         # An agent from before this feature knows its ``main``.
         silent = news.get("main") is not None and "main" not in refs.told
@@ -128,7 +128,7 @@ class OriginNews:
             shown["main"] = refs.others
         if shown:
             event = await self._event(agent_id, key, refs, shown)
-            if offer := next((b for b in shown if of_template(b)), None):
+            if offer := next((b for b in shown if b in refs.offers), None):
                 event["template"] = TEMPLATE_TEXT.format(
                     branch=offer, origin=facts["origin"]
                 )

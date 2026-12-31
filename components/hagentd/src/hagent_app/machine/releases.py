@@ -8,16 +8,19 @@ git bundle (``SUFFIX``).
 
 The operator chooses the image for new agents. When it has a newer release than an agent
 started from, the app puts the branch ``template/<version>`` into the origin of the
-agent. Its commit has the files of the release. Its parents are the last offer and the
-release that the agent started from. So git finds the clean old files, and a merge keeps
-the changes of the agent.
+agent. Its commit has the files of the release. Its parents are the newest release in
+``main`` and the last offer. So git finds the clean old files, and a merge keeps the
+changes of the agent.
 
 Rules:
 
 - The image must come from the place that the image of the agent came from: only the tag
   of the release can differ.
 - The app never changes a file of the machine. The agent merges, or deletes the branch.
-  The app offers a release one time.
+- ``main`` says what the agent has. The app never offers a release that ``main`` has, or
+  that is not newer than each release there and than the last offer.
+- The app changes only the branch that it made: ``OFFERED`` keeps its name and commit. A
+  branch of the agent stays, and the offer takes another name.
 - A bundle is untrusted. git checks it with the limits of a push, and it is only data
   for the agent, as each other branch.
 """
@@ -38,12 +41,11 @@ from hagent_app.common.threads import run_to_end
 from hagent_app.machine.mirror import MAIN, MIB, MirrorError
 from hagent_app.machine.origin import (
     OFFERED,
-    TEMPLATES,
     TOLD,
     OriginError,
     Origins,
     Refs,
-    of_template,
+    clash,
 )
 from hagent_app.repos.push import Revision
 from hagent_app.repos.store import LOCAL, GitStore, StoreGit, home_of, url_of
@@ -60,8 +62,11 @@ KEEP_FREE_BYTES: Final = 512 * MIB
 # The time to the next look at the address of the image.
 AGAIN_SECONDS: Final = 24 * 3600.0
 RETRY_SECONDS: Final = 3600.0
-# The first commits of ``main`` that the app looks at. A merge can bring more than one.
-MAX_ROOTS: Final = 20
+# The releases in ``main`` that the app looks at, and the commits that it compares.
+MAX_KNOWN: Final = 100
+MAX_COMMITS: Final = 50_000
+_NAMES: Final = ("template", "hagent-template")
+_FORMAT: Final = "%H %T %at %s"
 _SUBJECT = re.compile(r"Start from (\S{1,200}) (\S{1,100})")
 _TAG = re.compile(r"/releases/(?:download/[^/]+|latest/download)/")
 _PINNED = re.compile(r"/releases/download/[^/]+/")
@@ -72,7 +77,9 @@ _MAIL: Final = "template@hagent.invalid"
 @dataclass(frozen=True, slots=True)
 class Release:
     commit: str
-    # The seconds of its commit date. The build sets it, so it orders the releases.
+    tree: str
+    # The seconds of its author date. The build sets it, so it orders the releases. A
+    # rebase of the agent keeps it.
     time: int
     source: str
     version: str
@@ -107,16 +114,16 @@ class TemplateReleases:
         self._lock = asyncio.Lock()
         # By address: the release or ``None``, and the time of the next look.
         self._found: dict[str, tuple[Release | None, float]] = {}
-        # The release that the app compared with a repository.
-        self._done: dict[str, str] = {}
+        # The release, ``main`` and the offers of the last comparison of a repository.
+        self._done: dict[str, tuple[str, ...]] = {}
 
     @property
     def _repo(self) -> Path:
         return self._folder / "releases.git"
 
-    async def newest(self, agent_id: str, key: str) -> Release | None:
-        """The release that the app did not compare with this repository yet. It can
-        need a download, so the caller holds no lock."""
+    async def newest(self, agent_id: str) -> Release | None:
+        """The release of the image for new agents, when it can be one for this agent.
+        It can need a download, so the caller holds no lock."""
         address = self._image()
         started = await self._started(agent_id) if address else None
         if (
@@ -131,8 +138,6 @@ class TemplateReleases:
             if time.monotonic() >= again:
                 release, wait = await self._download(address, release)
                 self._found[address] = release, time.monotonic() + wait
-        if release is None or self._done.get(key) == release.commit:
-            return None
         return release
 
     async def _download(
@@ -175,13 +180,9 @@ class TemplateReleases:
     async def _release(self, repo: Path, commit: str) -> Release | None:
         """The release that a commit is, or ``None``."""
         out = await self._git.run(
-            home_of(repo), repo, "log", "-1", "--format=%ct %s", commit, "--"
+            home_of(repo), repo, "log", "-1", f"--format={_FORMAT}", commit, "--"
         )
-        date, _, subject = out.decode("utf-8", "replace").rstrip("\n").partition(" ")
-        found = _SUBJECT.fullmatch(subject)
-        if found is None:
-            return None
-        return Release(commit, int(date), found[1], found[2])
+        return _parse(out.decode("utf-8", "replace").rstrip("\n"))
 
     # ------------------------------------------------------------ the offer
 
@@ -195,36 +196,63 @@ class TemplateReleases:
         refs = await origins.refs(repo)
         if (main := refs.heads.get("main")) is None:
             return
-        parents = await self._parents(repo, main, refs.offered, release.source)
-        if parents and release.time > max(p.time for p in parents):
-            version = _short(release)
-            branch = f"{TEMPLATES}/{version}"
-            if name_problem(branch) is not None:
-                raise OriginError("git_failed", f"a bad version: {version!r}")
-            commit = await self._commit(repo, release, version, parents)
+        state = (release.commit, main, *refs.offered.values())
+        if self._done.get(key) == state:
+            return
+        known = await self._known(repo, main, release.source)
+        last = [await self._release(repo, c) for c in refs.offered.values()]
+        has = [*known, *(r for r in last if r is not None)]
+        if (
+            known
+            and release.time > max(r.time for r in has)
+            and not await self._has_files(repo, main, release)
+        ):
+            branch = _free(refs, _short(release))
+            commit = await self._commit(repo, release, [r.commit for r in has])
             await origins.move(key, revision, _moves(refs, branch, commit))
-        self._done[key] = release.commit
+        else:
+            # An offer is no such state: a repository that comes again gets it again.
+            self._done[key] = state
 
-    async def _parents(
-        self, repo: Path, main: str, offered: str | None, source: str
-    ) -> list[Release]:
-        """The last offer, and each release of this source in ``main``."""
-        found = [] if offered is None else [await self._release(repo, offered)]
+    async def _known(self, repo: Path, main: str, source: str) -> list[Release]:
+        """The releases of this source in the history of ``main``: the first commit of
+        the image and the offers that the agent merged."""
         out = await self._git.run(
-            home_of(repo), repo, "rev-list", "--max-parents=0", main, "--"
+            home_of(repo),
+            repo,
+            "log",
+            "--fixed-strings",
+            f"--grep=Start from {source} ",
+            f"--max-count={MAX_KNOWN}",
+            f"--format={_FORMAT}",
+            main,
+            "--",
+            max_output=MIB,
         )
-        roots = out.decode().split()[:MAX_ROOTS]
-        if offered is not None:
-            reached = self._origins.store.reached
-            roots = [r for r in roots if not await reached(repo, r, offered)]
-        found += [await self._release(repo, root) for root in roots]
+        found = map(_parse, out.decode("utf-8", "replace").split("\n"))
         return [r for r in found if r is not None and r.source == source]
 
-    async def _commit(
-        self, repo: Path, release: Release, version: str, parents: list[Release]
-    ) -> str:
-        """The files of the release, after the releases that the agent has."""
+    async def _has_files(self, repo: Path, main: str, release: Release) -> bool:
+        """A commit of ``main`` has exactly these files, for example without a merge."""
+        out = await self._git.run(
+            home_of(repo),
+            repo,
+            "log",
+            f"--max-count={MAX_COMMITS}",
+            "--format=%T",
+            main,
+            "--",
+            max_output=4 * MIB,
+        )
+        return release.tree in out.decode().split()
+
+    async def _commit(self, repo: Path, release: Release, has: list[str]) -> str:
+        """The files of the release, after the newest of the commits ``has``."""
         origins = self._origins
+        out = await self._git.run(
+            home_of(repo), repo, "merge-base", "--independent", *has
+        )
+        parents = out.decode().split()
         await origins.store.unlock(repo)
         # The objects only: no ref moves.
         await origins.store.fetch(
@@ -245,11 +273,11 @@ class TemplateReleases:
             home_of(repo),
             repo,
             "commit-tree",
-            *(part for p in parents for part in ("-p", p.commit)),
+            *(part for p in parents for part in ("-p", p)),
             "-m",
             f"Start from {release.source} {release.version}",
             "-m",
-            f"The files of the release {version}, for git merge. See image/UPDATE.md.",
+            "The files of this release, for git merge. See image/UPDATE.md.",
             f"{release.commit}^{{tree}}",
             env=who,
         )
@@ -261,17 +289,24 @@ class TemplateReleases:
         if not (repo / "HEAD").is_file():
             return None
         refs = await self._origins.refs(repo)
-        if refs.offered is None:
+        main = refs.heads.get("main")
+        if not refs.offered or main is None:
             return None
-        release, main = await self._release(repo, refs.offered), refs.heads.get("main")
-        if release is None or main is None:
+        (commit,) = refs.offered.values()
+        if (release := await self._release(repo, commit)) is None:
             return None
-        taken = await self._origins.store.reached(repo, refs.offered, main)
-        open_ = any(of_template(b) for b in refs.heads)
+        taken = await self._origins.store.reached(repo, commit, main)
         return {
             "version": _short(release),
-            "state": "taken" if taken else "offered" if open_ else "refused",
+            "state": "taken" if taken else "offered" if refs.offers else "refused",
         }
+
+
+def _parse(line: str) -> Release | None:
+    """A line of ``_FORMAT``."""
+    commit, tree, date, subject = [*line.split(" ", 3), "", "", ""][:4]
+    found = _SUBJECT.fullmatch(subject)
+    return found and Release(commit, tree, int(date), found[1], found[2])
 
 
 def _short(release: Release) -> str:
@@ -279,12 +314,23 @@ def _short(release: Release) -> str:
     return release.version.removeprefix(release.source.rpartition("/")[2] + "-")
 
 
+def _free(refs: Refs, version: str) -> str:
+    """A name for the offer that no other branch needs."""
+    others = [b for b in (*refs.heads, *refs.remote) if b not in refs.offers]
+    for name in _NAMES:
+        for end in ("", *(f"-{n}" for n in range(2, 10))):
+            branch = f"{name}/{version}{end}"
+            if name_problem(branch) is not None:
+                raise OriginError("git_failed", f"a bad version: {version!r}")
+            if not any(clash(branch, b) for b in others):
+                return branch
+    raise OriginError("git_failed", "no free name for the branch of the template")
+
+
 def _moves(refs: Refs, branch: str, commit: str) -> list[tuple[str, str, str]]:
     """One offer at a time: a new one has the files of the older one, or newer ones."""
-    old = [b for b in refs.heads if of_template(b) and b != branch]
-    return [
-        *((HEADS + b, refs.heads[b], ZERO) for b in old),
-        *((TOLD + b, refs.told[b], ZERO) for b in old if b in refs.told),
-        (HEADS + branch, refs.heads.get(branch, ZERO), commit),
-        (OFFERED, refs.offered or ZERO, commit),
-    ]
+    now = {HEADS + b: c for b, c in refs.offers.items()}
+    now |= {TOLD + b: refs.told[b] for b in refs.offers if b in refs.told}
+    now |= {OFFERED + b: c for b, c in refs.offered.items()}
+    new = {HEADS + branch: commit, OFFERED + branch: commit}
+    return [(r, now.get(r, ZERO), new.get(r, ZERO)) for r in now | new]

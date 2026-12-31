@@ -109,12 +109,11 @@ REPLACED: Final = HIDDEN + "replaced/"
 OTHERS: Final = HIDDEN + "others/main"
 # The branches of the connected programs (TASK-299.2). A remote cannot have them.
 PROGRAMS: Final = "program"
-# The newer releases of the template of the agent (``releases.py``). The same rules.
-TEMPLATES: Final = "template"
-# The last release that the app offered.
-OFFERED: Final = HIDDEN + "offered/template"
-# What the agent sees with the way ``copy``.
-SHOWN_OF_COPY: Final = (MAIN, HEADS + PROGRAMS, HEADS + TEMPLATES)
+# The last release of its template that the app offered to the agent, by branch
+# (``releases.py``). The name of a branch alone never makes it an offer.
+OFFERED: Final = HIDDEN + "offered/"
+# What the agent sees with the way ``copy``, and an offer.
+SHOWN_OF_COPY: Final = (MAIN, HEADS + PROGRAMS)
 ONLY_DELETES: Final = (
     "hagent copies main of this repository from the machine; here you can only delete "
     "a branch of a program or of the template"
@@ -302,20 +301,17 @@ def rule(push: Push) -> str | None:
     if push.branch.lower() in {"main", "head"}:
         return f"hagent takes no branch with the name {push.branch}"
     if of_program(push.branch) and push.new != ZERO:
-        return (
-            f"the names below {PROGRAMS}/ and {TEMPLATES}/ are for the connected "
-            "programs and for hagent"
-        )
+        return f"the names below {PROGRAMS}/ are for the connected programs"
     return None
 
 
 def of_program(branch: str) -> bool:
-    """A branch that the app keeps for the agent: of a program or of the template."""
-    return branch.partition("/")[0] in {PROGRAMS, TEMPLATES}
+    return branch == PROGRAMS or branch.startswith(PROGRAMS + "/")
 
 
-def of_template(branch: str) -> bool:
-    return branch.startswith(TEMPLATES + "/")
+def clash(one: str, other: str) -> bool:
+    """git cannot keep both branches."""
+    return one == other or one.startswith(other + "/") or other.startswith(one + "/")
 
 
 def _taken(sent: dict[str, str], refs: Refs) -> dict[str, str]:
@@ -338,7 +334,17 @@ class Refs:
     told: dict[str, str]
     replaced: str | None
     others: str | None
-    offered: str | None
+    offered: dict[str, str]
+
+    @property
+    def offers(self) -> dict[str, str]:
+        """The open offers: the app made this branch with this commit."""
+        return {b: c for b, c in self.offered.items() if self.heads.get(b) == c}
+
+    def apart(self, branch: str) -> bool:
+        """The app keeps this branch away from the remote: it is of a program, or an
+        open offer needs its name."""
+        return of_program(branch) or any(clash(branch, b) for b in self.offers)
 
 
 class Origins:
@@ -434,7 +440,7 @@ class Origins:
             _below(refs, TOLD),
             refs.get(REPLACED + "main"),
             refs.get(OTHERS),
-            refs.get(OFFERED),
+            _below(refs, OFFERED),
         )
 
     def _same(self, key: str, revision: Revision) -> None:
@@ -788,10 +794,10 @@ class Origins:
         ``first`` contact and of the agent itself is no news for the agent."""
         now = self._clock().isoformat()
         repo = self.repo(key)
-        wanted = {b: c for b, c in refs.remote.items() if not of_program(b)}
+        wanted = {b: c for b, c in refs.remote.items() if not refs.apart(b)}
         if len(wanted) > MAX_BRANCHES:
             raise OriginError("too_large", f"more than {MAX_BRANCHES} branches")
-        ours = {b: c for b, c in refs.heads.items() if not of_program(b)}
+        ours = {b: c for b, c in refs.heads.items() if not refs.apart(b)}
         old, new = ours.get("main"), wanted.get("main")
         moves: list[tuple[str, str, str]] = []
         beside: list[str] = []
@@ -942,21 +948,34 @@ class Origins:
 
     async def advertise(self, key: str, way: Way) -> bytes:
         """The refs for ``git push``."""
-        return await self.store.advertise(self.repo(key), _shown(way))
+        return await self.store.advertise(self.repo(key), await self._shown(key, way))
 
-    def upload(
+    async def upload(
         self, key: str, way: Way, *args: str, stdin: Any = None
     ) -> AsyncGenerator[bytes]:
-        only = _shown(way)
-        return self.store.upload(self.repo(key), *args, stdin=stdin, only=only)
+        only = await self._shown(key, way)
+        out = self.store.upload(self.repo(key), *args, stdin=stdin, only=only)
+        async with contextlib.aclosing(out):
+            async for chunk in out:
+                yield chunk
+
+    async def _shown(self, key: str, way: Way) -> tuple[str, ...] | None:
+        if way != "copy":
+            return None
+        refs = await self.refs(self.repo(key))
+        return (*SHOWN_OF_COPY, *(HEADS + b for b in refs.offers))
 
     # ------------------------------------------------------------ the programs
+
+    async def offered(self, key: str, branch: str) -> bool:
+        """The branch is an open offer of the app."""
+        return branch in (await self.refs(self.repo(key))).offers
 
     async def delete_of_program(
         self, key: str, revision: Revision, push: Push
     ) -> str | None:
-        """The agent or the program deletes a branch of the program. No remote has it,
-        so the app asks none. Return why not."""
+        """The agent or the program deletes a branch of the program, or the agent an
+        offer. No remote has it, so the app asks none. Return why not."""
         try:
             refs = await self.refs(self.repo(key))
             now, told = refs.heads.get(push.branch), refs.told.get(push.branch, ZERO)
@@ -1267,10 +1286,6 @@ class Origins:
                 code = _code(code, text)
             return OriginError(code, text)
         return None
-
-
-def _shown(way: Way) -> tuple[str, ...] | None:
-    return SHOWN_OF_COPY if way == "copy" else None
 
 
 def _told(refs: Refs, main: str) -> tuple[str, str, str]:

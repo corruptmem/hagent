@@ -13,7 +13,7 @@ import pytest
 from hagent_app.machine.origin_news import NewsDesk, OriginNews
 from hagent_app.machine.releases import SUFFIX, TemplateReleases
 from hagent_app.skills.fetch import HttpStatusError
-from test_machine_origin import Machine, World, register, run
+from test_machine_origin import REPO, Machine, World, register, run
 from test_machine_origin import world as world  # noqa: PLC0414 - the fixture
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="no git")
@@ -166,7 +166,15 @@ async def test_an_agent_takes_two_releases_and_keeps_its_change(
 
 
 @pytest.mark.parametrize(
-    "case", ["another place", "older", "no bundle", "no release", "another source"]
+    "case",
+    [
+        "another place",
+        "older",
+        "no bundle",
+        "no release",
+        "another source",
+        "same files",
+    ],
 )
 async def test_what_gives_no_offer(hub: Hub, case: str) -> None:
     address, minor = NEW, 3
@@ -174,6 +182,13 @@ async def test_what_gives_no_offer(hub: Hub, case: str) -> None:
         address = NEW.replace("a/b", "c/d")
     elif case == "older":
         minor = 1
+    elif case == "same files":
+        # The agent took them with no merge.
+        for name, text in FILES_NEW.items():
+            (hub.world.one.work / name).write_text(text)
+        for args in (("rm", "-q", "gone.py"), ("add", "-A"), ("commit", "-qm", "own")):
+            (await hub.world.one.git(*args)).ok()
+        (await hub.world.one.git("push", "-q", "origin", "main")).ok()
     await hub.release(address, minor, FILES_NEW)
     if case == "no bundle":
         hub.bundles.clear()
@@ -192,13 +207,66 @@ async def test_what_gives_no_offer(hub: Hub, case: str) -> None:
     assert await hub.offers() == set()
 
 
+async def test_main_says_what_the_agent_has(hub: Hub) -> None:
+    """The operator goes back to an older image, and the agent registers again."""
+    world, one = hub.world, hub.world.one
+    await hub.release(NEXT, 4, FILES | {"new.py": "4\n"})
+    await hub.release(NEW, 3, FILES_NEW)
+    hub.image = NEXT
+    assert len(await hub.look()) == 1
+    await merge(one, "template/v1.4.0")
+
+    async def again() -> None:
+        await world.repos.unregister(one.agent_id, REPO)
+        await register(world, path="/work")
+        await world.set(remote=None)
+        (await one.git("push", "-q", "origin", "main")).ok()
+
+    await again()
+    hub.image = NEW
+    assert await hub.look() == []
+    assert await hub.offers() == set()
+    # The last release in main is the base of the next one: v1.3 is not in between.
+    last = NEW.replace("1.3", "1.5")
+    await hub.release(last, 5, FILES | {"new.py": "z\n"})
+    hub.image = last
+    assert len(await hub.look()) == 1
+    # The repository is new, so the open offer comes again.
+    await again()
+    assert len(await hub.look()) == 1
+    await merge(one, "template/v1.5.0")
+    assert (one.work / "loop.py").read_text() == "a\nb\nc\nd\ne\nf\nmine\n"
+    assert (one.work / "new.py").read_text() == "z\n"
+
+
+async def test_a_branch_of_the_agent_stays(hub: Hub) -> None:
+    one = hub.world.one
+    own = {"template/v1.3.0", "template/notes"}
+    for branch in own:
+        (await one.git("push", "-q", "origin", f"main:{branch}")).ok()
+    assert await hub.look() == []
+    for address, minor in ((NEW, 3), (NEXT, 4)):
+        await hub.release(address, minor, FILES_NEW | {"new.py": str(minor)})
+        hub.image = address
+        (event,) = await hub.look()
+        name = {3: "template/v1.3.0-2", 4: "template/v1.4.0"}[minor]
+        assert [b["branch"] for b in event["branches"]] == [name]
+        assert await hub.offers() == own | {name}
+    # It goes on with its own branch, also below the name of the last offer.
+    (await one.git("commit", "-q", "--allow-empty", "-m", "more")).ok()
+    (await one.git("push", "-q", "origin", "main:template/notes")).ok()
+    (await one.git("push", "-q", "origin", "main:template/v1.3.0-2")).ok()
+    assert await hub.look() == []
+    assert await hub.offers() == own | {"template/v1.3.0-2", "template/v1.4.0"}
+
+
 async def test_a_refused_release_does_not_come_back(hub: Hub) -> None:
     world, one = hub.world, hub.world.one
     await hub.release(NEW, 3, FILES_NEW)
     hub.image = NEW
     assert len(await hub.look()) == 1
     offer = "template/v1.3.0"
-    (await one.git("push", "origin", "main:template/x")).refused("for hagent")
+    (await one.git("push", "-f", "origin", f"main:{offer}")).refused("hagent made this")
     (await one.git("push", "-q", "origin", "--delete", offer)).ok()
     # The app starts again.
     assert world.repos.releases is not None

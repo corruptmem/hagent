@@ -9500,20 +9500,26 @@ each repository in the app. It makes a branch when all of this is true:
   differ. The app sends no request when no agent has such an image, or when each one started
   from this release.
 - `main` has a release of the same source. Then the repository is the program of the agent.
-- The commit date of the new release is later than each release that the agent has.
+- `main` says what the agent has: the first commit of the image, and each offer that the
+  agent merged. The new release is later than each of them and than the last offer, and no
+  commit of `main` has exactly its files. So a repository that the agent registers again
+  gives no older release.
 
 The branch is `template/<version>`. The app makes its commit in the store: the files of the
-release, with the last offer and the release in `main` as parents. So git finds the clean
-old files as the common base. The merge changes only what the publisher changed. An agent
-can leave out a release.
+release, with the newest release in `main` and the last offer as parents. So git finds the
+clean old files as the common base. The merge changes only what the publisher changed. An
+agent can leave out a release.
 
 **Rules.**
 
 - The app changes no file of the machine. The agent merges and starts its program again.
-- The rules of the branches of programs (section 21.10) apply: nobody pushes to `template/`,
-  the agent deletes it, and it never goes to a remote. The automatic copy shows it too.
-- One offer at a time. The hidden ref `refs/hagent/offered/template` keeps the last one, so a
-  deleted offer does not come back.
+- The hidden ref `refs/hagent/offered/<branch>` keeps the name and the commit of the last
+  offer. Only a branch with this name and this commit is an offer. A branch `template/...` of
+  the agent is a branch as each other one: when it has the name, the offer gets another one,
+  for example `template/v1.3.0-2`.
+- Nobody pushes to an offer, the agent deletes it, and it never goes to a remote. The
+  automatic copy shows it too. A deleted offer does not come back.
+- One offer at a time: a new one takes the place of the last one.
 - The request is a plain GET of a public file with the `User-Agent` of the app. It says
   nothing about the installation. The app asks once a day, and one hour after a fault.
 - The bundle has at most 32 MiB. git checks each object. It is data of the publisher whom the
@@ -9522,10 +9528,19 @@ can leave out a release.
   guide. It is a fixed text, because an older agent does not know the event.
 - The page Repositories shows the version, and if the agent took it or deleted it.
 
-**The parts outside `/srv/agent`.** The release has them in `image/rootfs`: the service of the
-agent, its variables, `tmux.conf` and the login shell. `image/update.sh apply` writes them and
-the packages. It keeps the old files, and it never starts the agent again. `image/update.sh
-back` is the way back. `components/default-template/image/template/UPDATE.md` is the guide.
+**The update in the machine.** The release has the guide `image/UPDATE.md`, the script
+`image/update.sh` and, in `image/rootfs`, the parts outside `/srv/agent`: the service of the
+agent, its variables, `tmux.conf` and the login shell.
+
+- The agent merges in a second folder, `/srv/agent-next`. The program goes on with its files.
+- `apply` gets and checks the packages there and saves each file that it will replace. Then
+  it swaps. A fault before the swap changes nothing, and a fault in it brings the older
+  program back. It never starts the agent again.
+- It replaces a file only when the file is as in a release. A file with own changes stays,
+  and the new one is beside it as `FILE.new`.
+- `/var/lib/agent-update` has the saved files, the packages of the older program and a copy of
+  the script. So `update.sh back` works from a shell when the agent does not answer, and
+  after a stop in the middle.
 
 ## 22. Planned stop and maintenance mode (TASK-288)
 
