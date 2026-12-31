@@ -3,10 +3,10 @@ id: TASK-299.2
 title: >-
   Message to the agent when origin moves, and plain branches in place of
   proposals
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 13:38'
-updated_date: '2026-12-31 13:40'
+updated_date: '2026-12-31 17:17'
 labels: []
 dependencies:
   - TASK-299.1
