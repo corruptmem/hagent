@@ -65,6 +65,23 @@ SETTINGS: list[dict[str, Any]] = [
     },
     {"key": "SMALL_MODEL", "type": "model", "label": "Small model", "default": None},
     {"key": "EFFORT", "type": "effort", "label": "Effort", "default": "low"},
+    {
+        "key": "TOKENS",
+        "type": "number",
+        "label": "Tokens",
+        "default": 4096,
+        "integer": True,
+    },
+    {
+        "key": "PREFIX",
+        "type": "choice",
+        "label": "Prefix",
+        "default": "a",
+        "choices": [
+            {"value": "a", "label": "Letter"},
+            {"value": "", "label": "No prefix"},
+        ],
+    },
 ]
 SKILLS = [
     {
@@ -172,6 +189,8 @@ def test_a_manifest_needs_no_skills_and_no_settings() -> None:
         (_setting(type="number", min=5, max=1), "min is more than max"),
         (_setting(type="number", default=0, min=1), "at least 1"),
         (_setting(type="number", default=1e300), "default"),
+        (_setting(type="number", default=1.5, integer=True), "whole number"),
+        (_setting(type="number", integer="yes"), "integer"),
         (b'{"manifest": 1, "name": "a", "description": NaN}', "description|JSON"),
         (_setting(type="model", default="any"), "default"),
         (_setting(type="effort", default="huge"), "default"),
@@ -226,6 +245,10 @@ GOOD_VALUES = [
     ("TONE", None),
     ("STEPS", 100),
     ("STEPS", 1.5),
+    ("TOKENS", 1200),
+    ("TOKENS", 1200.0),
+    ("TOKENS", None),
+    ("PREFIX", ""),
     ("SMALL_MODEL", "openai/gpt-5.2"),
     ("SMALL_MODEL", None),
     ("EFFORT", "high"),
@@ -242,6 +265,8 @@ BAD_VALUES = [
     ("STEPS", 101),
     ("STEPS", True),
     ("STEPS", "20"),
+    ("TOKENS", 1200.5),
+    ("PREFIX", None),
     ("SMALL_MODEL", "gpt"),
     ("SMALL_MODEL", "openai/*"),
     ("EFFORT", "huge"),
@@ -476,6 +501,15 @@ async def test_another_manifest_in_the_image_makes_no_agent(
     assert len(api.files.downloads) == 1
 
 
+async def test_an_empty_manifest_is_not_a_missing_one(api: Api) -> None:
+    """The file is in the image, and the release shows none. ``image_file`` leaves out
+    a manifest of ``None`` only."""
+    api.files.releases["v1.0.0"] = image_file(manifest=b"")
+    message = await _refused(api, "image_refused")
+    assert "hagent-manifest.json is empty" in message
+    assert len(api.files.downloads) == 1
+
+
 async def test_an_imported_image_is_compared_again(api: Api) -> None:
     """The second create needs no download. The release then shows another manifest
     for the same image."""
@@ -574,6 +608,7 @@ PLACE = "etc/hagent-manifest.json"
         ([folder(PLACE)], "no regular file"),
         ([member("a", b"{}"), member(PLACE, kind=tarfile.LNKTYPE, link="a")], "regula"),
         ([member(PLACE, b"x" * (MAX_MANIFEST_BYTES + 1))], "too large"),
+        ([member(PLACE, b"")], "is empty"),
     ],
 )
 def test_the_manifest_in_the_image_is_a_small_file(
@@ -609,10 +644,20 @@ def test_the_older_release_can_read_each_agent_after_the_revert(tmp_path: Path) 
     assert migrate(conn, only) == [VERSION]
     plain = old_agent(conn, definition(name="Plain")).id
     chosen = old_agent(conn, definition(name="B", machine__template=CHOICES)).id
+    # An old version that nothing can read. The schema permits it.
+    broken = old_agent(conn, definition(name="Broken")).id
+    conn.execute(
+        "UPDATE agent_versions SET definition = 'broken' WHERE agent_id = ?", (broken,)
+    )
+    conn.commit()
     wanted = stored(plain)
     conn.executescript(REVERT.read_text())
     assert stored(plain) == wanted
     assert "template" not in stored(chosen)["machine"]
+    [kept] = conn.execute(
+        "SELECT definition FROM agent_versions WHERE agent_id = ?", (broken,)
+    ).fetchone()
+    assert kept == "broken"
     assert schema() == old
     assert migrate(conn, only) == [VERSION]
     conn.close()

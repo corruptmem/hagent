@@ -392,6 +392,10 @@ def _manifest(tree: _Tree) -> str | None:
             msg = f"/{MANIFEST_FILE} is no regular file"
             raise _refuse(msg)
         return None
+    if not data:
+        # The app stores empty bytes for an image with no manifest.
+        msg = f"/{MANIFEST_FILE} is empty"
+        raise _refuse(msg)
     return base64.b64encode(data).decode("ascii")
 
 

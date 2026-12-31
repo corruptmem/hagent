@@ -17,6 +17,7 @@ import {
   changeChoices,
   choiceLabels,
   choiceOf,
+  inputOf,
   numberProblem,
   typedValue,
   valueOf,
@@ -140,9 +141,7 @@ function TypeRow({ agent, manifest, setting }: RowProps) {
           <div className="template-setting-row">
             <input
               {...ids}
-              type={setting.type === "number" ? "number" : "text"}
-              step={setting.type === "number" ? "any" : undefined}
-              maxLength={setting.type === "number" ? undefined : 1000}
+              {...inputOf(setting)}
               autoComplete="off"
               placeholder={
                 setting.default === null ? "" : String(setting.default)

@@ -168,6 +168,29 @@ describe("the settings of the template", () => {
     });
   });
 
+  it("save an empty value of a choice", async () => {
+    const { saved } = app();
+    const panel = await open("settings", "Settings");
+    const prefix = await panel.findByLabelText("Prefix");
+    await userEvent.selectOptions(prefix, "No prefix");
+    await waitFor(() => {
+      expect(prefix).toHaveValue("");
+    });
+    expect(saved()).toEqual([{ skills: {}, settings: { PREFIX: "" } }]);
+  });
+
+  it("take a fraction only where the manifest permits it", async () => {
+    const { saved } = app();
+    const panel = await open("settings", "Settings");
+    const tokens = await panel.findByLabelText("Tokens");
+    await userEvent.type(tokens, "1200.5{Enter}");
+    expect(tokens).toHaveAccessibleDescription(/Give a whole number/);
+    expect(panel.getByRole("button", { name: "Save Tokens" })).toBeDisabled();
+    await userEvent.type(panel.getByLabelText("Steps"), "1.5{Enter}");
+    await panel.findByText("Saved");
+    expect(saved()).toEqual([{ skills: {}, settings: { STEPS: 1.5 } }]);
+  });
+
   it("keep a stored model that no catalogue has", async () => {
     app({ template: { skills: {}, settings: { SMALL: "openai/old" } } });
     const panel = await open("settings", "Settings");

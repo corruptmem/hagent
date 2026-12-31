@@ -36,6 +36,7 @@ export const MANIFEST: ImageManifest = {
       default: 20,
       min: 1,
       max: 100,
+      integer: false,
     },
     {
       key: "SMALL",
@@ -50,6 +51,27 @@ export const MANIFEST: ImageManifest = {
       label: "Effort",
       help: "",
       default: "low",
+    },
+    {
+      key: "TOKENS",
+      type: "number",
+      label: "Tokens",
+      help: "",
+      default: 4096,
+      min: null,
+      max: null,
+      integer: true,
+    },
+    {
+      key: "PREFIX",
+      type: "choice",
+      label: "Prefix",
+      help: "",
+      default: "a",
+      choices: [
+        { value: "a", label: "Letter", hint: "" },
+        { value: "", label: "No prefix", hint: "" },
+      ],
     },
   ],
 };

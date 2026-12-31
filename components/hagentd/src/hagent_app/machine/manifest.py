@@ -176,6 +176,8 @@ class NumberSetting(_Setting):
     default: _Number | None = None
     min: _Number | None = None
     max: _Number | None = None
+    # Only whole numbers. A manifest from before this field takes each number.
+    integer: bool = False
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -192,6 +194,8 @@ class NumberSetting(_Setting):
             return None
         if isinstance(value, bool) or not isinstance(value, int | float):
             return "the value must be a number"
+        if self.integer and not float(value).is_integer():
+            return "the value must be a whole number"
         if self.min is not None and value < self.min:
             return f"the value must be at least {self.min:g}"
         if self.max is not None and value > self.max:

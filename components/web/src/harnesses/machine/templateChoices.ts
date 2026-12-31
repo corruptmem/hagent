@@ -128,6 +128,12 @@ export function typedValue(
   return Number.isFinite(value) ? value : text;
 }
 
+/** The attributes of the field of a text or a number. */
+export const inputOf = (setting: TemplateSetting) =>
+  setting.type === "number"
+    ? { type: "number", step: setting.integer ? 1 : "any" }
+    : { type: "text", maxLength: 1000 };
+
 /** Why the app would refuse the number, or null. */
 export function numberProblem(
   setting: TemplateSetting,
@@ -137,6 +143,8 @@ export function numberProblem(
   const value = Number(text);
   const { min, max } = setting;
   if (!Number.isFinite(value)) return "Give a number.";
+  if (setting.integer && !Number.isInteger(value))
+    return "Give a whole number.";
   if (min !== null && value < min) return `Give at least ${String(min)}.`;
   if (max !== null && value > max) return `Give at most ${String(max)}.`;
   return null;

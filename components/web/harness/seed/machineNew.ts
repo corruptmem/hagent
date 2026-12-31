@@ -87,6 +87,7 @@ const MANIFEST: ImageManifest = {
       default: 40,
       min: 5,
       max: 200,
+      integer: true,
     },
     {
       key: "AGENTD_LANGUAGE",

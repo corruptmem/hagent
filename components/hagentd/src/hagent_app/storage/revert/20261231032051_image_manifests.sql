@@ -7,7 +7,7 @@
 --
 -- The older release refuses the definition field machine.template. One bad
 -- definition stops its list of all agents. This file removes the field from each
--- version. It also removes the two columns and the row in schema_migrations, so a
+-- version. A version that is no JSON stays as it is. The file also removes the two columns and the row in schema_migrations, so a
 -- later upgrade adds the columns again.
 --
 -- Limits: the chosen skills and settings of each template are gone. The agent then
@@ -18,7 +18,8 @@ BEGIN;
 
 UPDATE agent_versions
 SET definition = json_remove(definition, '$.machine.template')
-WHERE json_type(definition, '$.machine.template') IS NOT NULL;
+WHERE CASE WHEN json_valid(definition)
+    THEN json_type(definition, '$.machine.template') END IS NOT NULL;
 
 ALTER TABLE machine_images DROP COLUMN manifest;
 ALTER TABLE machine_agent_images DROP COLUMN manifest;

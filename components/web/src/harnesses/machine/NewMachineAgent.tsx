@@ -31,6 +31,7 @@ import {
   NO_CHOICES,
   choiceLabels,
   choiceOf,
+  inputOf,
   numberProblem,
   onlyChosen,
   typedValue,
@@ -77,9 +78,9 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   const [asked, setAsked] = useState<string | null>(null);
   const [customSkills, setCustomSkills] = useState(false);
   const [chosen, setChosen] = useState<readonly string[] | null>(null);
-  const [picked, setPicked] = useState<{
-    manifest: string | null;
-    choices: MachineTemplate;
+  const [template, setTemplate] = useState<{
+    image: string;
+    draft: TemplateDraft;
   } | null>(null);
   const [customLimits, setCustomLimits] = useState(false);
   const [limits, setLimits] = useState<LimitDraft | null>(null);
@@ -108,14 +109,15 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
     url === address && !check.isFetching && !check.error
       ? (check.data ?? null)
       : null;
-  // The choices belong to one manifest: another image starts with its defaults.
+  // The choices and the open groups belong to one image, so the page always shows
+  // what it sends. Another image starts with its defaults. A new check of the same
+  // image keeps both.
   const manifest = image?.manifest ?? null;
-  const version = image?.manifest_sha256 ?? null;
-  const choices =
-    picked && picked.manifest === version ? picked.choices : NO_CHOICES;
-  const setChoices = (next: MachineTemplate) => {
-    setPicked({ manifest: version, choices: next });
-  };
+  const imageId = image
+    ? `${image.sha256} ${String(image.manifest_sha256)}`
+    : "";
+  const templateDraft =
+    template?.image === imageId ? template.draft : NO_TEMPLATE_DRAFT;
   const runCheck = () => {
     if (!url) return;
     if (url === address) void check.refetch();
@@ -143,7 +145,9 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
         ...d.machine,
         ...(custom ? { limits: custom } : {}),
         ...(pypi ? {} : { egress: [] }),
-        ...(manifest ? { template: onlyChosen(manifest, choices) } : {}),
+        ...(manifest
+          ? { template: onlyChosen(manifest, templateDraft.choices) }
+          : {}),
       },
     };
   };
@@ -268,10 +272,12 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
 
       {manifest ? (
         <TemplateGroups
-          key={version}
+          key={imageId}
           manifest={manifest}
-          choices={choices}
-          onChange={setChoices}
+          draft={templateDraft}
+          onChange={(draft) => {
+            setTemplate({ image: imageId, draft });
+          }}
         />
       ) : null}
 
@@ -384,20 +390,35 @@ function ImageLine({
   );
 }
 
+/** The choices for the template, and the groups that are open. */
+interface TemplateDraft {
+  skills: boolean;
+  settings: boolean;
+  choices: MachineTemplate;
+}
+
+const NO_TEMPLATE_DRAFT: TemplateDraft = {
+  skills: false,
+  settings: false,
+  choices: NO_CHOICES,
+};
+
 /** The skills and the settings of the template (TASK-297.1). Each group is folded:
  * a person can make an agent with the defaults of the image. To fold a group again
  * brings its defaults back. */
 function TemplateGroups({
   manifest,
-  choices,
+  draft,
   onChange,
 }: {
   manifest: ImageManifest;
-  choices: MachineTemplate;
-  onChange: (choices: MachineTemplate) => void;
+  draft: TemplateDraft;
+  onChange: (draft: TemplateDraft) => void;
 }) {
-  const [skills, setSkills] = useState(false);
-  const [settings, setSettings] = useState(false);
+  const { skills, settings, choices } = draft;
+  const choose = (next: MachineTemplate) => {
+    onChange({ ...draft, choices: next });
+  };
   const on = manifest.skills.filter((s) => s.default);
   return (
     <>
@@ -408,8 +429,11 @@ function TemplateGroups({
               type="checkbox"
               checked={skills}
               onChange={(e) => {
-                setSkills(e.target.checked);
-                if (!e.target.checked) onChange({ ...choices, skills: {} });
+                onChange({
+                  ...draft,
+                  skills: e.target.checked,
+                  choices: { ...choices, skills: {} },
+                });
               }}
             />
             {TEXT.templateSkills}
@@ -421,7 +445,7 @@ function TemplateGroups({
                   skills={manifest.skills}
                   choices={choices}
                   onTurn={(name, value) => {
-                    onChange(withSkill(choices, name, value));
+                    choose(withSkill(choices, name, value));
                   }}
                 />
               </div>
@@ -449,8 +473,11 @@ function TemplateGroups({
               type="checkbox"
               checked={settings}
               onChange={(e) => {
-                setSettings(e.target.checked);
-                if (!e.target.checked) onChange({ ...choices, settings: {} });
+                onChange({
+                  ...draft,
+                  settings: e.target.checked,
+                  choices: { ...choices, settings: {} },
+                });
               }}
             />
             {TEXT.templateSettings}
@@ -465,7 +492,7 @@ function TemplateGroups({
                   key={setting.key}
                   setting={setting}
                   choices={choices}
-                  onChange={onChange}
+                  onChange={choose}
                 />
               ))}
             </ul>
@@ -512,10 +539,8 @@ function DraftSetting({
         ) : (
           <input
             {...ids}
-            type={setting.type}
+            {...inputOf(setting)}
             data-path={`machine.template.settings.${setting.key}`}
-            step={setting.type === "number" ? "any" : undefined}
-            maxLength={setting.type === "number" ? undefined : 1000}
             autoComplete="off"
             placeholder={
               setting.default === null ? "" : String(setting.default)

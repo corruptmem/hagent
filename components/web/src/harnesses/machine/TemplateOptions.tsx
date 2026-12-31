@@ -151,7 +151,9 @@ export function PickControl({
       value={chosen}
       disabled={disabled}
       onChange={(e) => {
-        onPick(e.target.value === "" ? null : e.target.value);
+        // "" can be a value of a choice. For a model and an effort, it is no value.
+        const none = setting.type !== "choice" && e.target.value === "";
+        onPick(none ? null : e.target.value);
       }}
     >
       {setting.type === "choice" ? (

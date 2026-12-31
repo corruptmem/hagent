@@ -444,6 +444,70 @@ describe("the skills and the settings of the template (TASK-297.1)", () => {
     expect(body.definition.machine).not.toHaveProperty("template");
   });
 
+  it("shows the defaults again for another image with the same manifest", async () => {
+    const { el, host, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.click(el.getByRole("switch", { name: "Search" }));
+    host.hash = NEW_HASH;
+    const field = el.getByLabelText(TEXT.image);
+    await userEvent.clear(field);
+    await userEvent.type(field, `${OTHER}{Enter}`);
+    await el.findByText(NEW_HASH);
+    // What the page shows and what it sends are the same.
+    const chips = el.getByRole("list", { name: TEXT.templateSkillsOn });
+    expect(chips).not.toHaveTextContent("Charts");
+    expect(el.getByLabelText(TEXT.templateSkills)).not.toBeChecked();
+    expect(el.getByLabelText(TEXT.templateSettings)).not.toBeChecked();
+    const body = await create();
+    expect(body.image.sha256).toBe(NEW_HASH);
+    expect(body.definition.machine.template).toEqual({
+      skills: {},
+      settings: {},
+    });
+  });
+
+  it("keeps the choices on the page after a new check of the same image", async () => {
+    const { el, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSkills));
+    await userEvent.click(el.getByRole("switch", { name: "Charts on" }));
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.type(el.getByLabelText("Steps"), "35");
+    const field = el.getByLabelText(TEXT.image);
+    await userEvent.type(field, "x");
+    expect(el.queryByLabelText(TEXT.templateSkills)).toBeNull();
+    await userEvent.type(field, "{Backspace}{Enter}");
+    expect(await el.findByRole("switch", { name: "Charts on" })).toBeChecked();
+    expect(el.getByLabelText("Steps")).toHaveValue(35);
+    const body = await create();
+    expect(body.definition.machine.template).toEqual({
+      skills: { charts: true },
+      settings: { STEPS: 35 },
+    });
+  });
+
+  it("sends an empty value of a choice, and asks for whole numbers", async () => {
+    const { el, create } = await open();
+    await userEvent.click(el.getByLabelText(TEXT.templateSettings));
+    await userEvent.selectOptions(el.getByLabelText("Prefix"), "No prefix");
+    expect(el.getByLabelText("Prefix")).toHaveValue("");
+    await userEvent.type(el.getByLabelText("Steps"), "1.5");
+    expect(el.getByLabelText("Steps")).toBeValid();
+    const tokens = el.getByLabelText("Tokens");
+    await userEvent.type(tokens, "1200.5");
+    expect(tokens).toHaveAccessibleDescription(/Give a whole number/);
+    await userEvent.clear(tokens);
+    await userEvent.type(tokens, "1200");
+    expect(tokens).toBeValid();
+    const body = await create();
+    expect(body.definition.machine.template?.settings).toEqual({
+      PREFIX: "",
+      STEPS: 1.5,
+      TOKENS: 1200,
+    });
+  });
+
   it("names the setting that the app refuses", async () => {
     const { el } = await open({
       refuse: [

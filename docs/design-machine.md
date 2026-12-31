@@ -376,7 +376,7 @@ file can be missing. A skill needs `name` and `default`. A setting needs `key`, 
 | `choice` | The `value` of one of the `choices` | necessary |
 | `toggle` | `true` or `false` | necessary |
 | `text` | One line of text, or null | null |
-| `number` | A number from `min` to `max`, or null. Each limit is optional. | null |
+| `number` | A number from `min` to `max`, or null. Each limit is optional. With `"integer": true`, only a whole number. | null |
 | `model` | A model key, or null | null |
 | `effort` | `minimal`, `low`, `medium` or `high`, or null | null |
 
@@ -8160,7 +8160,7 @@ agent and removes the file:
 5. The process checks the rules of the image contract. An image with another
    contract version fails with `contract_mismatch`.
 6. The process reads the manifest of the image (section 3.5.1). It must be a regular
-   file of at most 64 KiB. The app compares its bytes with the file beside the image.
+   file of 1 byte to 64 KiB. The app compares its bytes with the file beside the image.
    Any difference fails with `manifest_mismatch`. An image with a manifest that its
    release does not show fails too: the operator did not see it.
 

@@ -63,6 +63,8 @@ export type TemplateSetting = SettingBase &
         default: number | null;
         min: number | null;
         max: number | null;
+        /** Only whole numbers. */
+        integer: boolean;
       }
     /** The key of a model, for example `openai/gpt-5.2`. */
     | { type: "model"; default: string | null }
