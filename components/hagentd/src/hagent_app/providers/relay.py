@@ -893,6 +893,16 @@ class ModelRelay:
             return f"no price is known for {key}"
         return None
 
+    def listing(self, kind: str, key: str) -> dict[str, Any]:
+        """The facts that help a program to order a list of models: the operator named
+        the model in the setting, its release date, and if it is retired."""
+        provider, _, model = key.partition("/")
+        return {
+            "named": key in self._allowed(kind),
+            "released": self._catalogue.released(provider, model),
+            "retired": self._catalogue.retired(provider, model),
+        }
+
     def price(self, key: str) -> dict[str, float] | None:
         """The price of the model ``key`` in USD for one million tokens, or ``None``
         for an unknown one. Some models cost more above a size of the input. Then it
@@ -910,6 +920,12 @@ class ModelRelay:
             "cache_write": float(rates.cache_write_rate),
             "output": float(rates.output),
         }
+
+    def context_window(self, key: str) -> int | None:
+        """The most tokens that a call of the model ``key`` can have, or ``None`` when
+        the catalogue does not know it."""
+        provider, _, model = key.partition("/")
+        return self._catalogue.context_window(provider, model)
 
     def model_problem(self, key: str, agent_id: str) -> str | None:
         """Why the agent cannot call the model ``key`` (``provider/model``)

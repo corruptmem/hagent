@@ -1552,6 +1552,37 @@ async def test_the_chips_of_a_message_keep_the_labels_of_its_send(env: Env) -> N
     assert "chips" not in item["data"]
 
 
+async def test_a_change_of_the_options_can_name_the_version_that_it_read(
+    env: Env,
+) -> None:
+    """Two programs of a machine change the options: none removes the one of the
+    other."""
+    agent = await env.machine_agent()
+    path = "/messages/options"
+
+    def body(*keys: str) -> dict[str, Any]:
+        base = {"type": "toggle", "label": "X", "default": False}
+        return {"options": [{"key": key, **base} for key in keys]}
+
+    # Version 0: there is no declaration yet.
+    status, found = await env.call(agent.id, "PUT", f"{path}?if_version=0", body("a"))
+    assert (status, found["version"]) == (200, 1)
+    status, found = await env.call(agent.id, "PUT", f"{path}?if_version=0", body("b"))
+    assert (status, found["error"]["code"]) == (409, "conflict")
+    _, found = await env.call(agent.id, "GET", path)
+    assert ([o["key"] for o in found["options"]], found["version"]) == (["a"], 1)
+    status, _ = await env.call(agent.id, "PUT", f"{path}?if_version=1", body("a", "b"))
+    assert status == 200
+    # With no version, the last write wins, as before.
+    status, found = await env.call(agent.id, "PUT", path, body("c"))
+    assert (status, found["version"]) == (200, 3)
+    for bad in ("x", "-1", "", "1.0", "9" * 40):
+        status, _ = await env.call(
+            agent.id, "PUT", f"{path}?if_version={bad}", body("d")
+        )
+        assert status == 400
+
+
 async def test_a_client_id_makes_one_message(env: Env) -> None:
     """TASK-292.41: the chat sends a message again when it got no answer."""
     agent = await env.machine_agent()

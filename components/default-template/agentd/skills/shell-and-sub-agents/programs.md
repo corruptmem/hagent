@@ -8,8 +8,8 @@ with a scripted model: Codex 0.180.0, Claude Code 2.1.358 and pi 1.12.0.
 Install a program only when the work needs it. `agent-cli` is there already and needs no
 setting. An installation needs hosts of the web: see "Network" in your instructions.
 
-Start each one as in "Sub-agents" of your instructions, with a brief in a file. Only the
-command in the middle is another one:
+Start each one as in "Sub-agents" of `SKILL.md`, with a brief in a file. Only the command in
+the middle is another one:
 
 ```sh
 # Start a sub-agent that wakes me at its end

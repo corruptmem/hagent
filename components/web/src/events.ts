@@ -30,7 +30,14 @@ export const SILENT_MS = 15_000;
 const WAKE_SILENT_MS = 5_000;
 const WATCH_MS = 5_000;
 /** The `machine_chat` events that change no message of the list of chats. */
-const NO_MESSAGE = new Set(["state", "options", "traced", "leased", "acked"]);
+const NO_MESSAGE = new Set([
+  "state",
+  "options",
+  "header",
+  "traced",
+  "leased",
+  "acked",
+]);
 /** The `machine_chat` events that end an item of an inbox. */
 const ITEM_ENDS = new Set(["acked", "ended", "failed", "removed", "stopped"]);
 

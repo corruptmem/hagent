@@ -371,6 +371,12 @@ function Conversation({
       setFiles([]);
       setSending(sent.text);
     },
+    onError: () => {
+      // The app can refuse a value that the agent does not offer any more.
+      void client.invalidateQueries({
+        queryKey: machineChatKeys.options(agentId),
+      });
+    },
     onSettled: () => {
       setSending(null);
     },

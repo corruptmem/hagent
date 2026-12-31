@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Any, cast
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal, cast
 
 import httpx2
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from opentelemetry import propagate
 from pydantic_ai.exceptions import ModelHTTPError, ModelQuotaExceededError
+from pydantic_ai.messages import CachePoint, ModelMessage, ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.openai import (
@@ -19,10 +21,15 @@ from pydantic_ai.models.openai import (
     OpenAIResponsesModelSettings,
     OpenAIStreamedResponse,
 )
-from pydantic_ai.profiles.openai import openai_model_profile
+from pydantic_ai.profiles.openai import OpenAIModelProfile, openai_model_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
-from pydantic_ai.settings import ModelSettings, ThinkingLevel, merge_model_settings
+from pydantic_ai.settings import (
+    CacheConfig,
+    ModelSettings,
+    ThinkingLevel,
+    merge_model_settings,
+)
 
 from agent_cli.settings import Settings
 
@@ -354,8 +361,26 @@ def run_settings(  # noqa: PLR0913 - the facts of one run
     calls, and it gets the short lifetime with the cheaper write."""
     found = effort_settings(key, model, effort, settings, capped=capped)
     if alone and isinstance(model, AnthropicModel) and settings.cache != "off":
-        return merge_model_settings(found, ModelSettings(cache="5m"))
+        return merge_model_settings(found, ModelSettings(cache=_fixed_part("5m")))
     return found
+
+
+def _fixed_part(lifetime: Literal["5m", "1h"]) -> CacheConfig:
+    """The cache of the tools and the instructions. The mark of the messages comes from
+    ``cache_mark``: the last block of a call is the meter, and no later call has it."""
+    return CacheConfig(retention=lifetime, messages=False)
+
+
+def cache_mark(model: Model, settings: Settings, *, alone: bool) -> CachePoint | None:
+    """The mark of the prompt cache at the end of the messages. ``alone`` is as in
+    ``run_settings``. Pydantic AI drops it for a model that takes no mark. An OpenAI
+    model that takes one (GPT-5.6 and later) needs it: without it, OpenAI writes its
+    cache only at the end of the last message, and that is the meter."""
+    if not isinstance(model, AnthropicModel):
+        return CachePoint()
+    if settings.cache == "off":
+        return None
+    return CachePoint(ttl="5m" if alone else settings.cache)
 
 
 def _plain(key: str, prefix: str) -> str:
@@ -383,6 +408,76 @@ class ChargedStream(OpenAIStreamedResponse):
         return {**found, **_charge(chunk.usage)} or None
 
 
+class OpenRouterProvider(OpenAIProvider):
+    """The channel for OpenRouter. With the name of ``OpenAIProvider``, the model of
+    OpenAI takes an answer of OpenRouter for its own one. It then sends the foreign IDs
+    and the reasoning, and OpenAI refuses the call."""
+
+    @property
+    def name(self) -> str:
+        return "openrouter"
+
+
+# Anthropic refuses another ID of a tool call. OpenAI takes at most 64 characters.
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _named(message: ModelMessage) -> ModelMessage:
+    """An answer of OpenRouter that an older program saved with the name of OpenAI."""
+    if (
+        not isinstance(message, ModelResponse)
+        or message.provider_name != "openai"
+        or "/" not in (message.model_name or "")
+    ):
+        return message
+    name = "openrouter"
+    parts: list[Any] = [
+        replace(cast("Any", p), provider_name=name)
+        if getattr(p, "provider_name", None) == "openai"
+        else p
+        for p in message.parts
+    ]
+    return replace(message, parts=parts, provider_name=name)
+
+
+def _vendor(name: str | None) -> str:
+    """The company in the name of a model of OpenRouter, for example ``anthropic``.
+    The rest of the name can differ between a call and its answer."""
+    return (name or "").removeprefix(OPENROUTER).partition("/")[0].lstrip("~")
+
+
+def _same_maker(message: ModelResponse, model: Model) -> bool:
+    """True when the API behind ``model`` made the tool calls of ``message``. Behind
+    OpenRouter, each vendor has its own API."""
+    return message.provider_name == model.system and (
+        model.system != "openrouter"
+        or _vendor(message.model_name) == _vendor(model.model_name)
+    )
+
+
+def portable(history: Sequence[ModelMessage], model: Model) -> list[ModelMessage]:
+    """``history`` for ``model``. A tool call of another provider, or of another vendor
+    of OpenRouter, can have an ID that this one refuses, for example
+    ``functions.shell:0``. It gets a new ID, always the same one. The own answers of
+    the vendor do not change, so its prompt cache stays."""
+    found = [_named(m) for m in history]
+    new = {
+        ident: f"call_{hashlib.sha256(ident.encode()).hexdigest()[:32]}"
+        for m in found
+        if isinstance(m, ModelResponse) and not _same_maker(m, model)
+        for p in m.parts
+        if (ident := getattr(p, "tool_call_id", None)) and not _CALL_ID.fullmatch(ident)
+    }
+    if not new:
+        return found
+
+    def part(p: Any) -> Any:
+        ident = new.get(getattr(p, "tool_call_id", None) or "")
+        return replace(p, tool_call_id=ident) if ident else p
+
+    return [replace(cast("Any", m), parts=[part(p) for p in m.parts]) for m in found]
+
+
 class ChargedModel(OpenAIChatModel):
     """Keeps the cost of a call in the details of its response."""
 
@@ -406,18 +501,18 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
             provider=AnthropicProvider(
                 base_url=settings.anthropic_base_url, api_key="hagent", http_client=http
             ),
-            # The marks of the prompt cache: after the tools, after the
-            # instructions and on the last block. An OpenAI model caches with no
-            # mark, and this setting would change its requests.
+            # The marks of the prompt cache after the tools and after the
+            # instructions. ``cache_mark`` gives the third one.
             settings=ModelSettings(
                 max_tokens=settings.max_tokens,
-                cache=False if settings.cache == "off" else settings.cache,
+                cache=False if settings.cache == "off" else _fixed_part(settings.cache),
             ),
         )
-    provider = OpenAIProvider(
+    openai = key.startswith(OPENAI)
+    provider = (OpenAIProvider if openai else OpenRouterProvider)(
         base_url=settings.openai_base_url, api_key="hagent", http_client=http
     )
-    if key.startswith(OPENAI):
+    if openai:
         # Newer OpenAI models refuse function tools in chat completions. Only
         # with a profile, Pydantic AI asks for the encrypted reasoning.
         return OpenAIResponsesModel(
@@ -426,4 +521,12 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
             # The history in the machine is the only copy of the chat.
             settings=OpenAIResponsesModelSettings(openai_store=False),
         )
-    return ChargedModel(key, provider=provider)
+    # OpenRouter passes the mark to an OpenAI model that takes one. Pydantic AI finds no
+    # profile for such a key.
+    name = key.removeprefix(OPENROUTER)
+    profile = openai_model_profile(name.removeprefix(OPENAI))
+    takes = name.startswith(OPENAI) and bool(
+        profile.get("openai_supports_prompt_cache_breakpoints")
+    )
+    marks = OpenAIModelProfile(openai_supports_prompt_cache_breakpoints=takes)
+    return ChargedModel(key, provider=provider, profile=marks)

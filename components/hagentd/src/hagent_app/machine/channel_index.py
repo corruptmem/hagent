@@ -142,6 +142,12 @@ TEXTS: Mapping[str, str] = {
         " true permits calls of linked agents."
     ),
     "DELETE /ports/<name>": "Remove a declared port.",
+    "GET /header/links": "The links that you put into the header of your page.",
+    "PUT /header/links/<key>": (
+        "Set a link in the header of your page: {label, icon, port, path} for a ui"
+        " port of yours, or {label, icon, url} for an https address. At most 6."
+    ),
+    "DELETE /header/links/<key>": "Remove a link from the header of your page.",
     "GET /agents": "The agents that you may call (peers.send_to).",
     "GET /agents/<id>": "One agent that you may call.",
     "GET /a2a/<agent>/<tail>": (
@@ -205,7 +211,8 @@ TEXTS: Mapping[str, str] = {
     "GET /messages/options": "The options of the message box that you declared.",
     "PUT /messages/options": (
         "Declare options of the message box: {options}. A choice: {value,"
-        " label, hint}; the hint is optional."
+        " label, hint}; the hint is optional. Query: if_version, the version that"
+        " you read; conflict when it changed."
     ),
     "GET /radio/scanners": "The Bluetooth scanners of HA, with device and area.",
     "GET /radio/devices": (

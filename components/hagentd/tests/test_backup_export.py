@@ -343,6 +343,7 @@ _NO_SECRET = {
     "invocations.queue_key",
     "invocations.result_key",
     "invocations.source_key",
+    "machine_header_links.key",
     "machine_inbox.item_key",
     "machine_inbox.merge_key",
     "machine_legacy_models.model_key",

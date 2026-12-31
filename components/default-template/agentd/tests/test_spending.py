@@ -41,6 +41,7 @@ from test_models import _models
 from test_record import _steps, _turns
 
 from agent_cli.channel import Item
+from agent_cli.meter import Used
 from agent_cli.settings import Settings
 from agent_cli.spending import (
     UNKNOWN,
@@ -48,7 +49,6 @@ from agent_cli.spending import (
     MeteredModel,
     Price,
     Spending,
-    Used,
     price_of,
     set_limit,
 )

@@ -66,8 +66,14 @@ OPTIONS: tuple[dict[str, Any], ...] = (
         "label": "Length of the chat history",
         "help": "How much of the chat each model call gets. The agent shortens the"
         " oldest part past it.",
-        "default": "60000",
+        "default": "auto",
         "choices": [
+            {
+                "value": "auto",
+                "label": "Automatic",
+                "hint": "60,000 tokens, or half of what the model can read if that"
+                " is less",
+            },
             {"value": "30000", "label": "Short", "hint": "30,000 tokens, cheaper"},
             {"value": "60000", "label": "Normal", "hint": "60,000 tokens"},
             {
@@ -86,6 +92,8 @@ OPTIONS: tuple[dict[str, Any], ...] = (
         "default": 4096,
         "min": 1024,
         "max": 64000,
+        # ``Settings`` takes only whole numbers.
+        "integer": True,
     },
     {
         "key": "AGENTD_CACHE",
@@ -189,14 +197,12 @@ def settings_of(env: Mapping[str, str]) -> Settings:
     return Settings.from_env({**env, **chosen})
 
 
-def switched_off(folder: Path, skills: Path) -> frozenset[str]:
-    """The skills of this template that the agent must not offer."""
-    chosen = choices(folder).skills
-    off = {name for name, on in chosen.items() if not on}
-    for file in skills.glob("*/SKILL.md"):
+def _good(folder: Path) -> list[dict[str, Any]]:
+    """The entries of the skills that have no fault. The agent can change its skills."""
+    found = []
+    for file in sorted(folder.glob("*/SKILL.md")):
         try:
-            if file.parent.name not in chosen and not skill(file)["default"]:
-                off.add(file.parent.name)
+            found.append(skill(file))
         except (
             OSError,
             ValueError,
@@ -205,8 +211,25 @@ def switched_off(folder: Path, skills: Path) -> frozenset[str]:
             AttributeError,
             yaml.YAMLError,
         ) as err:
-            # The agent can change its skills. The loader of the skills says more.
+            # The loader of the skills says more.
             log.warning("the skill %s: %s", file.parent.name, log_cause(err))
+    return found
+
+
+def titles(folder: Path) -> dict[str, str]:
+    """The title of each good skill of this template."""
+    return {entry["name"]: str(entry["title"]) for entry in _good(folder)}
+
+
+def switched_off(folder: Path, skills: Path) -> frozenset[str]:
+    """The skills of this template that the agent must not offer."""
+    chosen = choices(folder).skills
+    off = {name for name, on in chosen.items() if not on}
+    off |= {
+        entry["name"]
+        for entry in _good(skills)
+        if entry["name"] not in chosen and not entry["default"]
+    }
     return frozenset(off)
 
 

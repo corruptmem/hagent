@@ -806,6 +806,7 @@ which check applies. "Budget" says whether the call pays.
 | `/ports/...` | hagent | the agent's own ports | no |
 | `/people` | hagent | the ID and the name of each signed-in person | no |
 | `/messages/...`, `/pins/...` | hagent | the agent's own chat | no |
+| `/header/links` | hagent | the links in the header of the agent's own page (section 5.7.9) | no |
 | `/rooms/...` | hagent | the rooms of the agent | the receiver of a mention or of news pays its own turns |
 | `/inbox/...` | hagent | the agent's own inboxes | no |
 | `/files/...` | hagent | the files of the agent's own chat | no (size limits) |
@@ -1709,6 +1710,12 @@ entity and answers with the field `warning` with the code `integration_too_old`.
 `GET /self` returns facts about the agent. It shows no secret. The
 budget shows the daily budget, the spend of today and the end of the
 budget day from the meter (TASK-210.4).
+`GET /self?only=budget` returns only `agent_id` and `budget` (TASK-297.4). It is fast,
+so a program can ask before each model call. An older app ignores `only` and returns all
+facts.
+The default agent does this for its meter: a block with the cost and the size of the
+context at the end of each model call of a turn. The quick check of a room is no turn, so
+it has no meter.
 
 ```json
 {
@@ -1720,8 +1727,8 @@ budget day from the meter (TASK-210.4).
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
-    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}},
-    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null}
+    {"key": "openai/gpt-5.2", "callable": true, "problem": null, "problem_code": null, "effort_cap": "low", "price": {"input": 1.75, "cache_read": 0.175, "cache_write": 1.75, "output": 14.0}, "context_window": 400000, "named": true, "released": "2025-12-11", "retired": false},
+    {"key": "anthropic/claude-sonnet-5-5", "callable": true, "problem": null, "problem_code": null, "effort_cap": null, "price": null, "context_window": null, "named": false, "released": null, "retired": false}
   ],
   "model_problem": null,
   "chat_model": {"key": "openai/gpt-5.2", "problem": null, "reasoning_effort": "low"},
@@ -1777,6 +1784,15 @@ budget day from the meter (TASK-210.4).
   Then `price` gives the highest price, so a small request can cost less. It is
   null when the app knows no price. With it, a program can hold a cost limit of
   its own. The budget of hagent uses the exact cost of each call.
+  Three facts help a program to order the models (TASK-297.5). `named` is true
+  for a literal entry of the setting. `released` is the release date from the
+  OpenRouter list, also for the same model of OpenAI or Anthropic. It is null when
+  the app has no date. `retired` is true when the app knows that the provider ended
+  the model: it is not in the OpenRouter list any more, its end date passed, or
+  the price data says it. False can also mean that the app does not know.
+  `context_window` gives the most tokens that one call of the model can have, or
+  null when the catalogue of the app has no number (TASK-297.4). An older app does
+  not send it.
 - If the previous choice is no longer permitted, `model_problem` gives
   the cause. A program with no local choice must report the problem.
   It must also report a problem on the first row. Never switch to a
@@ -2561,14 +2577,14 @@ Declaration:
 | `type` | `choice` or `toggle`. Other control types are a change of this document. |
 | `label` | 1 to 40 characters, one line. Model text. |
 | `default` | `choice`: the `value` of one of its choices. `toggle`: true or false. |
-| `choices` | Only for `choice`: 2 to 8 items, each `{"value": "<1 to 32 of [a-z0-9_-]>", "label": "<1 to 40 characters>", "hint": "<1 to 80 characters>"}`, with unique values. `hint` is optional. |
+| `choices` | Only for `choice`: 2 to 64 items, each `{"value": "<1 to 128 of [A-Za-z0-9_./:@+-]>", "label": "<1 to 40 characters>", "hint": "<1 to 80 characters>"}`, with unique values. `hint` is optional. |
 | `hint` | A short line under the choice in the option menu, for example "Quick answers, low cost". Plain text from the machine: one line, no control characters. The app strips the spaces at the two ends. The UI shows it as text, never as Markdown or HTML (TASK-210.41). |
 | `version` | Set by the app. It grows by 1 at each change. |
 
 | Request | Body | Response |
 |---|---|---|
 | `GET /messages/options` | none | `200` with the declaration (`{"options": [], "version": 0}` when there is none) |
-| `PUT /messages/options` | `{"options": [...]}` | `200` with the declaration. The new declaration replaces the old one. |
+| `PUT /messages/options?if_version=<n>` | `{"options": [...]}` | `200` with the declaration. The new declaration replaces the old one. With the optional `if_version`, only when the declaration still has this `version` (0 when there is none). Else `409 conflict`, and nothing changes. |
 
 Errors: `bad_request` (the rules above). At most 60 changes in one hour
 (`rate_limited`).
@@ -2588,13 +2604,59 @@ Values:
   the operator message, with the label of the option and of the choice.
 - The composer draws the controls from the declaration. A choice is a
   menu button with the label and the value of the option ("Model  Fast").
-  The menu lists the choices, each with its hint under it. A toggle is a
+  The menu lists the choices, each with its hint under it. A long menu
+  scrolls. A menu with more than 8 choices also has a search, which looks in
+  the label, the value and the hint. On a phone the search does not take the
+  focus, so the keyboard does not cover the list. A toggle is a
   switch button. The composer remembers the
   last values for each agent in the browser. A remembered value that the
   current declaration does not permit falls back to the default.
 - The declaration changes no limit. The agent must still pick a model
   that `allowed_models` allows. A "Thorough" choice that the agent maps
   to an expensive model is still metered and stops at the budget.
+- When the app refuses a value, the composer reads the declaration again.
+  The message stays in the box.
+
+The options of the default agent (TASK-297.5). Its program declares two
+options from `GET /self`. The model of the agent does not declare them.
+
+| Key | Label | Choices |
+|---|---|---|
+| `agentd_model` | Model | The present model first, with the value `default`. Then the other models of `allowed_models` that are callable, or that wait only for a new budget (the order is below). The hint names the provider, the price for one million tokens (input and output) and the effort cap. A model with no known price says so. |
+| `agentd_effort` | Effort | The present effort first, with the value `default`. Then each effort up to the highest cap of the models. |
+
+- `default` changes nothing: the turn uses the model and the effort of the
+  agent, also after the operator changes them.
+- Another value counts for the turn of this message only. The program lowers an
+  effort above the cap of the model to the cap.
+- The order of the other models: first the ones that the operator named in the
+  setting (`named`). Then the newest release first (`released`). Then the models with
+  no date, with the highest version in the name first.
+- The list leaves out a retired model, a dated snapshot when the same model with no
+  date is in the list, and a model for batches only (`:batch`). A model that the
+  operator named always stays.
+- With one model, there is no option Model. The option has at most 64 models, so
+  the last ones of this order can be missing.
+- When the chosen model is not allowed or not callable any more, the agent
+  answers with the cause and asks for another choice. It does not use
+  a different model with no notice.
+- A choice for one message never costs history. When the provider refuses the history
+  with the chosen model or effort, the program does not try a shorter one. The
+  saved history stays, and the answer tells the operator to choose another one. When the
+  turn already did some work, the answer says that this work stays. A chosen
+  model with a small context window does not lower the limit of the compaction. A
+  tool call of another provider, or of another vendor of OpenRouter, gets an ID that
+  each one takes.
+- The program looks at the models at its start, after each item and each 10
+  minutes. It writes only a changed declaration.
+- The program keeps each other option. When the model of the agent declares an
+  option with the key `model` or `effort`, that one replaces the option of the
+  program. `PUT /messages/options` replaces the whole list, so an agent that adds
+  an option also sends the options that `GET` returned, with their version. The
+  program does the same and reads again after a `conflict`. An older app ignores
+  `if_version`, so there the last write wins.
+- An older app refuses the list of models. The program then declares only Effort, and
+  it does not send the refused declaration again.
 
 #### 5.7.8 Attachments: `/files/...`
 
@@ -2686,6 +2748,55 @@ The composer has an attach button. Each chosen file shows as a chip with
 its name, its size and a remove button, until the operator sends the
 message. The sent message shows its files with name and size, as
 downloads.
+
+#### 5.7.9 Header links: `/header/links` (TASK-297.5)
+
+A **header link** is a link that the agent puts into the header of its own page.
+It opens a page that the agent serves on one of its `ui` ports, or an `https`
+address.
+
+```json
+{"key": "graph", "label": "Energy graph", "icon": "chart",
+ "port": "graph", "path": "/week", "url": null, "host": null, "state": "active"}
+```
+
+| Field | Rules |
+|---|---|
+| `key` | 1 to 32 characters `[a-z0-9_-]`. The path of the request holds it. |
+| `label` | Required. 1 to 24 characters, one line, with no control character, no hidden character and at most 2 marks on one character. Model text. |
+| `icon` | `link` (the default), `book`, `calendar`, `camera`, `chart`, `home`, `list`, `map` or `star`. |
+| `port`, `path` | The name of a declared port with the mode `ui` (section 5.6), and an optional path that starts with `/`. The path has no query. |
+| `url` | Instead of `port`: an `https` address of at most 2000 characters. It has a host name or an IPv4 address, and no user name or password. The app writes the host in lower case and removes the port 443. |
+| `host` | Set by the app: the host of `url`. |
+| `state` | Set by the app: `active`, or `off` when the port is gone or has another mode. A new declaration of the port makes the link active again. |
+
+| Request | Body | Response |
+|---|---|---|
+| `GET /header/links` | none | `200` with `{"links": [<link>]}`, the oldest first |
+| `PUT /header/links/<key>` | `label`, `icon`, and `port` with `path`, or `url` | `201` for a new link, or `200`, with the link |
+| `DELETE /header/links/<key>` | none | `204`, or `404 not_found` |
+
+Errors: `bad_request` (the rules above, also for a seventh link). At most 60 changes
+in one hour (`rate_limited`). An agent has at most 6 links. The app keeps them until
+the agent removes them or the operator deletes the agent. The copy of the database in
+an export has them.
+
+The agent is not trusted, so the page follows these rules:
+
+- The label is text, never Markdown or HTML.
+- The links stand in a dashed frame with the words "By the agent". No control of
+  hagent has this form.
+- A page of a port opens on the sandbox origin of the agent (section 5.6), in a new
+  tab. The management API makes this address. The agent gives only the name of the port.
+  The page is code of the agent in its own origin, so it can send its visitor to any
+  address, as each page of a `ui` port can. The link shows it as a page of the agent.
+- An `https` address first opens a small box that shows its full host. The link in
+  this box opens the address in a new tab. That tab gets no access to the page of
+  hagent and no referrer (`noopener noreferrer`).
+- The browser checks the form of each address again before it makes a link.
+- A link that is off shows its cause and opens nothing.
+- A window below 1100 px, and an agent with more than 3 links, has one menu button
+  for all links.
 
 ### 5.8 Versions and backup: `/versions/...` and `/backup`
 
@@ -4367,7 +4478,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `code_pins` | Title 120 characters | 20 open and 120 new per hour, separate request cards | Keep open pins. Prune after 400 days closed. Delete | `pins/store.py`, `agents/record_retention.py` |
 | `code_pin_replies` | One operator reply | No count cap per pin | Remove with the pin. Delete | `pins/store.py`, `agents/record_retention.py` |
 | `machine_requests` | One validated request and decision | 10 open, 30 new per day | Keep open requests. Prune decided requests with the card. Delete | `machine/requests.py` |
-| `machine_options` | 8 options, 8 choices each | One set, 60 changes per hour | Replace on change. Delete | `machine/options.py` |
+| `machine_options` | 8 options, 64 choices each | One set, 60 changes per hour | Replace on change. Delete | `machine/options.py` |
+| `machine_header_links` | Label 24 characters, address 2000 characters | 6 per agent, 60 changes per hour | Keep until the agent removes it. Delete | `machine/header.py` |
 | `machine_files` | 25 MiB per file | 1 GiB, 120 uploads per hour, 10 GiB in all | Prune unused files after 24 hours and attachments after their messages go. Delete | `machine/files.py` |
 | `machine_inbox` | By kind, event data 64 KiB | 1,000 waiting per inbox, 10,000 waiting events in all, 1 GiB of ended events | Keep waiting items. Chat rule for messages and answers, 30 days for other ended items. Delete. Preserve the last chat ID | `machine/inbox.py`, `agents/retention.py` |
 | `machine_chat_sends` | One client ID of a chat message, the IDs and the option values | One per message with a client ID | Remove after the inbox item and its invocation go. Delete | `machine/chat_sends.py`, `agents/retention.py` |
@@ -5854,6 +5966,7 @@ of another harness.
 |---|---|---|
 | `POST api/agents/{id}/chat/messages` | `{"text": "...", "in_reply_to": "<message ID or null>", "options": {"<key>": <value>}, "attachments": ["file-<ID>"]}` | `202` with `{"invocation_id", "item_id", "options"}`. The existing chat route; for a machine agent it puts a `message` item into the inbox (section 7.1). `options` follows section 5.7.7; `model` and `reasoning_effort` of the route are refused for a machine agent (400 `bad_request`). 400 `invalid_options`; 409 `agent_off`; 409 `inbox_full`. |
 | `GET api/agents/{id}/machine/options` | none | `200` with the declaration of section 5.7.7 |
+| `GET api/agents/{id}/machine/header-links` | none | `200` with `{"links": [<link>]}` of section 5.7.9. `url` of a port link is its address on the sandbox origin |
 | `POST api/agents/{id}/machine/files`, `GET api/agents/{id}/machine/files/{file_id}` | section 5.7.8 | section 5.7.8 |
 | `GET api/agents/{id}/machine/chat?before=<cursor>&limit=<n>` | none | `200` with `{"entries": [<entry>], "next_cursor"}`, newest first (section 18.2) |
 | `POST api/agents/{id}/machine/messages/{message_id}/answer` | `{"choice": "<id>", "text": "<optional, at most 2000 characters>"}` | `200` with `<message>`. 404 `not_found`; 409 `conflict` (answered or withdrawn); 409 `expired`. |
@@ -7412,7 +7525,8 @@ for a confirmation that names the effect. While it is on, the section shows a wa
 panel shows `machine.allowed_models` of the type settings with no edit, and
 links to Settings > Machine agents > Models. The read-only list
 shows each model key, its availability or the cause of a refusal, and
-any effort cap. The program can supply its own composer options.
+any effort cap. The program can supply its own composer options (the default agent
+does, section 5.7.7).
 
 **Peer agents.** The panel edits `peers.send_to` and `peers.accept_from`.
 A save applies only the added and the removed IDs to the newest list, so an
