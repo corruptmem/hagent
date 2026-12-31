@@ -9062,7 +9062,16 @@ the commit, and the stage tells the app that the agent made it.
 | A branch below `program/`, a tag, more than one branch | Refused |
 
 The switches of the remote apply to each branch: `push` off and a public remote with no
-`allow_public` refuse each push (section 21.7).
+`allow_public` refuse each push (section 21.7). Directly before each push, the app asks
+the remote with no credential if it is public. The push of the automatic copy does this
+too. When the app gets no answer, it refuses the push. The stored result is only for the
+page.
+
+**A change of the remote during a command.** The app counts the changes of the remote and
+of the way. A fetch, a check or a push uses one **revision**: the remote and its number at
+the start. The app compares the revision again directly before git sends. After a change,
+the command ends and the agent runs it again. When the change comes after git sent the
+commits, the old remote has them. The store and the state of the new remote do not change.
 
 **Another history.** At the first contact, the app compares `main` of the store and of the
 remote:
@@ -9070,16 +9079,19 @@ remote:
 - The remote has each commit of the store: the store takes the branches of the remote.
 - The store has more commits, or the remote has no `main`: the app sends its commits.
 - The histories differ: the remote wins, but only after the operator confirms it on the
-  page. Before that, the origin gives an error and nothing moves. The answer counts for
-  this `main` of the store and this address only.
+  page. Before that, the origin gives an error, no ref moves, and the remote gets no
+  branch. The answer counts only for the address, `main` of the remote and `main` of the
+  store that the operator saw. After a change of one of them, the app asks again.
 
 The old commit stays in `refs/hagent/replaced/main`, and the page shows it. After the first
 contact, a new history on GitHub replaces the one of the store with no question. The page
 and the log show the old commit.
 
 At the first contact, the branches of the remote replace the branches of the store. The app
-sends the branches of the agent that the remote does not have. With the push off, they go
-from the store, and the machine still has them.
+sends the branches of the agent that the remote does not have. When the remote refuses a
+branch, the branch stays in the store and the first contact is not complete. The origin
+gives an error until the remote takes the branch or the operator turns the push off. With
+the push off, these branches go from the store, and the machine still has them.
 
 **Who can offer code to the agent.** Each person who can push to `main` of the remote can
 offer code to the agent. The agent gets it with `git fetch`, and can merge and run it. The

@@ -23,7 +23,11 @@ Rules:
 - ``main`` moves only forward by a push, and no push deletes it.
 - The app sends the commits of the store to a remote only at the first contact, and only
   when the remote then loses nothing. When the remote has another history, the app waits
-  for the operator (``accept``).
+  for the operator (``accept``) and sends nothing before. A branch that the remote
+  refuses stays in the store, and the first contact waits.
+- One operation uses one ``Revision`` of the remote. When the operator changes the
+  remote before git sends, the operation ends. A result never goes to the state of
+  another remote.
 - The agent gets fixed texts (``TEXTS``). The text of git goes to the operator, with no
   secret in it.
 - The caller holds the lock of the repository for each method that is not ``upload``.
@@ -65,10 +69,10 @@ from hagent_app.repos.push import (
     PushDeniedError,
     PushOptions,
     RemotePusher,
+    Revision,
 )
 from hagent_app.repos.remote import (
     PushSecret,
-    RemoteConfig,
     RemoteUrlError,
     check_url,
     credential,
@@ -79,7 +83,6 @@ from hagent_app.repos.store import (
     ServeLimits,
     StoreGit,
     conflict,
-    current,
     home_of,
 )
 from hagent_app.repos.wire import HEADS, ZERO, Push, name_problem
@@ -131,6 +134,8 @@ TEXTS: Final = {
     "too_large": "the remote is above a limit of hagent",
     "other_history": "the remote has another history than hagent; the operator must "
     "confirm it first",
+    "remote_changed": "the operator changed the remote during this command; run it "
+    "again",
     "push_off": "the operator turned the push to the remote off",
     "public_remote": "the remote is public, and the operator did not allow this",
     "public_check_failed": "hagent cannot tell if the remote is public, so it does not "
@@ -144,6 +149,10 @@ TEXTS: Final = {
 UNKNOWN: Final = (
     "hagent lost the connection to the remote, so the result is not known; run "
     "git fetch origin"
+)
+TOOK_OLD: Final = (
+    "the old remote took the push, and then the operator changed the remote; run git "
+    "fetch origin"
 )
 FETCH_FIRST: Final = "fetch first"
 NOT_FORWARD: Final = "non-fast-forward"
@@ -160,6 +169,12 @@ _DENIED = (
 _MOVED = tuple(f"returned error: {code}" for code in (301, 302, 303, 307, 308))
 # The answers of the operator that stop a push. The others can go away by themselves.
 _CLOSED: Final = frozenset({"push_off", "public_remote", "no_push_secret"})
+# The app sent nothing.
+_NOT_SENT: Final = _CLOSED | {
+    "public_check_failed",
+    "push_secret_failed",
+    "remote_changed",
+}
 _BAD = ("fsck", "index-pack", "bad object", "did not send all necessary objects")
 
 type Way = Literal["copy", "origin"]
@@ -191,9 +206,10 @@ class OriginState:
       contact yet.
     - ``fetched_at``: the last fetch that worked. ``branches``: the branches of it, and
       ``skipped``: the ones that the app does not show.
-    - ``other``: ``main`` of a remote with another history. The app waits for the
-      operator. ``accepted`` holds the answer: this ``main`` of the remote at
-      ``accepted_url`` replaces ``accepted_for``, ``main`` of the store.
+    - ``other``: ``main`` of a remote with another history, and ``other_store``:
+      ``main`` of the store at this time. The app waits for the operator. ``accepted``
+      holds the answer: this ``main`` of the remote at ``accepted_url`` replaces
+      ``accepted_for``, ``main`` of the store.
     - ``replaced``: ``main`` of the store before the remote replaced it, at
       ``replaced_at``.
     - ``no_main``: the remote lost its ``main``. The store keeps the last one.
@@ -207,6 +223,7 @@ class OriginState:
     branches: int = 0
     skipped: int = 0
     other: str | None = None
+    other_store: str | None = None
     accepted: str | None = None
     accepted_for: str | None = None
     accepted_url: str | None = None
@@ -270,6 +287,7 @@ class _Refs:
     remote: dict[str, str]
     marks: dict[str, str]
     stages: dict[str, str]
+    replaced: str | None
 
 
 class Origins:
@@ -279,7 +297,6 @@ class Origins:
         self,
         mirror: Mirror,
         *,
-        remote: Callable[[str], RemoteConfig | None],
         secret: Callable[[str], Awaitable[PushSecret | None]],
         pusher: RemotePusher,
         ref_lock: Callable[[str], asyncio.Lock],
@@ -289,7 +306,6 @@ class Origins:
         limits: ServeLimits = LIMITS,
     ) -> None:
         self._mirror = mirror
-        self._remote = remote
         self._secret = secret
         self._pusher = pusher
         self._ref_lock = ref_lock
@@ -362,7 +378,13 @@ class Origins:
             _below(refs, REMOTE),
             _below(refs, MARK),
             _below(refs, STAGE),
+            refs.get(REPLACED + "main"),
         )
+
+    def _same(self, key: str, revision: Revision) -> None:
+        """Raise ``OriginError`` when the operator changed the remote."""
+        if self._pusher.revision(key) != revision:
+            raise OriginError("remote_changed")
 
     async def _move(self, key: str, moves: list[tuple[str, str, str]]) -> None:
         """Move the refs and tell the readers of ``main``."""
@@ -404,13 +426,20 @@ class Origins:
     # ------------------------------------------------------------ fetch
 
     async def refresh(
-        self, key: str, max_age: float = FRESH_SECONDS, *, again: bool = False
+        self,
+        key: str,
+        max_age: float = FRESH_SECONDS,
+        *,
+        again: bool = False,
+        revision: Revision | None = None,
     ) -> None:
         """Make the store equal to the remote, unless a fetch of the last ``max_age``
         seconds did it. ``again``: the operator asks, so the app does not trust the last
-        fetch, and sends ``main`` to a remote that lost it. Raise ``OriginError``."""
-        config = self._remote(key)
-        url = "" if config is None else config.url
+        fetch, and sends ``main`` to a remote that lost it. ``revision``: the one of the
+        operation. Raise ``OriginError``."""
+        revision = revision or self._pusher.revision(key)
+        self._same(key, revision)
+        url = revision.url
         last = self._last.get(key)
         if last is not None and last[1] == url and not again:
             at, _url, fault = last
@@ -422,15 +451,19 @@ class Origins:
         self._last.pop(key, None)
         state = await asyncio.to_thread(self.state, key)
         try:
-            state = await self._refresh(key, config, state, again=again)
+            state = await self._refresh(key, revision, state, again=again)
         except MirrorError as err:
             fault = OriginError(err.code, err.message)
         except OriginError as err:
+            if err.code == "remote_changed":
+                # No fault of the remote: the next command starts again.
+                raise
             fault = err
         else:
             await self._save(key, state.but(error=None, failures=0, retry_at=None))
             self._last[key] = (time.monotonic(), url, None)
             return
+        self._same(key, revision)
         self._last[key] = (time.monotonic(), url, fault)
         await self._failed(key, fault)
         raise fault
@@ -463,9 +496,9 @@ class Origins:
             await self._tidy(key)
 
     async def _refresh(
-        self, key: str, config: RemoteConfig | None, state: OriginState, *, again: bool
+        self, key: str, revision: Revision, state: OriginState, *, again: bool
     ) -> OriginState:
-        repo = await self._open(key)
+        repo, config = await self._open(key), revision.config
         if config is None:
             refs = await self._refs(repo)
             stages = refs.stages.items()
@@ -475,21 +508,23 @@ class Origins:
             return state.but(
                 contact="",
                 other=None,
+                other_store=None,
                 no_main=False,
                 branches=len(refs.heads),
                 skipped=0,
             )
         await self._fetch(
-            key, config.url, FIRST_SECONDS if state.contact is None else FETCH_SECONDS
+            key, revision, FIRST_SECONDS if state.contact is None else FETCH_SECONDS
         )
         refs = await self._refs(repo)
         if state.contact != config.url:
-            state, refs = await self._first(key, config, state, refs)
+            state, refs = await self._first(key, revision, state, refs)
         elif again and "main" in refs.heads and "main" not in refs.remote:
-            fault = await self._send(key, [f"{refs.heads['main']}:{MAIN}"])
+            fault = await self._send(key, revision, [f"{refs.heads['main']}:{MAIN}"])
             if fault is not None:
                 raise fault
             refs = replace(refs, remote=refs.remote | {"main": refs.heads["main"]})
+        self._same(key, revision)
         return await self._show(key, state, refs)
 
     async def _tidy(self, key: str) -> None:
@@ -509,9 +544,9 @@ class Origins:
         except MirrorError as err:
             _LOG.warning("origin %s: the repack failed (%s)", key, err.code)
 
-    async def _fetch(self, key: str, url: str, seconds: float) -> None:
+    async def _fetch(self, key: str, revision: Revision, seconds: float) -> None:
         """Copy each branch of the remote into ``REMOTE``. Raise ``OriginError``."""
-        repo = self.repo(key)
+        repo, url = self.repo(key), revision.url
         try:
             check_url(url, local="file" in self._options.protocols)
         except RemoteUrlError as err:
@@ -535,6 +570,8 @@ class Origins:
         )
         try:
             with self._credential(repo, secret) as env:
+                # The secret is for the remote of now.
+                self._same(key, revision)
                 await self.store.fetch(
                     git,
                     repo,
@@ -557,6 +594,7 @@ class Origins:
             raise OriginError(code, text) from None
         finally:
             await self.store.unlock(repo)
+        self._same(key, revision)
 
     @contextlib.contextmanager
     def _credential(
@@ -567,44 +605,52 @@ class Origins:
             yield cred.env
 
     async def _first(
-        self, key: str, config: RemoteConfig, state: OriginState, refs: _Refs
+        self, key: str, revision: Revision, state: OriginState, refs: _Refs
     ) -> tuple[OriginState, _Refs]:
         """The first contact with a remote: send what it lacks, or wait for the
-        operator when it has another history."""
-        repo = self.repo(key)
+        operator when it has another history. The question about ``main`` comes first:
+        the remote gets no branch before its answer. A refused branch stays in the
+        store: the fault ends the contact, and the next one starts with a new fetch."""
+        repo, url = self.repo(key), revision.url
         ours, theirs = refs.heads.get("main"), refs.remote.get("main")
         history = await self._history(repo, ours, theirs)
+        if history == "send" and ours is not None:
+            fault = await self._send(key, revision, [f"{ours}:{MAIN}"])
+            if fault is None:
+                refs = replace(refs, remote=refs.remote | {"main": ours})
+            elif theirs is not None and fault.code in _CLOSED:
+                # The app may not send the commits, so the remote would replace them.
+                history = "other"
+            elif fault.code != "push_off":
+                self._same(key, revision)
+                await self._save(key, state.but(other=None, other_store=None))
+                raise fault
+        if history == "other" and (
+            state.accepted_url,
+            state.accepted,
+            state.accepted_for,
+        ) != (url, theirs, ours):
+            self._same(key, revision)
+            await self._save(key, state.but(other=theirs, other_store=ours))
+            raise OriginError("other_history")
         send = {
             b: c
             for b, c in refs.marks.items()
             if b != "main" and refs.heads.get(b) == c and b not in refs.remote
         }
-        if history == "send" and ours is not None:
-            send["main"] = ours
         if send:
-            refused = await self._send(
-                key, [f"{c}:{HEADS}{b}" for b, c in send.items()]
-            )
-            if refused is None:
+            specs = [f"{c}:{HEADS}{b}" for b, c in send.items()]
+            fault = await self._send(key, revision, specs)
+            if fault is None:
                 refs = replace(refs, remote=refs.remote | send)
-            elif refused.code not in _CLOSED | {PUSH_REFUSED}:
-                raise refused
-            elif theirs is not None and "main" in send:
-                # The app may not send the commits, so the remote would replace them.
-                history = "other"
-        if history != "other" or theirs is None:
-            return state.but(contact=config.url, other=None), refs
-        if (
-            state.accepted is None
-            or (state.accepted_url, state.accepted_for) != (config.url, ours)
-            or not await self.store.has(repo, state.accepted)
-            or not await self.store.reached(repo, state.accepted, theirs)
-        ):
-            await self._save(key, state.but(other=theirs))
-            raise OriginError("other_history")
+            elif fault.code != "push_off":
+                self._same(key, revision)
+                await self._save(key, state.but(other=None, other_store=None))
+                raise fault
         return state.but(
-            contact=config.url,
+            contact=url,
             other=None,
+            other_store=None,
             accepted=None,
             accepted_for=None,
             accepted_url=None,
@@ -640,10 +686,8 @@ class Origins:
             and old != new
             and not await self.store.reached(repo, old, new)
         ):
-            ref = REPLACED + "main"
-            kept = await self.store.refs(repo, ref)
-            moves.append((ref, current(kept, ref), old))
-            state = state.but(replaced=old, replaced_at=now)
+            moves.append((REPLACED + "main", refs.replaced or ZERO, old))
+            refs = replace(refs, replaced=old)
             _LOG.warning(
                 "origin %s: the remote has a new history of main; it was %s",
                 key,
@@ -669,6 +713,9 @@ class Origins:
         if "main" in wanted:
             # Also after a stop between the move and the state.
             await self._main_is(key, wanted["main"])
+        if refs.replaced != state.replaced:
+            # From the ref, so also after a stop between the move and the state.
+            state = state.but(replaced=refs.replaced, replaced_at=now)
         return state.but(
             no_main=old is not None and new is None,
             fetched_at=now,
@@ -681,12 +728,12 @@ class Origins:
     async def compare(self, key: str) -> dict[str, Any]:
         """What a change to ``origin`` does to ``main``. It moves no branch. Raise
         ``OriginError``."""
-        config = self._remote(key)
+        revision = self._pusher.revision(key)
         repo = await self._open(key)
-        if config is None:
-            return {"history": "same", "store": None, "remote": None}
+        if revision.config is None:
+            return {"history": "same", "url": None, "store": None, "remote": None}
         try:
-            await self._fetch(key, config.url, FIRST_SECONDS)
+            await self._fetch(key, revision, FIRST_SECONDS)
             refs = await self._refs(repo)
             ours, theirs = refs.heads.get("main"), refs.remote.get("main")
             history = await self._history(repo, ours, theirs)
@@ -694,33 +741,47 @@ class Origins:
             raise OriginError(err.code, err.message) from None
         if history == "send" and theirs is not None:
             try:
-                await self._pusher.permit(key)
+                await self._pusher.permit(key, revision)
             except PushDeniedError as err:
                 code, _, text = str(err).partition(": ")
                 if code not in _CLOSED:
                     raise OriginError(code, text) from None
                 history = "other"
-        return {"history": history, "store": ours, "remote": theirs}
+        self._same(key, revision)
+        return {
+            "history": history,
+            "url": revision.url,
+            "store": ours,
+            "remote": theirs,
+        }
 
-    async def accept(self, key: str, url: str, commit: str) -> bool:
-        """The operator agrees that ``main`` of the remote replaces the one of the
-        store. ``commit`` is the one that the operator saw. False: the remote or the
-        commit is not the one of now."""
-        config = self._remote(key)
+    async def accept(self, key: str, url: str, commit: str, store: str) -> bool:
+        """The operator agrees that ``commit``, ``main`` of the remote at ``url``,
+        replaces ``store``, ``main`` of the app. False: one of the three is another one
+        now. Raise ``OriginError``."""
+        revision = self._pusher.revision(key)
         repo = self.repo(key)
-        if config is None or config.url != url or not await self.store.whole(repo):
+        if revision.config is None or revision.url != url:
             return False
-        refs = await self._refs(repo)
-        if refs.remote.get("main") != commit:
-            return False
+        try:
+            await self._open(key)
+            await self._fetch(key, revision, FETCH_SECONDS)
+            refs = await self._refs(repo)
+        except MirrorError as err:
+            raise OriginError(err.code, err.message) from None
+        self._same(key, revision)
+        ours, theirs = refs.heads.get("main"), refs.remote.get("main")
         state = await asyncio.to_thread(self.state, key)
+        if (theirs, ours) != (commit, store):
+            self._last.pop(key, None)
+            if state.other is not None and theirs is not None:
+                # The page asks again with these.
+                await self._save(key, state.but(other=theirs, other_store=ours))
+            return False
         await self._save(
             key,
             state.but(
-                accepted=commit,
-                accepted_for=refs.heads.get("main"),
-                accepted_url=url,
-                retry_at=None,
+                accepted=commit, accepted_for=store, accepted_url=url, retry_at=None
             ),
         )
         self._last.pop(key, None)
@@ -762,8 +823,9 @@ class Origins:
         """One push. ``body`` starts with the command list of ``wire.staged``. Return
         why not, or ``None``. A cancel leaves the stage: the next fetch compares it with
         the remote."""
+        revision = self._pusher.revision(key)
         try:
-            await self.refresh(key, PUSH_FRESH_SECONDS)
+            await self.refresh(key, PUSH_FRESH_SECONDS, revision=revision)
             repo = self.repo(key)
             refs = await self._refs(repo)
             old = refs.heads.get(push.branch, ZERO)
@@ -791,7 +853,7 @@ class Origins:
                 ):
                     await self._drop(repo, push.branch)
                     return NOT_FORWARD
-            return await self._publish(key, push, refs)
+            return await self._publish(key, revision, push, refs)
         except MirrorError as err:
             _LOG.warning("origin %s: git failed (%s)", key, err.code)
             self._last.pop(key, None)
@@ -847,12 +909,14 @@ class Origins:
             <= self.limits.agent_bytes
         )
 
-    async def _publish(self, key: str, push: Push, refs: _Refs) -> str | None:
+    async def _publish(
+        self, key: str, revision: Revision, push: Push, refs: _Refs
+    ) -> str | None:
         """Send a checked push to the remote, and then move the branch of the store.
         Without a remote, the move is all."""
         ref, old = push.ref, refs.heads.get(push.branch, ZERO)
         repo = self.repo(key)
-        if self._remote(key) is not None:
+        if revision.config is not None:
             # Never for ``main``: then git itself refuses each other history.
             forced = push.branch != "main" and (
                 push.new == ZERO
@@ -860,13 +924,25 @@ class Origins:
             )
             source = "" if push.new == ZERO else push.new
             fault = await self._send(
-                key, [f"{source}:{ref}"], lease=f"{ref}:{old}" if forced else None
+                key,
+                revision,
+                [f"{source}:{ref}"],
+                lease=f"{ref}:{old}" if forced else None,
             )
             if fault is not None:
-                refused = await self._after_fault(key, push, old, fault)
-                await self._note(key, push, refused, fault)
+                refused = await self._after_fault(key, revision, push, old, fault)
+                await self._note(key, revision, push, refused, fault)
                 return refused
-            await self._note(key, push, None, None)
+            await self._note(key, revision, push, None, None)
+            if self._pusher.revision(key).url != revision.url:
+                # The store is for the new remote now.
+                self._last.pop(key, None)
+                await self._drop(repo, push.branch)
+                return TOOK_OLD
+        elif self._pusher.revision(key) != revision:
+            self._last.pop(key, None)
+            await self._drop(repo, push.branch)
+            return TEXTS["remote_changed"]
         await self._move(
             key,
             [
@@ -878,15 +954,19 @@ class Origins:
         return None
 
     async def _after_fault(  # noqa: PLR0911 - a return for each answer
-        self, key: str, push: Push, old: str, fault: OriginError
+        self, key: str, revision: Revision, push: Push, old: str, fault: OriginError
     ) -> str | None:
         """The remote decides, also when the connection ended in a push: look at it."""
         self._last.pop(key, None)
-        if fault.code in _CLOSED | {"public_check_failed", "push_secret_failed"}:
+        if fault.code in _NOT_SENT:
             await self._drop(self.repo(key), push.branch)
             return fault.message
+        now_at = self._pusher.revision(key)
+        if now_at.url != revision.url:
+            await self._drop(self.repo(key), push.branch)
+            return UNKNOWN
         try:
-            await self.refresh(key)
+            await self.refresh(key, revision=now_at)
         except OriginError:
             return UNKNOWN
         now = (await self._refs(self.repo(key))).remote.get(push.branch, ZERO)
@@ -901,31 +981,47 @@ class Origins:
         return TEXTS["remote_unreachable"]
 
     async def _note(
-        self, key: str, push: Push, refused: str | None, fault: OriginError | None
+        self,
+        key: str,
+        revision: Revision,
+        push: Push,
+        refused: str | None,
+        fault: OriginError | None,
     ) -> None:
         """Keep the end of a push for the operator."""
-        if refused == FETCH_FIRST:
+        config = revision.config
+        if (
+            refused == FETCH_FIRST
+            or config is None
+            or self._pusher.revision(key).url != config.url
+        ):
             return
         error = at = None
         if refused is not None and fault is not None:
             error, at = fault.detail[:ERROR_CHARS], self._clock().isoformat()
         elif push.branch == "main":
-            await self._pusher.record(key, push.new)
+            await self._pusher.record(key, config, push.new)
         state = await asyncio.to_thread(self.state, key)
         await self._save(key, state.but(push_error=error, push_error_at=at))
 
     async def _send(
-        self, key: str, refspecs: list[str], lease: str | None = None
+        self,
+        key: str,
+        revision: Revision,
+        refspecs: list[str],
+        lease: str | None = None,
     ) -> OriginError | None:
         """Push to the remote with the rules of the operator. Return the fault."""
         try:
-            config, secret = await self._pusher.permit(key)
+            config, secret = await self._pusher.permit(key, revision)
         except PushDeniedError as err:
             code, _, text = str(err).partition(": ")
             return OriginError(code, text)
         repo = self.repo(key)
         try:
             with self._credential(repo, secret) as env:
+                if self._pusher.revision(key) != revision:
+                    return OriginError("remote_changed")
                 await Git(repo, home_of(repo)).push(
                     config.url,
                     *refspecs,

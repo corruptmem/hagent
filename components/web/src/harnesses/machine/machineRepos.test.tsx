@@ -58,6 +58,7 @@ const origin = (more: Partial<RepoOrigin> = {}): Partial<MachineRepo> => ({
     skipped: 0,
     no_main: false,
     other_history: null,
+    other_store: null,
     replaced: null,
     replaced_at: null,
     error: null,
@@ -72,7 +73,12 @@ const REMOTE = { url: URL_A, push: true, allow_public: false };
 function app(
   repos: MachineRepo[],
   machine: Record<string, unknown> = {},
-  check: OriginCheck = { history: "same", store: null, remote: null },
+  check: OriginCheck = {
+    history: "same",
+    url: null,
+    store: null,
+    remote: null,
+  },
 ) {
   const agent = makeAgent();
   const definition = {
@@ -260,6 +266,7 @@ describe("the way of a repository (TASK-299.1)", () => {
   it("asks first when GitHub has another history", async () => {
     const { calls } = app([repo({ remote: REMOTE })], machine, {
       history: "other",
+      url: URL_A,
       store: "a".repeat(40),
       remote: "c".repeat(40),
     });
@@ -292,6 +299,7 @@ describe("the way of a repository (TASK-299.1)", () => {
     expect(calls[accept]?.body).toEqual({
       url: URL_A,
       commit: "c".repeat(40),
+      store: "a".repeat(40),
     });
     // The answer comes before the change.
     expect(accept).toBeLessThan(calls.findIndex((c) => c.method === "PUT"));
@@ -302,6 +310,7 @@ describe("the way of a repository (TASK-299.1)", () => {
       repo({
         ...origin({
           other_history: "c".repeat(40),
+          other_store: "b".repeat(40),
           error: "other_history: another history",
         }),
         remote: REMOTE,
@@ -315,7 +324,12 @@ describe("the way of a repository (TASK-299.1)", () => {
       await screen.findByRole("button", { name: "Use the history of GitHub" }),
     );
     await waitFor(() => {
-      expect(calls.some((c) => c.path.endsWith("/origin/accept"))).toBe(true);
+      const accept = calls.find((c) => c.path.endsWith("/origin/accept"));
+      expect(accept?.body).toEqual({
+        url: URL_A,
+        commit: "c".repeat(40),
+        store: "b".repeat(40),
+      });
     });
     expect(saved(calls)).toBeUndefined();
   });

@@ -38,6 +38,7 @@ import {
   machineReposKey,
   withRepo,
   type MachineRepo,
+  type HistoryAnswer,
   type OriginCheck,
   type RepoOrigin,
 } from "../machineRepos";
@@ -185,7 +186,16 @@ function OriginState({
   repo: MachineRepo;
   origin: RepoOrigin;
 }) {
-  const [asks, setAsks] = useState(false);
+  // The dialog keeps the commits that it shows, also when the page loads new ones.
+  const [asks, setAsks] = useState<HistoryAnswer | null>(null);
+  const question =
+    repo.remote && origin.other_history && origin.other_store
+      ? {
+          url: repo.remote.url,
+          commit: origin.other_history,
+          store: origin.other_store,
+        }
+      : null;
   return (
     <>
       <p className="meta">
@@ -196,13 +206,13 @@ function OriginState({
         {` · Branches: ${String(origin.branches)}`}
         {origin.skipped > 0 ? ` · Not shown: ${String(origin.skipped)}` : ""}
       </p>
-      {origin.other_history && repo.remote ? (
+      {question ? (
         <div role="alert">
           <p>{MACHINE_REPO_TEXT.otherHistory}</p>
           <button
             type="button"
             onClick={() => {
-              setAsks(true);
+              setAsks(question);
             }}
           >
             Compare and confirm
@@ -227,14 +237,13 @@ function OriginState({
           {origin.replaced_at ? ` · ${formatDate(origin.replaced_at)}` : ""}
         </p>
       ) : null}
-      {asks && origin.other_history && repo.remote ? (
+      {asks ? (
         <GitHubWins
           agentId={agentId}
           repo={repo}
-          url={repo.remote.url}
-          commit={origin.other_history}
+          answer={asks}
           onClose={() => {
-            setAsks(false);
+            setAsks(null);
           }}
         />
       ) : null}
@@ -247,9 +256,7 @@ function OriginState({
 function WayControl({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
   const client = useQueryClient();
   const id = useId();
-  const [other, setOther] = useState<{ url: string; commit: string } | null>(
-    null,
-  );
+  const [other, setOther] = useState<HistoryAnswer | null>(null);
   const change = useMutation({
     mutationFn: async (way: RepoWay) => {
       if (way === "origin" && repo.remote) {
@@ -257,8 +264,9 @@ function WayControl({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
           "POST",
           `${base(agentId)}/${encodeURIComponent(repo.name)}/origin/check`,
         );
-        if (found.history === "other" && found.remote) {
-          setOther({ url: repo.remote.url, commit: found.remote });
+        const { url, remote: commit, store } = found;
+        if (found.history === "other" && url && commit && store) {
+          setOther({ url, commit, store });
           return;
         }
       }
@@ -299,7 +307,7 @@ function WayControl({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
         <GitHubWins
           agentId={agentId}
           repo={repo}
-          {...other}
+          answer={other}
           onClose={() => {
             setOther(null);
           }}
@@ -313,14 +321,12 @@ function WayControl({ agentId, repo }: { agentId: string; repo: MachineRepo }) {
 function GitHubWins({
   agentId,
   repo,
-  url,
-  commit,
+  answer,
   onClose,
 }: {
   agentId: string;
   repo: MachineRepo;
-  url: string;
-  commit: string;
+  answer: HistoryAnswer;
   onClose: () => void;
 }) {
   const client = useQueryClient();
@@ -329,13 +335,16 @@ function GitHubWins({
       await request(
         "POST",
         `${base(agentId)}/${encodeURIComponent(repo.name)}/origin/accept`,
-        { url, commit },
+        answer,
       );
       if (repo.way === "origin")
         await client.invalidateQueries({ queryKey: machineReposKey(agentId) });
       else await saveRepo(client, agentId, repo.name, { way: "origin" });
     },
     onSuccess: onClose,
+    // After a change of a commit, the next question shows the new one.
+    onError: () =>
+      client.invalidateQueries({ queryKey: machineReposKey(agentId) }),
   });
   return (
     <Dialog
@@ -362,8 +371,8 @@ function GitHubWins({
     >
       <p>{MACHINE_REPO_TEXT.otherQuestion}</p>
       <p className="meta">
-        App: <code>{short(repo.mirror.commit)}</code> · GitHub:{" "}
-        <code>{short(commit)}</code>
+        App: <code>{short(answer.store)}</code> · GitHub:{" "}
+        <code>{short(answer.commit)}</code>
       </p>
       <ErrorMessage error={accept.error} />
     </Dialog>

@@ -200,7 +200,8 @@ def report(push: Push, refusal: str | None, note: str = "") -> bytes:
     """The answer to a push: the report of git, and ``note`` for the person."""
     lines = b""
     if push.capabilities & {"report-status", "report-status-v2"}:
-        ref = _printable(push.ref[:MAX_BRANCH])
+        # git compares the name, so a branch that ``name_problem`` takes stays whole.
+        ref = _printable(push.ref[: len(HEADS) + MAX_BRANCH])
         lines = packet(b"unpack ok\n") + (
             packet(b"ok " + ref + b"\n")
             if refusal is None

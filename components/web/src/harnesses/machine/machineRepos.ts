@@ -48,6 +48,8 @@ export interface RepoOrigin {
   no_main: boolean;
   /** main of the remote, when it has another history and waits for the operator. */
   other_history: string | null;
+  /** main of the app at the time of `other_history`. */
+  other_store: string | null;
   replaced: string | null;
   replaced_at: string | null;
   error: string | null;
@@ -59,8 +61,16 @@ export interface RepoOrigin {
 /** The answer of `POST …/repos/{name}/origin/check`. */
 export interface OriginCheck {
   history: "same" | "send" | "other";
+  url: string | null;
   store: string | null;
   remote: string | null;
+}
+
+/** What the operator saw and confirms. The app refuses it after any change. */
+export interface HistoryAnswer {
+  url: string;
+  commit: string;
+  store: string;
 }
 
 export const machineReposKey = (agentId: string) => ["machine-repos", agentId];

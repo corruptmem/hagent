@@ -45,6 +45,7 @@ import logging
 import re
 import shutil
 import sqlite3
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -316,6 +317,8 @@ class MachineRepos:
         # The maintenance mode is on: no fetch that nobody asked for.
         self._resting = resting
         self._remotes: dict[str, dict[str, RemoteConfig]] = {}
+        # The number of the changes of the remote or of the way of each key.
+        self._changes: Counter[str] = Counter()
         # The repositories with the way ``origin`` of each agent whose definition the
         # app read. Before that, no origin works: the app does not know the remote yet.
         self._origin_names: dict[str, frozenset[str]] = {}
@@ -338,10 +341,10 @@ class MachineRepos:
             clock=clock,
             label="repository",
             pushes=lambda key: not self._is_origin(key),
+            number=lambda key: self._changes.get(key, 0),
         )
         self.origins = Origins(
             mirror,
-            remote=self._remote_of,
             secret=self._secret_of,
             pusher=self.pusher,
             ref_lock=self._ref_lock,
@@ -370,6 +373,10 @@ class MachineRepos:
         ways = frozenset(name for name, s in repos.items() if s.way == "origin")
         before = self._origin_names.get(agent_id)
         self._origin_names[agent_id] = ways
+        for name in {*old, *found, *ways, *(before or ())}:
+            moved = (name in ways) != (name in (before or ()))
+            if moved or old.get(name) != found.get(name):
+                self._changes[key_of(agent_id, name)] += 1
         for name, config in found.items():
             if old.get(name) != config:
                 self.pusher.nudge(key_of(agent_id, name))
@@ -442,7 +449,8 @@ class MachineRepos:
         its syncs and pushes, then delete its mirrors. The delete runs under
         each sync lock and ref lock of the agent, so no running step writes
         the folder again."""
-        self._remotes.pop(agent_id, None)
+        for name in self._remotes.pop(agent_id, {}):
+            self._changes[key_of(agent_id, name)] += 1
         self._origin_names.pop(agent_id, None)
         prefix = key_of(agent_id, "")
         keys = {
@@ -908,17 +916,17 @@ class MachineRepos:
             return await self.origins.compare(key)
 
     async def accept_origin(
-        self, agent_id: str, name: str, url: str, commit: str
+        self, agent_id: str, name: str, url: str, commit: str, store: str
     ) -> None:
-        """The operator agrees that the remote replaces ``main``. Raise
-        ``RepoError``."""
+        """The operator agrees that ``commit`` of the remote replaces ``store``, the
+        ``main`` of the app. Raise ``RepoError`` or ``OriginError``."""
         found = await self._db.run(lambda c: get_repo(c, agent_id, name))
         if found is None:
             raise RepoError("not_found", "no repository with this name")
         key = key_of(agent_id, name)
         async with self._sync_lock(key):
-            if not await self.origins.accept(key, url, commit):
-                msg = "the remote changed after the check; check it again"
+            if not await self.origins.accept(key, url, commit, store):
+                msg = "main or the remote changed after the check; check it again"
                 raise RepoError("conflict", msg)
         self.nudge(agent_id, name)
 
@@ -940,6 +948,7 @@ def _origin_view(name: str, state: OriginState) -> dict[str, Any]:
         "skipped": state.skipped,
         "no_main": state.no_main,
         "other_history": state.other,
+        "other_store": state.other_store,
         "replaced": state.replaced,
         "replaced_at": state.replaced_at,
         "error": state.error,

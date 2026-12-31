@@ -8,7 +8,7 @@
 - ``POST /api/agents/<id>/machine/repos/<name>/origin/check``: compare ``main`` of the
   app with ``main`` of the remote. It moves no branch.
 - ``POST /api/agents/<id>/machine/repos/<name>/origin/accept``: the operator agrees that
-  the remote replaces ``main``: ``{url, commit}``, from the check (TASK-299.1).
+  the remote replaces ``main``: ``{url, commit, store}``, from the check (TASK-299.1).
 
 The operator sets the remote and the way of a repository in the definition
 (``machine.repos.<name>``) with the agent update route.
@@ -32,6 +32,12 @@ if TYPE_CHECKING:
 
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine/repos"
 ONE = BASE + "/{name:[a-z0-9][a-z0-9_-]{0,63}}"
+
+
+def _origin_error(err: OriginError) -> ApiError:
+    """A change of the operator is a conflict. All else is a fault of the remote."""
+    status = 409 if err.code == "remote_changed" else 502
+    return ApiError(status, err.code, err.detail)
 
 
 class RepoApi:
@@ -82,19 +88,25 @@ class RepoApi:
         except RepoError as err:
             raise ApiError(404, err.code, err.message) from None
         except OriginError as err:
-            raise ApiError(502, err.code, err.detail) from None
+            raise _origin_error(err) from None
         return json_response(found)
 
     async def _accept(self, request: web.Request) -> web.Response:
         agent_id, repos = await self._agent(request)
         body = await read_json(request)
         found = body if isinstance(body, dict) else {}
-        url, commit = found.get("url"), found.get("commit")
-        if not isinstance(url, str) or not isinstance(commit, str):
-            raise ApiError(400, "bad_request", "url and commit must be text")
+        url, commit, store = (found.get(k) for k in ("url", "commit", "store"))
+        if not (
+            isinstance(url, str) and isinstance(commit, str) and isinstance(store, str)
+        ):
+            raise ApiError(400, "bad_request", "url, commit and store must be text")
         try:
-            await repos.accept_origin(agent_id, request.match_info["name"], url, commit)
+            await repos.accept_origin(
+                agent_id, request.match_info["name"], url, commit, store
+            )
         except RepoError as err:
             status = 409 if err.code == "conflict" else 404
             raise ApiError(status, err.code, err.message) from None
+        except OriginError as err:
+            raise _origin_error(err) from None
         return json_response({"accepted": True})

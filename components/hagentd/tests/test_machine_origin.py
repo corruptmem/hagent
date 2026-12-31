@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 import pytest
@@ -40,6 +41,7 @@ from hagent_app.machine.origin import MARK, REPLACED, STAGE
 from hagent_app.machine.repo_api import RepoApi
 from hagent_app.machine.repos import MachineRepos, RepoError, key_of
 from hagent_app.maintenance.gate import RunGate
+from hagent_app.repos.git import Git, GitError
 from hagent_app.repos.push import PushOptions
 from hagent_app.repos.remote import PushSecret
 from hagent_app.repos.serve import RECEIVE
@@ -48,7 +50,7 @@ from hagent_app.storage import Database
 from helpers.agents import definition
 from helpers.fake_incus import short_dir
 from helpers.git_host import TOKEN, GitHost, git_host
-from helpers.wait import wait_until
+from helpers.wait import HANG_SECONDS, wait_until
 from test_machine_mirror import LocalReader
 from yarl import URL
 
@@ -204,6 +206,16 @@ class World:
         self.repos.set_remotes(machine.agent_id, {REPO: settings})
         await self.repos.idle()
 
+    def point(self, remote: str, *, push: bool = True) -> None:
+        """A save of the operator during a git command: nobody waits for it."""
+        settings = MachineRepoSettings.model_construct(
+            way="origin",
+            remote=RemoteSettings.model_construct(
+                url=self.host.url(remote), push=push, allow_public=False
+            ),
+        )
+        self.repos.set_remotes(self.one.agent_id, {REPO: settings})
+
     async def refs(self, folder: Path | None = None) -> dict[str, str]:
         """The refs of the store, or of ``folder``."""
         done = await asyncio.to_thread(
@@ -241,6 +253,12 @@ class World:
 
     async def view(self) -> dict[str, Any]:
         return (await self.repos.view(self.one.agent_id))[0]
+
+    def fresh(self) -> None:
+        """The last fetch stays new, however slow the test is."""
+        last = self.repos.origins._last
+        for key, (_at, url, fault) in last.items():
+            last[key] = (math.inf, url, fault)
 
     def stale(self) -> None:
         """The last fetch is old."""
@@ -409,6 +427,7 @@ async def test_a_fetch_when_github_is_down(world: World) -> None:
     assert str(world.host.port) not in done.err
     assert "remote_unreachable" in (await world.view())["origin"]["error"]
     # An error holds for some seconds, so git does not wait again.
+    world.fresh()
     count = world.host.fetches()
     (await world.one.git("fetch", "origin")).refused("cannot reach")
     assert world.host.fetches() == count
@@ -440,6 +459,7 @@ async def test_the_idle_fetch_backs_off(world: World) -> None:
     await ready(world)
     new = await world.person("second")
     # The last fetch is new enough.
+    world.fresh()
     await world.repos.poll()
     await world.repos.idle()
     assert (await world.refs())["refs/heads/main"] != new
@@ -843,7 +863,8 @@ async def test_another_history_waits_for_the_operator(world: World) -> None:
     # The page asks before the change.
     await world.set(way="copy")
     found = await world.repos.compare_origin(agent_id, REPO)
-    assert found == {"history": "other", "store": ours, "remote": theirs}
+    url = world.host.url()
+    assert found == {"history": "other", "url": url, "store": ours, "remote": theirs}
     # A change with no answer moves nothing.
     await world.set()
     (await world.one.git("fetch", "origin")).refused(
@@ -851,12 +872,17 @@ async def test_another_history_waits_for_the_operator(world: World) -> None:
     )
     assert (await world.refs())["refs/heads/main"] == ours
     assert await world.github() == theirs
-    assert (await world.view())["origin"]["other_history"] == theirs
+    view = (await world.view())["origin"]
+    assert (view["other_history"], view["other_store"]) == (theirs, ours)
     # An answer for another remote or commit does not count.
-    for url, commit in ((world.host.url("other"), theirs), (world.host.url(), ours)):
-        with pytest.raises(RepoError, match="the remote changed"):
-            await world.repos.accept_origin(agent_id, REPO, url, commit)
-    await world.repos.accept_origin(agent_id, REPO, world.host.url(), theirs)
+    for answer in (
+        (world.host.url("other"), theirs, ours),
+        (url, ours, ours),
+        (url, theirs, theirs),
+    ):
+        with pytest.raises(RepoError, match="changed after the check"):
+            await world.repos.accept_origin(agent_id, REPO, *answer)
+    await world.repos.accept_origin(agent_id, REPO, url, theirs, ours)
     await world.repos.idle()
     refs = await world.refs()
     assert refs["refs/heads/main"] == theirs
@@ -879,13 +905,16 @@ async def test_the_management_routes(world: World) -> None:
     base = f"/api/agents/{world.one.agent_id}/machine/repos/{REPO}/origin"
     async with TestClient(TestServer(http.make_app())) as client:
         found = await client.post(f"{base}/check")
-        assert (found.status, (await found.json())["history"]) == (200, "other")
-        url = world.host.url()
+        data = await found.json()
+        assert (found.status, data["history"]) == (200, "other")
+        url, ours = world.host.url(), data["store"]
         for body, status in (
             ({"url": url}, 400),
             ([], 400),
-            ({"url": url, "commit": ZERO}, 409),
-            ({"url": url, "commit": theirs}, 200),
+            ({"url": url, "commit": theirs}, 400),
+            ({"url": url, "commit": ZERO, "store": ours}, 409),
+            ({"url": url, "commit": theirs, "store": ZERO}, 409),
+            ({"url": url, "commit": theirs, "store": ours}, 200),
         ):
             assert (await client.post(f"{base}/accept", json=body)).status == status
         await world.repos.idle()
@@ -901,21 +930,244 @@ async def test_the_management_routes(world: World) -> None:
 
 
 async def test_an_answer_before_the_change(world: World) -> None:
-    """The answer stays while the copy still runs, for this ``main`` only."""
+    """The answer waits for the change, but it counts only for the two commits that the
+    operator saw."""
     await register(world)
     await world.one.start()
     (await world.one.git("push", "-q", "origin", "main")).ok()
     world.host.add()
-    theirs = await world.person("first")
+    await world.person("first")
+    agent_id = world.one.agent_id
     await world.set(way="copy")
-    await world.repos.compare_origin(world.one.agent_id, REPO)
-    await world.repos.accept_origin(world.one.agent_id, REPO, world.host.url(), theirs)
+
+    async def answer() -> dict[str, Any]:
+        found = await world.repos.compare_origin(agent_id, REPO)
+        await world.repos.accept_origin(
+            agent_id, REPO, found["url"], found["remote"], found["store"]
+        )
+        return found
+
+    ours = (await answer())["store"]
     await world.repos.poll()
     await world.repos.idle()
-    # GitHub goes on after the answer.
+    # GitHub goes on after the answer, so the app asks again.
     newer = await world.person("second")
     await world.set()
+    assert (await world.refs())["refs/heads/main"] == ours
+    assert (await world.view())["origin"]["other_history"] == newer
+    await world.set(way="copy")
+    await answer()
+    await world.set()
     assert (await world.refs())["refs/heads/main"] == newer
+
+
+async def test_the_answer_needs_what_the_operator_saw(world: World) -> None:
+    """While the dialog is open, the copy or a person can add a commit."""
+    await register(world)
+    await world.one.start()
+    (await world.one.git("push", "origin", "main")).ok()
+    world.host.add()
+    await world.person("distinct")
+    await world.set(way="copy", push=False)
+    agent_id = world.one.agent_id
+    found = await world.repos.compare_origin(agent_id, REPO)
+    assert found["history"] == "other"
+    path = world.repos.origins.repo(world.key())
+    new = await world.one.commit("later")
+    (await world.one.git("push", str(path), "main")).ok()
+    assert new != found["store"]
+    with pytest.raises(RepoError, match="changed after the check"):
+        await world.repos.accept_origin(
+            agent_id, REPO, found["url"], found["remote"], found["store"]
+        )
+    # The app looks at the remote again, not at its last fetch.
+    found = await world.repos.compare_origin(agent_id, REPO)
+    await world.person("newer")
+    with pytest.raises(RepoError, match="changed after the check"):
+        await world.repos.accept_origin(
+            agent_id, REPO, found["url"], found["remote"], found["store"]
+        )
+    await world.set(push=False)
+    assert (await world.refs())["refs/heads/main"] == new
+
+
+async def test_no_branch_goes_out_before_the_answer(world: World) -> None:
+    await register(world)
+    await world.one.start()
+    for ref in ("main", "main:topic"):
+        (await world.one.git("push", "origin", ref)).ok()
+    ours = (await world.one.git("rev-parse", "HEAD")).ok()
+    world.host.add()
+    theirs = await world.person("distinct")
+    count = world.host.pushes()
+    await world.set()
+    assert (await world.view())["origin"]["other_history"] == theirs
+    assert (await world.github("topic"), world.host.pushes()) == (None, count)
+    await world.repos.accept_origin(
+        world.one.agent_id, REPO, world.host.url(), theirs, ours
+    )
+    await world.repos.idle()
+    assert (await world.github(), await world.github("topic")) == (theirs, ours)
+
+
+async def test_a_refused_branch_stays(world: World) -> None:
+    """The remote takes one branch of two. The other one waits in the store."""
+    await register(world)
+    await world.one.start()
+    for ref in ("main", "main:good", "main:topic"):
+        (await world.one.git("push", "origin", ref)).ok()
+    main = (await world.one.git("rev-parse", "HEAD")).ok()
+    world.host.add()
+    hook = world.host.repo() / "hooks" / "update"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/topic ]\n')
+    hook.chmod(0o755)
+    await world.set()
+    assert await world.github("topic") is None
+    assert (await world.github(), await world.github("good")) == (main, main)
+    refs = await world.refs()
+    assert refs["refs/heads/topic"] == refs[MARK + "topic"] == main
+    assert (await world.view())["origin"]["error"].startswith("push_refused")
+    assert world.repos.origins.state(world.key()).contact != world.host.url()
+    (await world.one.git("fetch", "origin")).refused("the remote refused the push")
+    hook.unlink()
+    world.stale()
+    (await world.one.git("fetch", "origin")).ok()
+    assert await world.github("topic") == main
+    assert (await world.view())["origin"]["error"] is None
+
+
+# ------------------------------------------------------------ changes during a push
+
+
+async def test_the_remote_becomes_public(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app looks before each push. No result is a refusal."""
+    await ready(world)
+    await world.one.commit("first push")
+    (await world.one.git("push", "origin", "main")).ok()
+    old = await world.github()
+
+    async def broken(*_args: Any, **_kwargs: Any) -> bool:
+        raise GitError("down")
+
+    await world.one.commit("second push")
+    with monkeypatch.context() as patch:
+        patch.setattr(Git, "ls_remote", broken)
+        (await world.one.git("push", "origin", "main")).refused(
+            "cannot tell if the remote is public"
+        )
+    world.host.private.clear()
+    (await world.one.git("push", "origin", "main")).refused("the remote is public")
+    assert await world.github() == old
+    assert (await world.refs())["refs/heads/main"] == old
+
+
+async def test_the_remote_changes_before_the_push(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await ready(world)
+    world.host.add("next")
+    origins = world.repos.origins
+    take = origins._take
+
+    async def change(*args: Any) -> str | None:
+        found = await take(*args)
+        world.point("next")
+        return found
+
+    monkeypatch.setattr(origins, "_take", change)
+    await world.one.commit("pending")
+    (await world.one.git("push", "origin", "main:topic")).refused(
+        "the operator changed the remote"
+    )
+    await world.repos.idle()
+    for name in (REPO, "next"):
+        assert await world.github("topic", name) is None
+    assert "refs/heads/topic" not in await world.refs()
+
+
+async def test_the_push_goes_off_before_the_push(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await ready(world)
+    await world.one.commit("pending")
+    secret = world.repos.pusher._secret
+
+    async def off(key: str) -> Any:
+        world.point(REPO, push=False)
+        return await cast("Any", secret(key))
+
+    monkeypatch.setattr(world.repos.pusher, "_secret", off)
+    (await world.one.git("push", "origin", "main:topic")).refused(
+        "the operator changed the remote"
+    )
+    assert await world.github("topic") is None
+
+
+async def test_the_remote_changes_after_the_push(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old remote has the commit. The state of the new one does not say so."""
+    await ready(world)
+    base = await world.github()
+    world.host.add("next")
+    push = Git.push
+    moved = False
+
+    async def change(self: Git, *args: Any, **kwargs: Any) -> None:
+        nonlocal moved
+        await push(self, *args, **kwargs)
+        if not moved:
+            moved = True
+            world.point("next")
+
+    monkeypatch.setattr(Git, "push", change)
+    commit = await world.one.commit("pending")
+    (await world.one.git("push", "origin", "main")).refused("the old remote took")
+    await world.repos.idle()
+    assert await world.github() == commit
+    # The first contact sent ``main`` of the store.
+    assert await world.github("main", "next") == base
+    assert (await world.refs())["refs/heads/main"] == base
+    assert (await world.view())["push"]["pushed"] != commit
+
+
+async def test_a_stop_after_a_new_history(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page shows the old commit also when the app stopped before the state."""
+    await ready(world)
+    base = await world.github()
+    old = await world.person("old")
+    world.stale()
+    origins = world.repos.origins
+    await origins.refresh(world.key())
+    await world.person("rewrite", base=base)
+    world.stale()
+
+    async def stop(*_args: Any) -> None:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(origins, "_save", stop)
+        with pytest.raises(asyncio.CancelledError):
+            await origins.refresh(world.key())
+    await origins.refresh(world.key())
+    assert (await world.refs())[REPLACED + "main"] == old
+    view = (await world.view())["origin"]
+    assert view["replaced"] == old
+    assert view["replaced_at"] is not None
+
+
+async def test_a_long_name(world: World) -> None:
+    """git compares the name in the answer with the one that it sent."""
+    await ready(world)
+    name = "x" * 200
+    commit = await world.one.commit("second")
+    (await world.one.git("push", "origin", f"main:{name}")).ok()
+    assert await world.github(name) == commit
 
 
 async def test_the_first_contact_sends_newer_commits(world: World) -> None:
@@ -1126,16 +1378,16 @@ async def test_an_export_pauses_the_writes(world: World) -> None:
     await ready(world)
     before = await world.refs()
     await world.one.commit("mine")
-    await GIT_WRITES.pause(5)
+    await GIT_WRITES.pause(HANG_SECONDS)
     try:
         push = asyncio.create_task(world.one.git("push", "origin", "main"))
-        await asyncio.sleep(1)
+        await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
         assert not push.done()
         assert await world.refs() == before
         world.stale()
         await world.person("branch", "topic")
         await world.repos.poll()
-        await asyncio.sleep(0.5)
+        assert GIT_WRITES.active == 0
         assert await world.refs() == before
     finally:
         GIT_WRITES.resume()
@@ -1151,13 +1403,13 @@ async def test_an_export_starts_during_a_push(world: World) -> None:
     commit = await world.one.commit("mine")
 
     async def pause() -> None:
-        await GIT_WRITES.pause(5)
+        await GIT_WRITES.pause(HANG_SECONDS)
 
     world.host.after_push = pause
     push = asyncio.create_task(world.one.git("push", "origin", "main"))
     try:
-        await wait_until(lambda: GIT_WRITES.paused)
-        await asyncio.sleep(0.5)
+        # The next write of the push waits for the export.
+        await wait_until(lambda: bool(GIT_WRITES._open), HANG_SECONDS)
         assert await world.github() == commit
         assert (await world.refs())["refs/heads/main"] == before
     finally:
@@ -1194,9 +1446,9 @@ async def test_the_maintenance_mode_waits_for_a_push(world: World) -> None:
     push = asyncio.create_task(world.one.git("push", "origin", "main"))
     await there.wait()
     world.gate.seal()
-    drain = asyncio.create_task(world.gate.drain(60))
-    await asyncio.sleep(0.2)
-    assert not drain.done()
+    drain = asyncio.create_task(world.gate.drain(HANG_SECONDS))
+    done, _ = await asyncio.wait([drain], timeout=0.2)
+    assert not done
     go.set()
     assert await drain == 0
     (await push).ok()
@@ -1209,11 +1461,11 @@ async def test_a_stop_moves_all_refs_or_none(
     await ready(world)
     stores = world.repos.origins.store
     run_moves = stores._move
-    started = asyncio.Event()
+    started, go = asyncio.Event(), asyncio.Event()
 
     async def slow(repo: Path, steps: Any) -> None:
         started.set()
-        await asyncio.sleep(0.3)
+        await go.wait()
         await run_moves(repo, steps)
 
     monkeypatch.setattr(stores, "_move", slow)
@@ -1223,6 +1475,9 @@ async def test_a_stop_moves_all_refs_or_none(
     fetch = asyncio.create_task(world.repos.origins.refresh(world.key()))
     await started.wait()
     fetch.cancel()
+    await asyncio.sleep(0)
+    assert not fetch.done()
+    go.set()
     with pytest.raises(asyncio.CancelledError):
         await fetch
     refs = await world.refs()

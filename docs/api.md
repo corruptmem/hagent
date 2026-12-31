@@ -2703,7 +2703,8 @@ run.
   "way": "origin",
   "origin": {"address": "http://127.0.0.1:3180/git/climate-agent.git",
    "fetched_at": "2026-12-13T18:05:00+00:00", "branches": 3, "skipped": 0,
-   "no_main": false, "other_history": null, "replaced": null, "replaced_at": null,
+   "no_main": false, "other_history": null, "other_store": null,
+   "replaced": null, "replaced_at": null,
    "error": null, "retry_at": null, "push_error": null, "push_error_at": null},
   "mirror": {"commit": "3f1c...", "mirrored_at": "2026-12-13T18:01:00+00:00",
    "machine_commit": "3f1c...", "seen_at": "2026-12-13T18:05:00+00:00",
@@ -2720,7 +2721,8 @@ run.
 - `origin`: `null` with the way `copy`. `address`: the remote for git in the machine.
   `skipped`: the branches of the remote that the app does not show (`program/...`).
   `no_main`: the remote lost its `main`. `other_history`: `main` of a remote with another
-  history; the origin waits for `origin/accept`. `replaced`: the old `main` that the
+  history, and `other_store`: `main` of the app at this time. The app sends nothing and
+  waits for `origin/accept`. `replaced`: the old `main` that the
   remote replaced. `error`: the last fetch, and `push_error`: the last push of the agent,
   as `<code>: <text>`. The codes: `remote_unreachable`, `remote_denied`, `remote_moved`
   (a redirect), `remote_bad`, `too_large`, `other_history`, `push_off`, `public_remote`,
@@ -2765,7 +2767,8 @@ Compare `main` of the app with `main` of the remote before a change to the way `
 minutes.
 
 ```json
-{"history": "other", "store": "3f1c...", "remote": "9ab2..."}
+{"history": "other", "url": "https://github.com/owner/climate-agent",
+ "store": "3f1c...", "remote": "9ab2..."}
 ```
 
 - `same`: the remote has each commit of the app.
@@ -2773,14 +2776,17 @@ minutes.
 - `other`: the histories differ, or the app may not push its commits. After the change, the
   remote replaces `main` of the app. The origin waits for `origin/accept`.
 
-404 `not_found`, or 502 with a code of `origin.error`.
+404 `not_found`, 409 `remote_changed` when the operator changed the remote during the
+check, or 502 with a code of `origin.error`.
 
 `POST api/agents/{id}/machine/repos/{name}/origin/accept`
 
-The operator agrees that the remote replaces `main`. The body has `url`, the address of the remote, and `commit`,
-which is `remote` of the check or `other_history`. The answer counts until `main` of the app changes. 200 `{"accepted": true}`,
-400 `bad_request`, 404 `not_found`, or 409 `conflict` when the remote is another one now.
-Then check again.
+The operator agrees that the remote replaces `main`. The body has the three values that
+the operator saw: `url`, `commit` (`remote` of the check, or `other_history`) and `store`
+(`store` of the check, or `other_store`). The app fetches from the remote and compares
+them. The answer counts only for these three values. 200 `{"accepted": true}`, 400
+`bad_request`, 404 `not_found`, 409 `conflict` when one of the values is another one now,
+409 `remote_changed`, or 502 with a code of `origin.error`. After a 409, check again.
 
 ### Files of a machine
 

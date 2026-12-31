@@ -441,13 +441,79 @@ async def test_a_public_remote_needs_allow_public(
     assert _head_of(bare) == await rig.service.git(REPO).head()
 
 
+async def test_each_push_looks_if_the_remote_is_public(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored result of the daily check permits no push."""
+    bare = rig.bare()
+    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri())
+    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
+    answers: list[bool | GitError] = [False]
+
+    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
+        found = answers[0]
+        if isinstance(found, GitError):
+            raise found
+        return found
+
+    monkeypatch.setattr(Git, "ls_remote", ls_remote)
+    pusher = rig.pusher()
+    first = await pusher.push(REPO)
+    assert first is not None and first.error is None
+    old = _head_of(bare)
+    assert old is not None
+
+    answers[0] = GitError("the network is down")
+    rig.commit(2)
+    await pusher.idle()
+    state = await pusher.state(REPO)
+    assert state is not None
+    assert (state.visibility, state.error) == ("private", PUBLIC_CHECK_FAILED)
+    assert _head_of(bare) == old
+    answers[0] = True
+    rig.clock.now += timedelta(minutes=2)
+    state = await pusher.push(REPO)
+    assert state is not None
+    assert (state.visibility, state.error) == ("public", PUBLIC_REMOTE)
+    assert _head_of(bare) == old
+    await pusher.stop()
+
+
+async def test_a_change_of_the_remote_ends_the_push(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator changes the remote during the last check before the push."""
+    bare, other = rig.bare(), rig.bare("other.git")
+    rig.sources.remotes[REPO] = RemoteConfig(bare.as_uri())
+    rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
+    pusher = rig.pusher()
+    calls = 0
+
+    async def ls_remote(_self: Git, _url: str, **_: Any) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            rig.sources.remotes[REPO] = RemoteConfig(other.as_uri())
+        return False
+
+    monkeypatch.setattr(Git, "ls_remote", ls_remote)
+    state = await pusher.push(REPO)
+    assert state is not None and state.pushed is None
+    assert (_head_of(bare), _head_of(other)) == (None, None)
+    state = await pusher.push(REPO)
+    assert state is not None and state.url == other.as_uri()
+    assert _head_of(bare) is None
+    assert _head_of(other) == state.pushed is not None
+    await pusher.stop()
+
+
 async def test_the_daily_check_warns_when_the_visibility_changes(
     rig: Rig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first check gets a 401 (private). The next day the repository
     reads with no credential (public): a warning, and the push stops until
     the operator sets allow_public."""
-    path = rig.tmp / "later.git"
+    path = rig.bare("later.git")
     rig.sources.remotes[REPO] = RemoteConfig(path.as_uri())
     rig.sources.secrets[REPO] = PushSecret("token", TOKEN)
 
@@ -462,8 +528,8 @@ async def test_the_daily_check_warns_when_the_visibility_changes(
     first = await pusher.state(REPO)
     assert first is not None
     assert (first.visibility, first.changed_at) == ("private", None)
-    rig.bare("later.git")
-    # Within the day, no new check.
+    assert first.pushed is not None
+    # Within the day, no new check when there is nothing to push.
     rig.clock.now += timedelta(hours=1)
     await pusher.maintain(REPO)
     await pusher.idle()
