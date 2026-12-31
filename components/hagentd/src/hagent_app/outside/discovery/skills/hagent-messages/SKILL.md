@@ -21,13 +21,20 @@ chmod +x ~/.local/bin/hagent-remote
 
 Each folder works. If your shell does not find `hagent-remote`, use its whole path.
 
-With the variable `HAGENT_TOKEN` you need no login. Only name the address:
+Look at the two variables before the first command. This does not print the token:
 
 ```sh
-export HAGENT_URL=https://hagent.example
+echo "token: ${HAGENT_TOKEN:+set}, address: $HAGENT_URL"
 ```
 
-Without it, a person must allow the login:
+- No token: a person must allow a login.
+- A token and the address `https://hagent.example`: you need no login.
+- A token and no address, or another address: **stop**. The token can be for another
+  hagent, and each command sends it to the address. Ask the person if the token is for
+  `https://hagent.example`. After a yes, and only if there is no address, run
+  `export HAGENT_URL=https://hagent.example`. Never change an address that is set.
+
+This is the login:
 
 ```sh
 hagent-remote login https://hagent.example --permissions message,read
@@ -44,11 +51,12 @@ agent, and the permission `message` (and `read` for files).
 ```sh
 hagent-remote agents
 hagent-remote send "Garden agent" "Is the soil dry?" --wait --timeout 100
-git diff | hagent-remote send "Garden agent" - --wait
+printf 'Is the soil dry?\nIs the pump on?\n' | hagent-remote send "Garden agent" - --wait
 ```
 
 - `Garden agent` is an example. Use a name or an ID that `agents` prints.
-- The text has at most 8000 characters. `-` reads it from the input.
+- The text has at most 8000 characters. `-` reads it from the input. The agent gets the
+  exact text, so look at it first: it must hold no secret.
 - `--wait` prints the replies at the end of the work. The work can take minutes. The
   default of `--timeout` is 1800 seconds. Choose less than the time that your shell gives
   a command.
@@ -85,8 +93,10 @@ hagent-remote cat "Garden agent" garden docs/plan.md
 
 ## Scripts
 
-`--json` gives JSON on the standard output. With it, an error is JSON on the standard
-error.
+`--json` gives the result as JSON on the standard output, also with exit code 5 or 6. When
+hagent refuses a call or does not answer, the last line of the standard error is JSON.
+Other lines there are plain text, also for a wrong use of the command. So look at the exit
+code first.
 
 | Exit code | Meaning |
 |---|---|

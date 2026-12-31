@@ -216,14 +216,66 @@ def test_the_program_knows_each_command_of_the_texts(name: str) -> None:
             assert set(args.permissions.split(",")) <= set(PERMISSIONS)
 
 
-def test_the_texts_name_only_options_that_exist_and_each_command() -> None:
-    options = {o for p in _names().values() for o in p._option_string_actions}
-    named = re.findall(r"`(--?[a-z][a-z-]*)`", _BLOCK.sub("", ALL))
-    assert "--wait" in named
-    assert set(named) <= options
-    used = {c[0] for c in _in_blocks(ALL)}
+# The options that the prose of a text names alone, and the commands that it means.
+_MESSAGE_COMMANDS = ("agents", "send", "reply", "ls", "cat")
+_OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
+    "llms.txt": {"--help": tuple(_names())},
+    "skills/hagent-connect/SKILL.md": {"--code": ("login",)},
+    "skills/hagent-messages/SKILL.md": {
+        "--wait": ("send", "reply"),
+        "--timeout": ("send", "reply"),
+        "--json": _MESSAGE_COMMANDS,
+    },
+    "skills/hagent-changes/SKILL.md": {},
+}
+
+
+def _unknown(parsers: dict[str, argparse.ArgumentParser]) -> list[tuple[str, str]]:
+    """Each command of ``_OPTIONS`` whose own parser does not take the option."""
+    return [
+        (command, option)
+        for options in _OPTIONS.values()
+        for option, commands in options.items()
+        for command in commands
+        if option not in parsers[command]._option_string_actions
+    ]
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_the_prose_names_only_the_options_of_the_table(name: str) -> None:
+    prose = _BLOCK.sub("", TEXTS[name])
+    assert set(re.findall(r"`(--?[a-z][a-z-]*)`", prose)) == set(_OPTIONS[name])
+
+
+def test_each_command_takes_the_options_that_the_prose_names() -> None:
+    parsers = _names()
+    assert _unknown(parsers) == []
+    # Another command still has the option, and that must not hide the fault.
+    del parsers["send"]._option_string_actions["--json"]
+    assert _unknown(parsers) == [("send", "--json")]
+
+
+def test_the_texts_show_each_command() -> None:
+    used = {c[0] for c in _in_blocks(TEXTS["skills/hagent-messages/SKILL.md"])}
+    assert used - {"login"} == set(_MESSAGE_COMMANDS)
     # The texts name these only in the prose, or not at all.
-    assert set(_names()) - used == {"logout", "git-credential"}
+    shown = {c[0] for c in _in_blocks(ALL)}
+    assert set(_names()) - shown == {"logout", "git-credential"}
+
+
+def test_each_skill_checks_the_address_before_it_uses_a_token() -> None:
+    """A token of another hagent must never come here. Each skill works alone, so each
+    one has the whole rule, before its first command."""
+    rules = set()
+    for name in SKILLS:
+        text = TEXTS[f"skills/{name}/SKILL.md"]
+        start = text.index("Look at the two variables")
+        end = text.index("Never change an address that is set.")
+        rules.add(text[start:end])
+        assert list(_commands(_BLOCK.findall(text[:start]))) == []
+        assert text.count("export HAGENT_URL") == 1
+        assert start < text.index("export HAGENT_URL") < end
+    assert len(rules) == 1
 
 
 def test_a_wrong_command_fails_the_check() -> None:

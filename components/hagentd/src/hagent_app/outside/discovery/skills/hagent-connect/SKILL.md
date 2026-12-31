@@ -32,11 +32,22 @@ chmod +x ~/.local/bin/hagent-remote
 
 Each folder works. If your shell does not find `hagent-remote`, use its whole path.
 
-First look if you have access already. If the variable `HAGENT_TOKEN` is set, a person
-gave you a token. Then name the address too:
+Look at the two variables before the first command. This does not print the token:
 
 ```sh
-export HAGENT_URL=https://hagent.example
+echo "token: ${HAGENT_TOKEN:+set}, address: $HAGENT_URL"
+```
+
+- No token: a person must allow a login.
+- A token and the address `https://hagent.example`: you need no login.
+- A token and no address, or another address: **stop**. The token can be for another
+  hagent, and each command sends it to the address. Ask the person if the token is for
+  `https://hagent.example`. After a yes, and only if there is no address, run
+  `export HAGENT_URL=https://hagent.example`. Never change an address that is set.
+
+Then look if you have access already:
+
+```sh
 hagent-remote status
 ```
 
@@ -46,7 +57,8 @@ is `https://hagent.example`. Exit code 3 means that you must sign in.
 ### Sign in with a person
 
 Do this only when `HAGENT_TOKEN` is not set. Ask only for the permissions that your task
-needs. To change the code of an agent, use `message,read,propose`:
+needs. This is for messages and files. To change the code of an agent, use
+`message,read,propose` in place of `message,read`:
 
 ```sh
 hagent-remote login https://hagent.example --permissions message,read
@@ -65,16 +77,11 @@ hagent-remote login https://hagent.example --permissions message,read
 ### Use a token, with no person
 
 A person makes a token in the UI of hagent: Settings > Connected programs > New token. The
-program reads it from the variable `HAGENT_TOKEN`, and the address from `HAGENT_URL`:
-
-```sh
-export HAGENT_URL=https://hagent.example
-```
-
-Set `HAGENT_URL` again in each new shell. `login` and `logout` refuse to run while
-`HAGENT_TOKEN` is set. Do not print the token. Do not write it into a file, a commit, an
-address or an argument of a command. If you have no token, ask the person to set the
-variable. Do not ask for the token in the chat.
+person sets it as `HAGENT_TOKEN`, together with `HAGENT_URL`, the address of the hagent
+that made it. Each new shell needs both. `login`, and `logout` with no address, refuse to
+run while `HAGENT_TOKEN` is set. Do not print the token. Do not write it into a file, a
+commit, an address or an argument of a command. If you have no token, ask the person to
+set the variables. Do not ask for the token in the chat.
 
 ## MCP
 
@@ -83,7 +90,8 @@ two ways to sign in:
 
 - **OAuth**: your MCP client finds the sign-in by itself and opens a page for the person.
   The client must have a client ID metadata document. hagent does not register clients.
-- **Token**: the client sends the header `Authorization: Bearer <token>`.
+- **Token**: the client sends the header `Authorization: Bearer <token>`. Use only a token
+  that the person made at this address.
 
 You see only the tools that your permissions allow. `list_agents` is always there.
 

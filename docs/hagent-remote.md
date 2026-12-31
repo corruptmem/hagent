@@ -64,10 +64,10 @@ Set two variables:
 | Variable | Content |
 |---|---|
 | `HAGENT_URL` | The HTTPS address of hagent |
-| `HAGENT_TOKEN` | The token |
+| `HAGENT_TOKEN` | The token. Each command sends it to `HAGENT_URL`, so set the two together |
 
-The program does not store the token. `login` and `logout` refuse to run while
-`HAGENT_TOKEN` is set. End a token in the settings of hagent. A clone also needs the two
+The program does not store the token. `login`, and `logout` with no address, refuse
+to run while `HAGENT_TOKEN` is set. End a token in the settings of hagent. A clone also needs the two
 variables for each later `fetch` and `push`.
 
 ## Commands
@@ -94,7 +94,7 @@ variables for each later `fetch` and `push`.
 
 ```sh
 hagent-remote send "Garden agent" "Is the soil dry?" --wait
-git diff | hagent-remote send "Garden agent" -
+printf 'Is the soil dry?\nIs the pump on?\n' | hagent-remote send "Garden agent" -
 hagent-remote cat "Garden agent" garden docs/plan.md
 ```
 
