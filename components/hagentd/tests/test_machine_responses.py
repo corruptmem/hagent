@@ -331,6 +331,7 @@ async def test_permissions_show_the_same_models_as_the_channel(
         "named": True,
         "released": None,
         "retired": False,
+        "context_window": relay.context_window(MODEL),
     }
     assert [row["named"] for row in rows].count(True) == 3
     allowed.append("openai/*")
@@ -934,6 +935,29 @@ async def test_a_row_has_the_price_of_its_model(
     prices = {row["key"]: row["price"] for row in rows}
     assert prices[MODEL] == price
     assert prices["openai/no-such-model"] is None
+
+
+async def test_a_row_has_the_context_window_of_its_model(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default agent compacts its history before the window is full."""
+    env, _, _ = calls
+    relay = env.machine._model_relay()
+    assert relay is not None
+    monkeypatch.setattr(relay, "_allowed", lambda _: (MODEL, "openai/no-such-model"))
+    known = relay._catalogue.context_window
+    monkeypatch.setattr(
+        relay._catalogue,
+        "context_window",
+        lambda provider, model: (
+            123_456 if f"{provider}/{model}" == MODEL else known(provider, model)
+        ),
+    )
+    agent = await env.machine_agent()
+    rows = (await env.machine.model_facts(agent, spent=False))["allowed_models"]
+    windows = {row["key"]: row["context_window"] for row in rows}
+    assert windows[MODEL] == 123_456
+    assert windows["openai/no-such-model"] is None
 
 
 @pytest.mark.parametrize("saved", [True, False])

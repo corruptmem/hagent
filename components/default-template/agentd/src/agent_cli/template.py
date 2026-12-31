@@ -66,8 +66,14 @@ OPTIONS: tuple[dict[str, Any], ...] = (
         "label": "Length of the chat history",
         "help": "How much of the chat each model call gets. The agent shortens the"
         " oldest part past it.",
-        "default": "60000",
+        "default": "auto",
         "choices": [
+            {
+                "value": "auto",
+                "label": "Automatic",
+                "hint": "60,000 tokens, or half of what the model can read if that"
+                " is less",
+            },
             {"value": "30000", "label": "Short", "hint": "30,000 tokens, cheaper"},
             {"value": "60000", "label": "Normal", "hint": "60,000 tokens"},
             {

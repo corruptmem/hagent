@@ -284,7 +284,7 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | Path | Content |
 |---|---|
 | `sessions/NAME/session.json` | The times, the tokens, the cost and the origin of the session. |
-| `sessions/NAME/context.json` | The history that the next model call gets. A long one becomes a summary. |
+| `sessions/NAME/context.json` | The history that the next model call gets. See "The context and its cost". |
 | `sessions/NAME/turns/YYYY-MM/NNNN-ID/` | One folder for each turn. |
 | `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
 | `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
@@ -306,6 +306,49 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 - An older agent kept its history in `threads/chat.json`. The first start of this
   version moves it into the session `main`. A move that a stop cuts goes on at the next
   start.
+
+### The context and its cost
+
+The context is all that the model gets in a call: the instructions, the tools and the
+messages. The agent pays for all of it in each call.
+
+**The meter.** Each call ends with a block `<meter>`. It has the turn, the time, the
+model, the cost of today and of the turn, the size of the messages, the context window
+(the most tokens of a call) and the cached tokens of the last call. A value that nobody
+knows is `unknown`. The program makes the block for one call, and no history has it.
+
+The prompt cache of a provider keeps the start of a prompt, so that the next call pays
+less for it. The mark of this cache stands before the meter. So the meter does not
+change the start of the next prompt. GPT-5.6 and later need the mark: without it, they
+read only the instructions from the cache. An OpenRouter model of another company than
+OpenAI gets no mark.
+
+**The file.** While a turn runs, `context.json` has the messages of the last model call.
+It is a JSON list with one message on each line. The agent can change it in the shell,
+and the next call uses the change. The program checks the change first: the file parses,
+each tool call has its result, the prompt of the turn is there, and the size is at most
+2 times the limit of the history. A bad change does nothing. The file gets its old
+content back, the bad one stays as `context.refused.json`, and the meter tells the
+reason. The old messages also come back when the provider refuses the first call after
+a change.
+
+`agent-cli context` lists the parts of the context with their size and does the same
+check. `agent-cli context --help` has the rules.
+
+`context.good.json` is there only while a turn runs. It is a copy of the last good file.
+When the process dies after a bad change, the next start uses the copy.
+
+An older agent reads the file too, because it is still one JSON list. A file of an older
+agent needs no change. An invocation runs beside the chat with a history of its own. It
+has a meter, but no file.
+
+**The limit of the history.** `AGENTD_HISTORY_TOKENS` sets the size at which the program
+removes old tool results and then the oldest messages. With `auto`, the default, it is
+60,000 tokens, or half of the context window if that is less. A larger window does not
+raise it, because of the cost. After an hour with no call, Anthropic writes the whole
+history to its cache again, for 2 times the input price. At 3 USD for a million tokens,
+that costs 0.36 USD for 60,000 tokens and 1.20 USD for 200,000 tokens. The default
+budget of a day is 0.50 USD.
 
 ### The root process agentd
 

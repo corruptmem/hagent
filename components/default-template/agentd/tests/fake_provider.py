@@ -26,6 +26,21 @@ SIGNATURE = "signature-"
 THOUGHT = "A thought in plain text."
 
 
+def without_meter(body: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``body`` with no meter at its end, and the text of the meter. The marks of the
+    prompt cache stay."""
+    name = "input" if "input" in body else "messages"
+    *before, last = body[name]
+    content = last.get("content")
+    blocks = content if isinstance(content, list) else [{"text": content}]
+    text = blocks[-1].get("text") if blocks else None
+    if not isinstance(text, str) or not text.startswith("<meter>"):
+        return body, ""
+    if len(blocks) > 1:
+        before.append({**last, "content": blocks[:-1]})
+    return {**body, name: before}, text
+
+
 def _sse(events: list[dict[str, Any]], *, names: bool) -> httpx2.Response:
     text = "".join(
         (f"event: {e['type']}\n" if names else "") + f"data: {json.dumps(e)}\n\n"
@@ -123,9 +138,11 @@ def _nobody_waits(body: dict[str, Any]) -> bool:
 @dataclass
 class Provider:
     """``seen`` holds the path, the headers and the body of each request.
-    ``used`` holds the usage of each Anthropic call."""
+    ``used`` holds the usage of each Anthropic call, and ``meters`` the meter of each
+    call."""
 
     seen: list[tuple[str, httpx2.Headers, dict[str, Any]]] = field(default_factory=list)
+    meters: list[str] = field(default_factory=list)
     cache: PromptCache = field(default_factory=PromptCache)
     used: list[dict[str, Any]] = field(default_factory=list)
     # What OpenRouter says that each call cost.
@@ -139,12 +156,15 @@ class Provider:
         path = request.url.path
         self.seen.append((path, request.headers, body))
         number = len(self.seen)
+        whole = body
+        body, meter = without_meter(body)
+        self.meters.append(meter)
         if path == RESPONSES:
             return self._responses(body, number)
         if path == CHAT:
             return self._chat(body, number)
         assert path == MESSAGES
-        return self._messages(body, number)
+        return self._messages(body, number, self.cache.use(whole))
 
     # ------------------------------------------------------------ responses
 
@@ -308,7 +328,9 @@ class Provider:
 
     # ------------------------------------------------------------- messages
 
-    def _messages(self, body: dict[str, Any], number: int) -> httpx2.Response:
+    def _messages(
+        self, body: dict[str, Any], number: int, usage: dict[str, Any]
+    ) -> httpx2.Response:
         open_calls: set[str] = set()
         for message in body["messages"]:
             blocks = message["content"]
@@ -325,7 +347,6 @@ class Provider:
         # The result of ``end_silently`` and the next prompt are one message.
         done = body["messages"][-1]["content"][-1]["type"] == "tool_result"
         text = done and not _nobody_waits(body)
-        usage = self.cache.use(body)
         self.used.append(usage)
         thinking = {"type": "thinking", "thinking": "", "signature": ""}
         events: list[dict[str, Any]] = [

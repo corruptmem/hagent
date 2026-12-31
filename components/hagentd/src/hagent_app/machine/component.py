@@ -625,6 +625,7 @@ class MachineComponent:
                 ha_client=ctx.ha,
                 directory=directory if self._tools is not None else None,
                 scope=self._scope,
+                budget=self._own_budget,
                 ui=self.ui,
                 header=self.header,
                 traces=self.traces,
@@ -2410,6 +2411,7 @@ class MachineComponent:
                         "effort_cap": agent.definition.machine.effort_caps.get(name),
                         "price": relay.price(name),
                         **relay.listing(MACHINE.kind, name),
+                        "context_window": relay.context_window(name),
                     }
                 )
         return {
@@ -2650,13 +2652,27 @@ class MachineComponent:
         except HAFailure:
             return None
 
-    async def _facts(self, agent_id: str) -> dict[str, Any] | None:
-        """The facts of ``GET /self`` (design-machine section 5.4). The ports
-        come with TASK-210.6."""
+    async def _own_agent(self, agent_id: str) -> Agent | None:
+        """The machine agent that asks for its facts."""
         if self._reader is None or self._config is None:
             return None
         agent = await self._reader.get(agent_id)
         if agent is None or not MACHINE.owns(agent.definition):
+            return None
+        return agent
+
+    async def _own_budget(self, agent_id: str) -> dict[str, Any] | None:
+        """``GET /self?only=budget``."""
+        agent = await self._own_agent(agent_id)
+        if agent is None:
+            return None
+        return await self._budget(agent_id, self._daily_usd(agent.definition))
+
+    async def _facts(self, agent_id: str) -> dict[str, Any] | None:
+        """The facts of ``GET /self`` (design-machine section 5.4). The ports
+        come with TASK-210.6."""
+        agent = await self._own_agent(agent_id)
+        if agent is None:
             return None
         definition = agent.definition
         daily = self._daily_usd(definition)
