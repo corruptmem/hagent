@@ -1174,28 +1174,47 @@ gets no response.
 |---|---|---|
 | `list` | none | `{"files": [{"path", "size", "modified"}], "truncated"}` |
 | `read` | `path` | `{"path", "content", "digest"}` |
-| `check` | `files` | `{"reload", "restart", "unused", "unchecked", "files": [{"path", "old", "new"}]}`. `old` and `new` are the contents, or `null` for no file. It writes nothing. |
-| `write` | `operation`, `files` | `{"state": "done", "written_at_boot", "boot", "reload", "restart", "unused", "unchecked"}`, or `{"state": "refused", "code", "message", "boot"}` |
-| `status` | `operation` | The data of this write, or `{"state": "running"}` or `{"state": "unknown"}`. It also works while the option is off. |
+| `check` | `files` | `{"reload", "restart", "unused", "unchecked", "no_undo", "files": [{"path", "old", "new"}]}`. `old` and `new` are the contents, or `null` for no file. It writes nothing. |
+| `write` | `operation`, `files`, `undo`, `no_undo` | One of the states below, with `boot`. |
+| `status` | `operation` | The state of this write, with `boot`. It also works while the option is off. |
+
+A write has one of these states:
+
+| `state` | Meaning |
+|---|---|
+| `done` | All files have the new content. The data has `written_at_boot`, `reload`, `restart`, `unused`, `unchecked` and `no_undo`. |
+| `refused` | The write changed no file. The data has `code` and `message`. With the code `undo_changed`, it also has the new `no_undo`. |
+| `cut` | Another program changed a file during the write. This file keeps its content. The others have the old content. The data has `code` and `message`. |
+| `pending` | The write started, and nobody knows its end yet. The app asks again. |
+| `running` | The write waits or runs. |
+| `unknown` | The write never started. |
 
 - Each of `files` is `{"path", "base", "content"}`. `base` is the SHA-256 of the
   content that the app expects, or `null` for no file. `content: null` deletes the file.
 - `operation` is an ID of the app for one write. The integration does each operation
   at most one time. It keeps the results of the last 50. So the app can ask with `status`
   after a lost answer.
+- `no_undo` says why an undo of the change cannot work, or it is `null`. `check` finds it.
+  `write` sends back what the person saw. When the integration finds another value then, it
+  writes nothing (`undo_changed`).
+- `undo: true` marks an undo. It gets the same checks, but it needs no undo of its own.
+- `check` loads only integrations whose code runs in HA already. `unchecked` names the
+  others. `write` loads each integration.
 - The integration does not trust the app. It checks the option, each path, each
   content and each size again. `docs/config-file-rules.json` has the cases for both
   sides.
 - A write compares each file with `base`, checks the configuration, and compares the
   files again. Then it writes all files or none. The files of the journal and the results
   are in `.storage/hagent_files`.
-- When HA stopped during a write, the integration ends the write at the next start. When
-  it cannot, it puts the old content back, and the repair issue `config_files_cut` tells
-  a person to look at the files.
+- The journal on the disk is the only truth about a write that did not end. The integration
+  tries to end it at the next question, at the next write and at the next start of HA. No
+  other write starts before that. When the integration cannot write the change, it puts the
+  old content back. The repair issue `config_files_cut` tells a person to look at the files
+  when the state is `cut`, or when HA started with a part of the change.
 
 The codes are `bad_message`, `bad_path`, `busy`, `changed`, `check_failed`,
-`closed_include`, `closed_path`, `failed`, `invalid`, `not_found`, `option_off` and
-`too_large`.
+`closed_include`, `closed_path`, `cut`, `failed`, `invalid`, `not_found`, `option_off`,
+`too_large` and `undo_changed`.
 
 ## Messages from the app
 

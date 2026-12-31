@@ -22,6 +22,7 @@ from homeassistant.core import (
     ServiceCall,
     ServiceResponse,
     SupportsResponse,
+    callback,
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -124,8 +125,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     )
     # Before any link: end a write of config files that a stop of HA cut.
     files = shared_files(hass)
-    await files.recover()
-    if files.cut:
+
+    @callback
+    def tell_cut() -> None:
         ir.async_create_issue(
             hass,
             DOMAIN,
@@ -136,6 +138,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             translation_key=ISSUE_CONFIG_FILES,
             translation_placeholders={"files": ", ".join(files.cut)},
         )
+
+    files.on_cut = tell_cut
+    await files.recover()
     return True
 
 

@@ -155,7 +155,7 @@
     },
     "config_files_cut": {
       "title": "A change of the config files did not end",
-      "description": "Home Assistant stopped while hagent wrote config files, and a file had another content after the start. hagent put its old content back in the other files. Look at these files, then restart Home Assistant: {files}"
+      "description": "A write of config files did not end as planned, and hagent put the old contents back. But another program changed one of the files, or Home Assistant started with a part of the change. Look at these files, then restart Home Assistant: {files}"
     }
   },
   "options": {

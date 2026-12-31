@@ -2,7 +2,7 @@
 
 ``config_files.py`` starts it with the Python of HA::
 
-    python -P config_check.py <request.json> <result.json>
+    python -P config_check.py <request.json> <result.json> <bytes>
 
 It runs the check of HA on two copies of the config folder: ``before`` and
 ``after`` the change. HA does the same in ``hass --script check_config``. The
@@ -14,8 +14,21 @@ Why a process of its own:
   loop for seconds.
 - The integration can stop it after a time limit. Nothing can stop a thread.
 
+**This is no sandbox.** The check of HA imports the code of integrations, and that
+code can do what HA can do. Two rules keep it small:
+
+- Before the approval, ``loaded`` names the integrations whose code runs in HA
+  already. ``Guard`` imports no other one, and ``unchecked`` names what it left out.
+- After the approval, ``loaded`` is null, and the check loads each integration.
+
+``<bytes>`` is the most memory for data. HA gives the process few variables.
+
+**What it cannot model, it does not pass.** Each file and each folder of a tag must
+come from the copy. When a tag reaches a changed file of the live folder instead, for
+example over a symlink, its path is in ``missed``, and HA gets no change.
+
 It installs no package (``skip_pip``). A domain whose package HA does not have
-yet is in ``unchecked``. It writes only the result file: it ends with
+yet is in ``unchecked`` too. It writes only the result file: it ends with
 ``os._exit``, before HA could save a registry.
 
 The result has no resolved secret: the program knows each value that ``!secret``
@@ -26,12 +39,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import logging
 import os
 import re
+import resource
 import sys
 from collections import Counter
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +65,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.check_config import async_check_ha_config_file
 from homeassistant.util.package import is_installed
+from homeassistant.util.yaml import loader as ha_loader
 
 MAX_PROBLEMS = 20
 MAX_TEXT = 1000
@@ -56,17 +73,108 @@ MAX_TEXT = 1000
 SHORT_SECRET = 4
 HIDDEN = "[secret]"
 _LINE = re.compile(r"line \d+")
+_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]+\b")
 _CONFIG = "configuration.yaml"
+
+
+class Guard:
+    """Imports only the integrations that the running HA has loaded."""
+
+    def __init__(self, loaded: dict[str, list[str]] | None) -> None:
+        self._all = None if loaded is None else frozenset(loaded["all"])
+        self._custom = frozenset(() if loaded is None else loaded["custom"])
+        # The integrations that something asked for and did not get.
+        self.refused: set[str] = set()
+
+    def closed(self, integration: loader.Integration) -> bool:
+        if self._all is None:
+            return False
+        # A custom integration can have the name of one of HA.
+        names = self._all if integration.is_built_in else self._custom
+        return integration.domain not in names
+
+    def _look(self, integration: loader.Integration) -> None:
+        if self.closed(integration):
+            self.refused.add(integration.domain)
+            msg = f"{integration.domain} does not run in Home Assistant yet"
+            raise ImportError(msg)
+
+    def find_spec(self, name: str, _path: Any = None, _target: Any = None) -> None:
+        """The first finder of Python: a second lock for the custom code."""
+        parts = name.split(".")
+        if parts[0] != "custom_components" or len(parts) == 1:
+            return
+        if parts[1] not in self._custom:
+            self.refused.add(parts[1])
+            msg = f"{parts[1]} does not run in Home Assistant yet"
+            raise ImportError(msg)
+
+    def install(self) -> None:
+        if self._all is None:
+            return
+        component = loader.Integration._get_component
+        platform = loader.Integration._import_platform
+        guard = self
+
+        def get_component(self: loader.Integration, *args: Any, **kwargs: Any) -> Any:
+            guard._look(self)
+            return component(self, *args, **kwargs)
+
+        def import_platform(self: loader.Integration, name: str) -> Any:
+            guard._look(self)
+            return platform(self, name)
+
+        integration: Any = loader.Integration
+        integration._get_component = get_component
+        integration._import_platform = import_platform
+        sys.meta_path.insert(0, self)
+
+
+def _below(path: str, folder: str) -> str | None:
+    """The part of ``path`` after ``folder``, or ``None`` for a path outside."""
+    if path == folder:
+        return ""
+    return path.removeprefix(f"{folder}/") if path.startswith(f"{folder}/") else None
 
 
 class Values:
     """What the YAML tags gave: the secret values and the loaded files."""
 
-    def __init__(self, live: str) -> None:
+    def __init__(self, live: str, paths: Sequence[str] = ()) -> None:
         self.live = live
+        self.paths = paths
         self.secrets: set[str] = set()
         self.loaded: set[str] = set()
+        self.missed: set[str] = set()
         self.folder = ""
+
+    def place(self, given: str) -> str:
+        """The path in the copy for a file or a folder that HA wants to read. A path
+        outside the config folder stays. A path that reaches a changed file of the
+        live folder goes to ``missed``."""
+        inner = _below(given, self.folder)
+        wanted = given if inner is None else f"{self.live}/{inner}"
+        path, real = os.path.normpath(wanted), os.path.realpath(wanted)
+        live = os.path.realpath(self.live)
+        rest = _below(path, self.live)
+        if rest is None:
+            rest = _below(real, live)
+        if rest is not None:
+            path = os.path.normpath(f"{self.folder}/{rest}")
+        # After a symlink, ``..`` is not the folder that the path shows.
+        astray = os.path.realpath(os.path.normpath(wanted)) != real
+        end = _below(os.path.realpath(path), live)
+        if end is not None and _below(os.path.realpath(path), self.copies) is None:
+            astray |= any(
+                end in {"", name} or name.startswith(f"{end}/") for name in self.paths
+            )
+        if astray:
+            self.missed.add(self.clean(wanted))
+        return path
+
+    @property
+    def copies(self) -> str:
+        return os.path.realpath(self.folder)
 
     def note(self, value: Any) -> None:
         if isinstance(value, dict):
@@ -92,21 +200,28 @@ class Values:
         for folder in (self.folder, self.live):
             if folder:
                 text = text.replace(f"{folder}/", "")
-        return text[:MAX_TEXT]
+        # An address in the memory is another one in each check.
+        return _ADDRESS.sub("0x…", text)[:MAX_TEXT]
 
     def install(self) -> None:
         """Take the place of the functions behind the tags. Only this process
         has the change."""
         load, secret = yaml_loader.load_yaml, yaml_loader.secret_yaml
-        env = yaml_loader._env_var_yaml
+        env, find = yaml_loader._env_var_yaml, yaml_loader._find_files
 
         def load_yaml(fname: Any, secrets: Any = None) -> Any:
-            name = os.fspath(fname)
-            # An absolute include of the live folder must read the copy.
-            if name.startswith(f"{self.live}/") and not name.startswith(self.folder):
-                name = f"{self.folder}{name.removeprefix(self.live)}"
+            name = self.place(os.fspath(fname))
             self.loaded.add(os.path.relpath(name, self.folder))
             return load(name, secrets)
+
+        def find_files(directory: str, pattern: str) -> Iterator[str]:
+            """The files of an ``!include_dir`` tag."""
+            folder = self.place(directory)
+            if folder == self.folder:
+                # The copy has only links in the place of the closed folders, and HA
+                # does not enter a link.
+                self.missed.add(self.clean(directory))
+            return find(folder, pattern)
 
         def secret_yaml(ldr: Any, node: Any) -> Any:
             value = secret(ldr, node)
@@ -119,6 +234,9 @@ class Values:
             return value
 
         yaml_loader.load_yaml = load_yaml
+        yaml_loader._find_files = find_files
+        # HA has this function under a name of its own too.
+        ha_loader.load_annotated_yaml = load_yaml  # type: ignore[attr-defined]
         yaml_loader.add_constructor("!secret", secret_yaml)
         yaml_loader.add_constructor("!env_var", env_yaml)
 
@@ -151,6 +269,15 @@ async def make_hass(folder: str) -> core.HomeAssistant:
     return hass
 
 
+def no_room(err: BaseException) -> bool:
+    """True for an error of the memory limit."""
+    return (
+        isinstance(err, MemoryError)
+        or (isinstance(err, OSError) and err.errno in {errno.ENOMEM, errno.EAGAIN})
+        or (isinstance(err, RuntimeError) and "new thread" in str(err))
+    )
+
+
 def _platforms(value: Any) -> set[str]:
     """The platforms of a domain such as ``sensor``."""
     rows = value if isinstance(value, list) else [value]
@@ -173,8 +300,11 @@ async def merged(hass: core.HomeAssistant, folder: str) -> dict[str, Any]:
     rows = list(config.items())
     if isinstance(packages, dict):
         # The check itself reports a bad package.
-        with contextlib.suppress(Exception):
+        try:
             await merge_packages_config(hass, config, packages, lambda *_: None)
+        except Exception as err:
+            if no_room(err):
+                raise
         rows = list(config.items())
         # HA leaves out a domain that it cannot load.
         rows += [
@@ -195,28 +325,36 @@ def _needs_package(integration: loader.Integration) -> bool:
     return any(not is_installed(r) for r in integration.requirements)
 
 
-async def missing_packages(hass: core.HomeAssistant, names: set[str]) -> set[str]:
-    """The integrations whose packages HA does not have yet."""
-    found = set()
+async def missing_code(
+    hass: core.HomeAssistant, names: set[str], guard: Guard
+) -> tuple[set[str], set[str]]:
+    """The integrations whose packages HA does not have yet, and the ones that
+    ``guard`` does not load."""
+    packages, closed = set(), set()
     for name in names:
         try:
             integration = await loader.async_get_integration(hass, name)
         except loader.LoaderError:
             continue
-        if await hass.async_add_executor_job(_needs_package, integration):
-            found.add(name)
-    return found
+        if guard.closed(integration):
+            closed.add(name)
+        elif await hass.async_add_executor_job(_needs_package, integration):
+            packages.add(name)
+    return packages, closed
 
 
 class Side:
     """One copy of the config folder, and what the check of HA says about it."""
 
-    def __init__(self, folder: str, values: Values) -> None:
+    def __init__(self, folder: str, values: Values, templates: list[str]) -> None:
         self.folder = folder
         self.values = values
+        self.templates = templates
         self.hass: core.HomeAssistant | None = None
         self.config: dict[str, Any] = {}
         self.fatal: str | None = None
+        # The check of HA itself failed: a validator of HA can raise any error.
+        self.failed = False
 
     async def load(self) -> None:
         self.values.folder = self.folder
@@ -225,6 +363,9 @@ class Side:
             self.hass = await make_hass(self.folder)
             self.config = await merged(self.hass, self.folder)
         except Exception as err:
+            if no_room(err):
+                # This says nothing about the configuration.
+                raise
             self.fatal = self.values.clean(str(err) or type(err).__name__)
 
     def names(self) -> set[str]:
@@ -235,25 +376,37 @@ class Side:
                 found |= _platforms(value)
         return found
 
-    async def problems(self, errors: Errors, unchecked: set[str]) -> list[str]:
-        assert self.hass is not None  # noqa: S101 - load ran with no error
+    async def problems(self, errors: Errors) -> list[str]:
+        if self.fatal is not None or self.hass is None:
+            return [self.fatal or "the configuration does not load"]
         self.values.folder = self.folder
         errors.found.clear()
-        result = await async_check_ha_config_file(self.hass)
-        skip = tuple(
-            text
-            for name in unchecked
-            for text in (
-                f"Component error: {name} - ",
-                f"Integration {name} caused error: ",
-                f"' from integration '{name}'",
-            )
-        )
+        try:
+            result = await async_check_ha_config_file(self.hass)
+        except Exception as err:
+            if no_room(err):
+                raise
+            self.failed = True
+            text = f"The check of Home Assistant failed: {type(err).__name__}: {err}"
+            return [self.values.clean(text)]
         texts = [e.message for e in (*result.errors, *result.warnings)]
-        texts = [t for t in texts if not any(s in t for s in skip)]
-        return list(
-            dict.fromkeys(self.values.clean(t) for t in [*texts, *errors.found])
-        )
+        texts = [self.values.clean(t) for t in [*texts, *errors.found]]
+        texts += template_problems(self.folder, self.templates)
+        return list(dict.fromkeys(texts))
+
+
+def about(text: str, packages: set[str], closed: set[str]) -> set[str]:
+    """The integrations without code that make this problem."""
+    found = {
+        name
+        for name in packages
+        if f"Component error: {name} - " in text
+        or f"Integration {name} caused error: " in text
+        or f"' from integration '{name}'" in text
+    }
+    # A trigger, a condition and an action give texts of their own. The full check
+    # after the approval looks at them again.
+    return found | {n for n in closed if re.search(rf"\b{re.escape(n)}\b", text)}
 
 
 def new_problems(before: list[str], after: list[str]) -> list[str]:
@@ -319,37 +472,66 @@ def template_problems(folder: str, names: list[str]) -> list[str]:
 
 
 async def check(request: dict[str, Any]) -> dict[str, Any]:
-    values = Values(request["live"])
+    guard = Guard(request["loaded"])
+    guard.install()
+    values = Values(request["live"], request["paths"])
     values.install()
     errors = Errors()
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(errors)
-    before, after = Side(request["before"], values), Side(request["after"], values)
+    before = Side(request["before"], values, request["templates"])
+    after = Side(request["after"], values, request["templates"])
     await before.load()
     known = values.loaded
     await after.load()
     loaded = sorted(set(request["paths"]) & (known | values.loaded))
     base = {"loaded": loaded, "changed": {}, "unchecked": [], "problems": []}
     if after.fatal is not None or after.hass is None:
-        return {**base, "fatal": after.fatal or "the configuration does not load"}
-    unchecked = await missing_packages(after.hass, after.names())
-    problems = await after.problems(errors, unchecked)
-    if problems and before.fatal is None:
-        problems = new_problems(await before.problems(errors, unchecked), problems)
-    problems += template_problems(request["after"], request["templates"])
+        fatal = after.fatal or "the configuration does not load"
+        return {**base, "fatal": fatal, "missed": sorted(values.missed)}
+    old = await before.problems(errors)
+    guard.refused.clear()
+    new = await after.problems(errors)
+    if after.failed:
+        # Nobody knows what else is wrong, also when it failed before the change.
+        return {**base, "fatal": new[0], "missed": sorted(values.missed)}
+    known_problems = before.fatal is None and not before.failed
+    packages, closed = await missing_code(
+        after.hass, before.names() | after.names(), guard
+    )
+    # Only the integrations of the new configuration are of interest.
+    unchecked = guard.refused | (closed & after.names())
+    closed |= guard.refused
+    problems = []
+    for text in new_problems(old, new) if known_problems else new:
+        if names := about(text, packages, closed):
+            unchecked |= names
+        else:
+            problems.append(text)
     changed = changed_domains(before, after)
+    touched = {*changed, *(p for names in changed.values() for p in names)}
     return {
         **base,
         "fatal": None,
         "problems": problems[:MAX_PROBLEMS],
+        # What an undo of the change would bring back.
+        "back": sorted(
+            t for t in new_problems(new, old) if not about(t, packages, closed)
+        )[:1],
         "changed": changed,
-        # Only what the change touches is of interest.
-        "unchecked": sorted(
-            unchecked & {*changed, *(p for names in changed.values() for p in names)}
-        ),
+        "unchecked": sorted(unchecked | (packages & after.names() & touched)),
         "known": before.fatal is None,
+        "missed": sorted(values.missed),
     }
+
+
+def limit_memory(size: int) -> None:
+    """A check that needs more memory ends, and HA keeps running."""
+    for kind, most in ((resource.RLIMIT_DATA, size), (resource.RLIMIT_CORE, 0)):
+        _, hard = resource.getrlimit(kind)
+        limit = most if hard == resource.RLIM_INFINITY else min(most, hard)
+        resource.setrlimit(kind, (limit, limit))
 
 
 async def run(request: dict[str, Any], target: Path) -> None:
@@ -363,5 +545,6 @@ async def run(request: dict[str, Any], target: Path) -> None:
 if __name__ == "__main__":
     with contextlib.suppress(OSError):
         os.nice(10)
+    limit_memory(int(sys.argv[3]))
     given = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     asyncio.run(run(given, Path(sys.argv[2])))

@@ -107,9 +107,10 @@ async def test_a_write_starts_no_action_of_ha(
     calls: list[Any] = []
     hass.bus.async_listen("call_service", calls.append)
 
-    async def passed(_self: ConfigFiles, _work: Path) -> Json:
-        found = {"loaded": [], "changed": {"logger": [""]}, "unchecked": []}
-        return {**found, "problems": [], "fatal": None, "known": True}
+    async def passed(_self: ConfigFiles, _work: Path, _env: Any) -> Json:
+        lists = ("loaded", "unchecked", "problems", "back", "missed")
+        found: Json = {name: [] for name in lists}
+        return {**found, "changed": {"logger": [""]}, "fatal": None, "known": True}
 
     with patch.object(ConfigFiles, "_run_check", passed):
         file = {
@@ -127,6 +128,7 @@ async def test_a_write_starts_no_action_of_ha(
 async def test_a_cut_change_gives_a_repair_issue(hass: HomeAssistant) -> None:
     async def recover(self: ConfigFiles) -> None:
         self.cut = ["scripts.yaml"]
+        self._tell()
 
     with patch.object(ConfigFiles, "recover", recover):
         assert await async_setup_component(hass, DOMAIN, {})
