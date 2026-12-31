@@ -92,7 +92,12 @@ jq '.[12].parts[0].content = "(removed: the list of 400 entities. Notes: /srv/jo
   && mv "$AGENTD_CONTEXT.draft" "$AGENTD_CONTEXT"
 ```
 
-Your next model call has the smaller context. The draft is private: do not put it into `/tmp`.
+Your next model call has the smaller context. An edit counts only when that call works. So do
+it before the work goes on, and not as the last step of a turn.
+
+Always write a draft and move it over the file, as here. Never write into the file in place, and
+never from a job in the background: your program could read a half file. The draft is private: do
+not put it into `/tmp`.
 
 To remove whole old turns, delete the messages from the prompt of one turn up to the message
 before the prompt of a later turn: `jq 'del(.[2:30])'`. Look at `agent-cli context` first: the
@@ -111,5 +116,6 @@ What must stay:
 
 Only the meter of the next call says if the edit worked. `context edit: used` gives the old and
 the new size. `context edit: refused` gives the reason: nothing changed, and your file is in
-`context.refused.json` beside it. Tell the operator nothing about an edit, except when they
-asked for it.
+`context.refused.json` beside it. After a crash, the meter says that the program stopped while it
+used your file: then the edit can be there or not, so look with `agent-cli context`. Tell the
+operator nothing about an edit, except when they asked for it.
