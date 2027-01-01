@@ -146,6 +146,8 @@ export function isRemark(entry: MachineEntry): boolean {
     entry.role === "agent" &&
     entry.interim === true &&
     entry.state === "final" &&
+    !entry.pin &&
+    (entry.notice ?? "none") === "none" &&
     !entry.attachments?.length &&
     !entry.panel &&
     !entry.view
@@ -206,11 +208,14 @@ export function turnView(block: Extract<Block, { type: "turn" }>): TurnView {
     last && turn?.started_at && end
       ? Date.parse(end) - Date.parse(turn.started_at)
       : NaN;
-  const first = entries.findIndex(isWork);
+  const shown: TurnEntry[] = entries.filter((e) => !isWork(e));
+  // An answer that started before the work still ends the turn.
+  const ends = answer ? shown.indexOf(answer) : -1;
+  const first = Math.max(0, entries.findIndex(isWork));
   return {
-    shown: entries.filter((e) => !isWork(e)),
+    shown,
     work: entries.filter(isWork),
-    at: Math.max(0, first),
+    at: ends < 0 ? first : Math.min(first, ends),
     took: Number.isNaN(took) ? null : Math.max(0, took),
   };
 }

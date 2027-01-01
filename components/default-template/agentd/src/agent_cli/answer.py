@@ -145,6 +145,11 @@ class Answer:
         # The interim messages of an earlier attempt that did not come again yet.
         self._old: list[str] = []
         self._recalled = not again
+        # The ones of the stream that runs now, and the ones of a stream that failed:
+        # its second try can write them again.
+        self._fresh: list[str] = []
+        self._again: list[str] = []
+        self._failed = False
         # One text for each text part since the last interim message. The answer joins
         # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[Part] = []
@@ -170,6 +175,10 @@ class Answer:
         """Take the text of a run as the model writes it."""
         await self._recall()
         self._before = len(self._parts)
+        self._fresh = []
+        if not self._failed:
+            self._again = []
+        self._failed = False
         async for event in events:
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                 new = Part("")
@@ -178,7 +187,7 @@ class Answer:
                     p.label == COMMENTARY for p in self._parts
                 ):
                     # The answer starts, so the remark before it is over.
-                    await self.split()
+                    await self._split()
                 new.text = event.part.content
                 self._parts.append(new)
             elif isinstance(event, PartDeltaEvent) and isinstance(
@@ -218,26 +227,57 @@ class Answer:
         """More work comes next: end the remark so far as an interim message. When the
         app refuses it, the text goes into the next message. A text with the label of an
         answer stays."""
-        draft = self._draft
+        await self._split()
+        # The stream worked, so nobody writes its texts again.
+        self._before = len(self._parts)
+        self._fresh, self._again = [], []
+
+    def settle(self) -> None:
+        """The turn ends. A last text with the label of a remark is no part of the
+        answer, so it goes out before the answer."""
+        parts = self._parts
+        if not self._splits or not any(p.label == FINAL and p.text for p in parts):
+            return
+        text = _cut(_joined([p for p in parts if p.label == COMMENTARY]), self.limit)
+        self._parts = [p for p in parts if p.label != COMMENTARY]
+        if text and not self._known(text):
+            self._open.append(Remark(text=text, key=_new_key(), draft=""))
+            self._said.append(text)
+
+    def _known(self, text: str) -> bool:
+        """True when the chat has this remark from an earlier attempt, or from a stream
+        that failed. Each one counts one time."""
+        if text in self._again:
+            self._again.remove(text)
+            return True
+        if text in self._old:
+            self._old.remove(text)
+            self._said.append(text)
+            return True
+        return False
+
+    async def _split(self) -> None:
+        draft, parts = self._draft, self._parts
         if draft and not draft.can_split:
             self._splits = False
-        stays = [p for p in self._parts if p.label == FINAL]
-        text = _cut(_joined([p for p in self._parts if p.label != FINAL]), self.limit)
+        stays = [p for p in parts if p.label == FINAL]
+        text = _cut(_joined([p for p in parts if p.label != FINAL]), self.limit)
         if not self._splits or not text:
             return
         if stays:
             # The draft and its key belong to the answer.
             draft = None
-        if text in self._old:
-            self._old.remove(text)
-        else:
+        if not self._known(text):
             ident = draft.id if draft else ""
             key = _new_key() if stays else self._key
             self._open.append(Remark(text=text, key=key, draft=ident))
             if not stays:
                 self._draft = None
                 self._key = _new_key()
-        self._said.append(text)
+            self._said.append(text)
+        self._fresh.append(text)
+        kept = [p for p in parts[: self._before] if p.label == FINAL]
+        before, self._before = self._before, len(kept)
         self._parts = stays
         if not stays:
             self._next, self._shown = 0.0, ""
@@ -250,15 +290,25 @@ class Answer:
             log.info("nobody knows if a text arrived: %s", log_cause(err))
         except ChannelError as err:
             log.info("the text before a call waits: %s", log_cause(err))
-            self._parts = [Part(t) for t in self._take_back(self._open)] + stays
-            del self._said[-len(self._open) :]
+            late = self._take_back(self._open)
+            del self._said[-len(late) :]
             self._open = []
-        self._before = len(self._parts)
+            if late[-1] == text:
+                # This text stays as the model wrote it, so a second try replaces it.
+                late.pop()
+                self._fresh.remove(text)
+                for part in parts:
+                    part.label = part.label if part.label == FINAL else ""
+                self._parts, self._before = parts, before
+            self._parts = [*map(Part, late), *self._parts]
+            self._before += len(late)
 
     def drop(self) -> None:
         """The last stream failed, and another call follows: its text goes. The messages
         and the files of this turn stay. The next text replaces the one in the draft."""
         del self._parts[self._before :]
+        self._again += self._fresh
+        self._fresh, self._failed = [], True
 
     def _take_back(self, refused: list[Remark]) -> list[str]:
         """The texts of ``refused``. The next message has them, in the first draft."""
@@ -307,7 +357,8 @@ class Answer:
         text, draft = self.text, self._draft
         # A text that can still become a remark of an earlier attempt waits. So does one
         # after a remark that is not there yet, for the order.
-        if self._open or any(old.startswith(text) for old in self._old):
+        known = [*self._old, *self._again]
+        if self._open or any(old.startswith(text) for old in known):
             return
         # The first draft of this program tells if the app is an older one.
         live = self._channel.live if draft is None else draft.live

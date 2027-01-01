@@ -378,7 +378,12 @@ describe("the work of a turn (TASK-323)", () => {
     return [
       agentMessage(1, "I look at the hall.", { turn, interim: true }),
       stepOf(1, turn),
-      agentMessage(2, "A notice in the middle.", { turn }),
+      // A pin or a notice makes a message of a remark.
+      agentMessage(2, "A notice in the middle.", {
+        turn,
+        interim: true,
+        notice: "sent",
+      }),
       agentMessage(3, "Now the vent.", { turn, interim: true }),
       stepOf(2, turn),
     ];
@@ -400,8 +405,9 @@ describe("the work of a turn (TASK-323)", () => {
     const end = "2026-12-10T08:00:50+00:00";
     const turn = { ...at(end), started_at: "2026-12-10T08:00:00+00:00" };
     app([
-      ...entries(end).map((e) => ({ ...e, turn })),
+      // The draft of the answer started before the work.
       agentMessage(4, "All good.", { turn, in_reply_to: ITEM }),
+      ...entries(end).map((e) => ({ ...e, turn })),
     ]);
     const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
     const list = await screen.findByRole("list", { name: "Chat history" });
@@ -409,7 +415,11 @@ describe("the work of a turn (TASK-323)", () => {
       name: "Worked for 50 s · 2 steps",
     });
     expect(within(list).getByText("A notice in the middle.")).toBeVisible();
-    expect(within(list).getByText("All good.")).toBeVisible();
+    const answer = within(list).getByText("All good.");
+    expect(answer).toBeVisible();
+    expect(fold.compareDocumentPosition(answer)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(within(list).queryByText("Now the vent.")).toBeNull();
     await userEvent.click(fold);
     await queryClient.invalidateQueries();

@@ -678,12 +678,15 @@ function Conversation({
 
 /**
  * The number of messages after the entry `seenKey`. A step, a remark, a request and a
- * wake line do not count, and more draft text is not a new message.
+ * wake line do not count. A draft does not count either: it can become a remark.
  */
 function unseenMessages(entries: MachineEntry[], seenKey: string): number {
   const seen = entries.findIndex((entry) => entryKey(entry) === seenKey);
   if (seen < 0) return 0;
   return entries
     .slice(seen + 1)
-    .filter((entry) => entry.type === "message" && !isRemark(entry)).length;
+    .filter(
+      (entry) =>
+        entry.type === "message" && entry.state !== "draft" && !isRemark(entry),
+    ).length;
 }
