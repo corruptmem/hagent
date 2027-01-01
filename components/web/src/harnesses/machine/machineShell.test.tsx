@@ -9,7 +9,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineEntry, MachineTurn } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
-import { activityOf, blocksOf, partsOf, runningItem } from "./entries";
+import { settle } from "./settled";
+import {
+  activityOf,
+  blocksOf,
+  partsOf,
+  progressOf,
+  runningItem,
+} from "./entries";
 import { MACHINE_COMMANDS, PANELS } from "./panels/registry";
 
 const BASE = `/api/agents/${AGENT_ID}`;
@@ -236,6 +243,44 @@ describe("the pins (TASK-210.22)", () => {
   });
 });
 
+describe("the stop (TASK-307)", () => {
+  it("is at the place of an idle send, and not for a second tap", async () => {
+    const fake = app([
+      {
+        type: "message",
+        cursor: "o",
+        id: "inbox-11",
+        role: "operator",
+        kind: "message",
+        text: "Hello",
+        created_at: "2026-12-10T08:00:00+00:00",
+        item_state: "leased",
+      },
+    ]);
+    const stops = () =>
+      fake.calls.filter((c) => c.path.endsWith("/inbox/inbox-11/stop"));
+    settle.ms = 500;
+    let now = 0;
+    settle.now = () => now;
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    await userEvent.type(box, "More");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    await userEvent.click(stop);
+    expect(stops()).toHaveLength(0);
+    await userEvent.type(box, "{Enter}");
+    now = 500;
+    await userEvent.click(stop);
+    await waitFor(() => {
+      expect(stops()).toHaveLength(1);
+    });
+    await userEvent.type(box, "x");
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+});
+
 describe("a turn (TASK-210.22)", () => {
   it("groups the entries and knows what the agent does", () => {
     const other = { ...WAKE, trace_id: "e".repeat(32), item_id: "inbox-10" };
@@ -302,9 +347,20 @@ describe("a turn (TASK-210.22)", () => {
     // The stop goes to the turn that runs, not to the newest message.
     const held = { ...said("leased"), id: "inbox-13" } as MachineEntry;
     const open = agentMessage(3, "c", { turn: { ...other, ended_at: null } });
-    expect(runningItem([said("leased"), held])).toBe("inbox-11");
-    expect(runningItem([said("leased"), open, held])).toBe("inbox-10");
-    expect(runningItem([said("acked"), held])).toBe("inbox-13");
+    // The app knows more than the entries, also for a draft and a queued message.
+    const draft = agentMessage(4, "d", {
+      state: "draft",
+      turn: { ...other, ended_at: null },
+    });
+    expect(progressOf([draft], "working").state).toBeNull();
+    expect(progressOf([draft, said("queued")], "lost")).toEqual({
+      state: "lost",
+      since: other.started_at,
+    });
+    expect(progressOf([said("acked")], "budget").state).toBeNull();
+    expect(runningItem([said("leased"), held])?.id).toBe("inbox-11");
+    expect(runningItem([said("leased"), open, held])?.id).toBe("inbox-10");
+    expect(runningItem([said("acked"), held])?.id).toBe("inbox-13");
     expect(runningItem([said("queued"), agentMessage(1, "a")])).toBeNull();
     expect(
       runningItem([service, { ...answer, item_state: "leased" }]),

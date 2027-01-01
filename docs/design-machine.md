@@ -2437,6 +2437,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
+| `GET /inboxes` | none | `200` with `{"inboxes": [{"name", "waiting", "held", "oldest_waiting"}], "more"?: <count>}` |
 | `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>&kind=<kind>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
 | `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
@@ -2451,6 +2452,17 @@ files. The reason is the remove of the operator (section 18.9).
 
 The routes with an item ID take no inbox name: an ID names one item of all
 inboxes of the agent. One ack can hold items of more than one inbox.
+
+`GET /inboxes`:
+
+- It lists the inboxes of the agent. It takes and changes no item.
+- An inbox is in the list when an item is `queued` or `leased` in it, or an item of it
+  ended in the last 30 days. `default` is always there, and it is first. Then
+  the inbox with the most waiting items comes first.
+- A **held** item is `leased`, and its lease runs. A **waiting** item is `queued`, or its
+  lease ended. An item after its deadline does not count.
+- `oldest_waiting` is the time at which the oldest waiting item came, or `null`.
+- The list has at most 64 inboxes. `more` is the number of the others.
 
 `GET /inbox`:
 
@@ -2868,8 +2880,10 @@ an export has them.
 The agent is not trusted, so the page follows these rules:
 
 - The label is text, never Markdown or HTML.
-- The links stand in a dashed frame with the words "By the agent". No control of
-  hagent has this form.
+- An agent names its link as it wants, so nobody must take it for a control of hagent.
+  The links stand in a dashed frame at the left, beside the menu of the agent. The
+  controls of hagent stand at the right, and none has this form. The accessible name and
+  the tooltip of each link start with "Link of the agent".
 - A page of a port opens on the sandbox origin of the agent (section 5.6), in a new
   tab. The management API makes this address. The agent gives only the name of the port.
   The page is code of the agent in its own origin, so it can send its visitor to any
@@ -6409,7 +6423,7 @@ of another harness.
 | `POST api/agents/{id}/machine/messages/{message_id}/answer` | `{"choice": "<id>", "text": "<optional, at most 2000 characters>"}` | `200` with `<message>`. 404 `not_found`; 409 `conflict` (answered or withdrawn); 409 `expired`. |
 | `GET api/agents/{id}/pins`, `POST api/agents/{id}/pins/{pin_id}/reply`, `POST api/agents/{id}/pins/{pin_id}/unpin`, `GET api/pins` | as in `docs/api.md` ("Pins") | The pin routes also serve machine agents. A reply is an operator message with `in_reply_to`. |
 | `GET api/agents/{id}/machine/inbox?state=<state>&limit=<n>` | none | `200` with `{"items": [<item>]}`: for Inspect. |
-| `GET api/agents/{id}/machine/problems` | none | `200` with `{"problems": [<problem>], "waiting": <count>}`: what stops the model calls now (section 18.8). |
+| `GET api/agents/{id}/machine/problems` | none | `200` with `{"problems": [<problem>], "waiting": <count>, "hold"}`: what stops the model calls now, and what the agent does with its items (section 18.8). |
 
 **Harness requests (TASK-210.17).**
 
@@ -7309,6 +7323,22 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
   oldest item. The last message gives the number of the other inboxes. A name
   costs nothing, so a loop can fill many inboxes, and a long box hides the chat on
   a phone.
+
+**What the agent does now (TASK-307).** An item stays `leased` after a crash of the
+agent, and while the agent waits. So the chat cannot say "Working" from the state of the
+item. The app finds the truth in its own records (`machine/hold.py`): the ends of the
+leases, the budgets, the open model calls and the result of the last one. The channel has
+no field for it, so an older agent and a program of the operator show the same states.
+
+- The chat asks each 10 seconds, and only while the agent has or gets a message of the
+  chat. It shows "Not responding" only from an answer of the app. So a renewal changes
+  nothing on the page.
+- A crash shows at the end of the last lease: 2 minutes for a turn of the default agent,
+  and 10 minutes for an item that waits for the budget or a model.
+- **What the app cannot know.** A long command of a turn while the budget is spent shows
+  as "Waiting for budget": the next model call of the turn cannot work. A failed call of
+  a helper model shows as "Waiting for a model" while the turn runs a long command after
+  it. The next good call ends both.
 
 ### 18.9 Inbox, pins and trace panels (TASK-210.26, TASK-210.27)
 

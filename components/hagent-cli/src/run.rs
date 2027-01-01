@@ -70,7 +70,13 @@ fn exchange(args: &Args, request: &Request) -> Result<Response> {
 }
 
 /// A `not_found` names the commands that list the targets.
-fn missing(args: &Args, failure: Failure) -> Failure {
+fn missing(args: &Args, mut failure: Failure) -> Failure {
+    // An app with no route for this command.
+    if args.cmd.routes == ["GET /inboxes"] && failure.code == "not_supported" {
+        "the hagent app is too old to list inboxes".clone_into(&mut failure.reason);
+        return failure
+            .next("ask the operator to update the app; inbox read --inbox NAME still works");
+    }
     match list_hint(args.cmd.noun) {
         Some(hint) if failure.code == "not_found" => failure.next(hint),
         _ => failure,

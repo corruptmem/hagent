@@ -10,6 +10,12 @@ import { DAY, HOUR, MINUTE, ago, hexId } from "./util";
 
 const FAULT = new URLSearchParams(location.search).get("fault");
 
+// `?fault=links-many`: a long name beside the links of the agent (TASK-307).
+const HOUSE_WATCH =
+  FAULT === "links-many"
+    ? "House watch for the doors, the boiler and the garden"
+    : "House watch";
+
 // The fixture holds the default definition of a machine agent, with none
 // of the fields of the other kinds (TASK-255.3).
 export const DEFAULTS = defaults.definition as unknown as AgentDefinition;
@@ -182,14 +188,14 @@ const seeds: AgentSeed[] = [
   {
     summary: {
       id: MACHINE,
-      name: "House watch",
+      name: HOUSE_WATCH,
       enabled: true,
       version: 3,
       created_at: ago(6 * DAY),
       updated_at: ago(5 * HOUR),
     },
     definition: definition({
-      name: "House watch",
+      name: HOUSE_WATCH,
       machine: {
         notify_critical: true,
         egress: ["api.example.org:443", "github.com:443", "pypi.org:443"],

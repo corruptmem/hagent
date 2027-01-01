@@ -80,6 +80,7 @@ from hagent_app.machine.grants import RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.header import HeaderLinks
+from hagent_app.machine.hold import hold_state, read_hold
 from hagent_app.machine.hooks import HookParts, Hooks
 from hagent_app.machine.images import WORK_DIR, Image, Images
 from hagent_app.machine.inbox import (
@@ -2745,6 +2746,21 @@ class MachineComponent:
         restart = restart_problem(needed=agent.id in self.machines.restart_needed)
         kills = await self._kill_problem(agent.id)
         return [p for p in (disk, kills, *found, restart) if p is not None]
+
+    async def hold(self, agent: Agent, problems: Sequence[Problem]) -> str | None:
+        """What the agent does with the items of ``default`` that it holds
+        (``hold.py``). ``None``: it holds no item."""
+        if self._db is None or self.inbox is None:
+            return None
+        now = self.inbox.now()
+        today = now.date().isoformat()
+        if self._providers is not None:
+            with contextlib.suppress(RuntimeError):
+                today = self._providers.meter.today()
+        found = await self._db.run(lambda c: read_hold(c, agent.id, today))
+        if found is None:
+            return None
+        return hold_state(found, problems, self.inbox.opened_at(agent.id), now)
 
     async def _kill_problem(self, agent_id: str) -> Problem | None:
         """The memory kills of the last day, from the records of the host."""
