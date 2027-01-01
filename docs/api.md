@@ -1714,7 +1714,7 @@ The list is empty when the agent can work and there is no warning.
                "message": "The provider refused the call of openai/gpt-5.2 (HTTP 400): ...",
                "since": "2026-12-10T10:00:00+00:00", "until": null,
                "inbox": null, "log": []}],
- "waiting": 10, "last_read": "2026-12-10T10:05:00+00:00"}
+ "waiting": 10, "hold": "model", "last_read": "2026-12-10T10:05:00+00:00"}
 ```
 
 - `code` is `disk_start_failed`, `disk_full`, `agent_not_started`, `inbox_not_read`,
@@ -1771,6 +1771,18 @@ The list is empty when the agent can work and there is no warning.
 - `until` is the start of the next budget day for `budget_spent`, else `null`.
 - `waiting` counts the items of the inbox `default` that are `queued` or
   `leased`.
+- `hold` (TASK-307) says what the agent does with the items of the inbox `default` that
+  it has. It is `null` when the agent has no item. An item stays `leased` after a crash,
+  so its state does not tell this. No event comes when `hold` changes with the time.
+  - `working`: a lease runs, and no value below is true. An open model call is always
+    `working`.
+  - `budget`: a lease runs, and a budget of the agent is spent. The newest item is at
+    least 15 seconds old, because an agent can answer at once that the budget is spent.
+  - `model`: a lease runs, and the last model call failed, or the app blocks the model.
+    The failure and the newest item are at least 15 seconds old, so a quick new try does
+    not show.
+  - `lost`: each lease ended with no renewal. After a start of the app, the agent has one
+    minute to renew its leases.
 - `last_read` is the time of the last read of the inbox `default` by the agent. It is the
   time of now while a long poll is open, and `null` when no read came since the
   app started.

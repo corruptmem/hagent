@@ -683,10 +683,16 @@ export interface MachineProblem {
   log?: string[];
 }
 
+/** What the agent does with the items of the inbox `default` that it has
+ * (TASK-307). `lost`: each lease ended, so the agent does not respond. */
+export type MachineHold = "working" | "budget" | "model" | "lost";
+
 export interface MachineProblems {
   problems: MachineProblem[];
   /** The items of the inbox `default` that the agent did not end. */
   waiting: number;
+  /** Null when the agent has no item. */
+  hold?: MachineHold | null;
   /** The last read of the inbox `default` since the start of the app. */
   last_read: string | null;
 }

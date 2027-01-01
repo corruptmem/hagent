@@ -321,7 +321,7 @@ async def test_a_refused_model_call_shows_its_cause_until_a_call_works(
     env, upstream, _ = calls
     agent = await env.machine_agent()
     key = OTHER
-    nothing = {"problems": [], "waiting": 0, "last_read": None}
+    nothing = {"problems": [], "waiting": 0, "hold": None, "last_read": None}
     assert await _problems(env, agent.id) == nothing
 
     cause = 'Function tools are not "supported"; use /v1/responses'
