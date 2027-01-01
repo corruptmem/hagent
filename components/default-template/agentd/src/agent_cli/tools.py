@@ -142,6 +142,11 @@ class Turn:
         self.held = True
         return room_late(view, newer)
 
+    def drop_text(self) -> None:
+        """A model call failed, and another one follows (``Answer.drop``)."""
+        if self.reply and self.answer is not None:
+            self.answer.drop()
+
     def acted(self) -> bool:
         """True when the agent posted or reacted in the room in this turn. When the
         app does not tell it, the turn must not go on for that."""

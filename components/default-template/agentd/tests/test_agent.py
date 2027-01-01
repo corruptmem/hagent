@@ -129,8 +129,8 @@ class CountingModel(FunctionModel):
 
 class FakeModel:
     """A model with a script: text, text in pieces, ``{tool: arguments}`` or
-    an error. The tool ``TEXT`` is the text beside the calls. It records each
-    request without its meter, and the meters apart."""
+    an error, also as the last piece. The tool ``TEXT`` is the text beside the
+    calls. It records each request without its meter, and the meters apart."""
 
     def __init__(self, script: Script) -> None:
         self.script = script
@@ -141,7 +141,7 @@ class FakeModel:
 
     def _next(
         self, messages: list[ModelMessage], info: AgentInfo
-    ) -> str | list[str] | dict[str, Any]:
+    ) -> str | list[Any] | dict[str, Any]:
         messages, meter = without_meter(messages)
         self.meters.append(meter)
         self.seen.append(messages)
@@ -168,6 +168,8 @@ class FakeModel:
                 }
             return
         for piece in [reply] if isinstance(reply, str) else reply:
+            if isinstance(piece, Exception):
+                raise piece
             yield piece
             await asyncio.sleep(0)
 

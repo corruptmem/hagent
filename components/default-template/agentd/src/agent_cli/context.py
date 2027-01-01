@@ -244,6 +244,7 @@ class ContextFile(AbstractCapability[Turn]):
             rescue = ctx.deps.rescue
             if rescue is not None and rescue.repeats(error):
                 log.warning("the same call once more: %s", log_cause(error))
+                ctx.deps.drop_text()
                 raise RetryModelRequest from error
             raise error
         self._edit = None
@@ -251,6 +252,7 @@ class ContextFile(AbstractCapability[Turn]):
             await last_write(self._refuse, "the model call with it failed")
             raise error
         await last_write(self._refuse, "the provider refused it")
+        ctx.deps.drop_text()
         raise RetryModelRequest from error
 
     def _clean(self) -> None:

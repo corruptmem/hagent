@@ -28,6 +28,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo
 from test_agent import (
     SILENT,
+    TEXT,
     CountingModel,
     FakeModel,
     _leases,
@@ -290,6 +291,32 @@ async def test_a_failed_item_leaves_no_blocked_text_for_the_next_one(
     assert "POISON" not in str(fake.posted())
     await _ends(settings, fake, script, fake.put("message", {"text": "Hi"}))
     assert fake.posted()[-1]["text"] == "Fine."
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [[TOO_LONG], [TOO_LONG, TOO_LONG], [UNKNOWN]],
+    ids=["attempt", "reset", "same call"],
+)
+async def test_the_answer_has_no_text_of_a_stream_that_failed(
+    settings: Settings, errors: list[Exception]
+) -> None:
+    """The chat has the earlier remark and one answer, in the draft of the failed."""
+    History(main_folder(settings)).save(_turns(3))
+    fake, left = FakeChannel(), list(errors)
+
+    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
+        if len(model.seen) == 1:
+            return {TEXT: "I look.", "shell": {"command": "echo 1"}}
+        return ["The answer", " is 7 but", left.pop(0)] if left else "It is 8."
+
+    model: FakeModel = FilteredModel(script)
+    await _ends(settings, fake, model, fake.put("message", {"text": "Hi"}))
+    assert len(model.seen) == len(errors) + 2
+    remark, answer = fake.posted()
+    assert remark["text"] == "I look."
+    assert answer["text"].partition("\n\n")[0] == "It is 8."
+    assert "is 7" not in answer["text"]
 
 
 async def test_a_command_cannot_name_the_file_of_its_result(settings: Settings) -> None:

@@ -122,6 +122,8 @@ class Answer:
         # One text for each text part since the last interim message. The answer joins
         # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
+        # How many of them are from before the stream that runs now.
+        self._before = 0
         self._draft: Draft | None = None
         # The time of the next change of the draft, and the text that the chat shows.
         self._next = 0.0
@@ -137,6 +139,7 @@ class Answer:
     async def stream(self, events: AsyncIterable[AgentStreamEvent]) -> None:
         """Take the text of a run as the model writes it."""
         await self._recall()
+        self._before = len(self._parts)
         async for event in events:
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                 self._parts.append(event.part.content)
@@ -198,6 +201,12 @@ class Answer:
             self._parts = self._take_back(self._open)
             del self._said[-len(self._open) :]
             self._open = []
+        self._before = len(self._parts)
+
+    def drop(self) -> None:
+        """The last stream failed, and another call follows: its text goes. The messages
+        and the files of this turn stay. The next text replaces the one in the draft."""
+        del self._parts[self._before :]
 
     def _take_back(self, refused: list[Remark]) -> list[str]:
         """The texts of ``refused``. The next message has them, in the first draft."""

@@ -729,6 +729,7 @@ class Turns:
                     if more is None:
                         return ChatRun(None, seen, turn.lost, err)
                     step = more
+                    turn.drop_text()
                     about = {**rescue.about(step), "reason": cause_of(err)}
                     log.warning("a rescue of the context: %s", about["step"])
                     turn.record.add("rescue", **about)
