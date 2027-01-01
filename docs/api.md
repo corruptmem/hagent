@@ -2501,7 +2501,8 @@ download, with `Content-Disposition: attachment`,
 sandbox`. An `img` element can show it. A file of another agent is 404 `not_found`.
 
 `content_type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp` only when the
-file is a complete picture of this type with at most 50 megapixels. The type of the uploader counts for each other file. So a
+start of the file has the mark of this type and a size of at most 50 megapixels. The app
+does not check if the picture is whole. The type of the uploader counts for each other file. So a
 client can show these four types as a picture, and must offer the others as a download.
 A file from before TASK-315 keeps the type of its uploader.
 

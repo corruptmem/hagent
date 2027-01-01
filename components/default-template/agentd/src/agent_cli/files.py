@@ -102,8 +102,8 @@ async def attach_file(ctx: RunContext[Any], path: str) -> list[str | BinaryConte
 async def show_file(ctx: RunContext[Any], path: str) -> str:
     """Show a file of this machine to the operator, in your answer of this turn. The
     chat shows an image (PNG, JPEG, GIF, WebP) as a picture below the text of the
-    answer, and each other file as a download, also a
-    damaged image or one with more than 50 megapixels. Then end the turn with that text.
+    answer, and each other file as a download, also an
+    image with more than 50 megapixels. Then end the turn with that text.
 
     Args:
         path: The absolute path of the file, at most 25 MB.

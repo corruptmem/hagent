@@ -42,9 +42,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from hagent_app.json_media import image_size
 from hagent_app.machine.inbox import iso, item_for_agent
 from hagent_app.machine.messages import file_json
-from hagent_app.machine.pictures import picture_type
+from hagent_app.outputs import images
 from hagent_app.storage.database import Database, transaction
 from hagent_app.storage.retention import record_run
 
@@ -61,6 +62,10 @@ _CONTENT_NAME = re.compile(r"[0-9a-f]{32}")
 DEFAULT_TYPE = "application/octet-stream"
 # The types that the UI shows as a picture (section 5.7.8). Never SVG or HTML.
 PICTURE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+# A browser needs 4 bytes of memory for each pixel, also when the file is small.
+MAX_PIXELS = 50_000_000
+# The part of a file that the app reads for the type and the size of a picture.
+_HEAD = 1024 * 1024
 
 
 class FileError(Exception):
@@ -108,7 +113,11 @@ def clean_type(value: str | None) -> str:
 def stored_type(path: Path, given: str) -> str:
     """The type of a written file. Only its content makes it a picture, never the
     word of the uploader."""
-    if (picture := picture_type(path.read_bytes())) is not None:
+    with path.open("rb") as file:
+        head = file.read(_HEAD)
+    picture = images.content_type(head)
+    size = image_size(head, picture) if picture else None
+    if picture and size and size[0] * size[1] <= MAX_PIXELS:
         return picture
     return DEFAULT_TYPE if given in PICTURE_TYPES else given
 

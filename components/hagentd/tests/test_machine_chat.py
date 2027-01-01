@@ -28,7 +28,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
-from zlib import compress, crc32
 
 import aiohttp
 import pytest
@@ -1319,14 +1318,7 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
 
 
 def _png(width: int, height: int) -> bytes:
-    def part(name: bytes, data: bytes) -> bytes:
-        body = name + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", crc32(body))
-
-    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    pixels = compress(b"\0\0\0" * 2)
-    parts = part(b"IHDR", header) + part(b"IDAT", pixels) + part(b"IEND", b"")
-    return b"\x89PNG\r\n\x1a\n" + parts
+    return b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", width, height)
 
 
 # Pictures of 2 by 2 pixels that Pillow wrote.
@@ -1353,7 +1345,6 @@ _WEBP = bytes.fromhex(
     ("content", "given", "kind"),
     [
         (_png(2, 2), None, "image/png"),
-        (_png(2, 2)[:-9], "image/png", "application/octet-stream"),
         # 1 GiB of memory in the browser, in a file of some bytes.
         (_png(16384, 16384), None, "application/octet-stream"),
         (_JPEG, None, "image/jpeg"),
