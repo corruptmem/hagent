@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChartPoint } from "./safety";
 
 /**
- * Simple inline SVG line chart for A2UI panels (TASK-270.3).
+ * Shared SVG plot for chat charts and entity history.
  *
  * Uses no chart library and only `--hg-*` design tokens. It mirrors the
  * visual style of `ValueChart.tsx`, fits phone widths cleanly with
@@ -14,7 +14,9 @@ const HEIGHT = 168;
 const PAD = { top: 14, right: 12, bottom: 26, left: 42 };
 const DOT_SPACE = 24;
 
-function useContainerWidth(): [RefObject<HTMLDivElement | null>, number] {
+function useContainerWidth(
+  empty: boolean,
+): [RefObject<HTMLDivElement | null>, number] {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(320);
   useLayoutEffect(() => {
@@ -30,13 +32,12 @@ function useContainerWidth(): [RefObject<HTMLDivElement | null>, number] {
     return () => {
       observer.disconnect();
     };
-  }, []);
+  }, [empty]);
   return [ref, width];
 }
 
 function formatNum(value: number): string {
-  if (Math.abs(value) >= 1000) return String(Math.round(value));
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  return String(Number(value.toPrecision(6)));
 }
 
 interface IndexedPoint {
@@ -62,7 +63,9 @@ function contiguousSegments(points: ChartPoint[]): IndexedPoint[][] {
   return segments;
 }
 
-export function PanelLineChart({
+export function PanelChart({
+  kind,
+  axis,
   title,
   seriesLabel,
   unit,
@@ -70,6 +73,8 @@ export function PanelLineChart({
   targetLabel,
   points,
 }: {
+  kind: "bar" | "line" | "area";
+  axis?: [string, string, string];
   title?: string | undefined;
   seriesLabel?: string | undefined;
   unit?: string | undefined;
@@ -77,15 +82,18 @@ export function PanelLineChart({
   targetLabel?: string | undefined;
   points: ChartPoint[];
 }) {
-  const [box, width] = useContainerWidth();
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [selected, setActiveIndex] = useState<number | null>(null);
+  const activeIndex =
+    selected !== null && selected < points.length ? selected : null;
 
+  const bars = kind === "bar";
   const segments = contiguousSegments(points);
   const validPoints = segments.flat();
+  const [box, width] = useContainerWidth(validPoints.length === 0);
 
   if (validPoints.length === 0) {
     return (
-      <div className="a2ui-chart a2ui-chart-empty">
+      <div ref={box} className="a2ui-chart a2ui-chart-empty">
         {title ? <p className="a2ui-chart-title">{title}</p> : null}
         <p className="a2ui-muted">No chart data.</p>
       </div>
@@ -99,24 +107,31 @@ export function PanelLineChart({
 
   const values = validPoints.map((p) => p.value);
   if (hasTarget) values.push(target);
+  if (bars) values.push(0);
   let v0 = Math.min(...values);
   let v1 = Math.max(...values);
   if (v0 === v1) {
-    v0 -= 1;
-    v1 += 1;
+    const delta = Math.max(1, Math.abs(v0) * 0.05);
+    v0 -= delta;
+    v1 += delta;
   } else {
-    const pad = (v1 - v0) * 0.12;
-    v0 -= pad;
-    v1 += pad;
+    const unit = 10 ** Math.floor(Math.log10(v1 - v0));
+    const increment = unit / 2;
+    v0 = Math.floor(v0 / increment) * increment;
+    v1 = Math.ceil(v1 / increment) * increment;
   }
 
-  const x = (i: number) =>
-    points.length === 1
-      ? PAD.left + plotW / 2
-      : PAD.left + (i / (points.length - 1)) * plotW;
+  const step = plotW / points.length;
+  const x = (i: number) => {
+    if (bars) return PAD.left + step * (i + 0.5);
+    const fraction =
+      points[i]?.position ??
+      (points.length === 1 ? 0.5 : i / (points.length - 1));
+    return PAD.left + plotW * fraction;
+  };
   const y = (v: number) => PAD.top + (1 - (v - v0) / (v1 - v0)) * plotH;
 
-  const baseY = (PAD.top + plotH).toFixed(1);
+  const baseY = y(Math.max(v0, Math.min(v1, 0))).toFixed(1);
   const segmentPaths = segments.map((seg) => {
     const line = seg
       .map(
@@ -133,7 +148,10 @@ export function PanelLineChart({
     return { seg, line, area };
   });
 
-  const ticks = [v0, (v0 + v1) / 2, v1];
+  const ticks =
+    bars && v0 < 0 && v1 > 0 && Math.min(-v0, v1) > (v1 - v0) * 0.14
+      ? [v0, 0, v1]
+      : [v0, (v0 + v1) / 2, v1];
   const firstPoint = points[0];
   const midIndex = Math.floor((points.length - 1) / 2);
   const midPoint = points[midIndex];
@@ -144,9 +162,12 @@ export function PanelLineChart({
 
   const pickIndex = (clientX: number, rect: DOMRect): number => {
     if (points.length <= 1 || rect.width <= 0) return 0;
-    const rel = clientX - rect.left - PAD.left;
-    const frac = Math.max(0, Math.min(1, rel / plotW));
-    return Math.round(frac * (points.length - 1));
+    const at = ((clientX - rect.left) * width) / rect.width;
+    let nearest = 0;
+    for (let i = 1; i < points.length; i++) {
+      if (Math.abs(x(i) - at) < Math.abs(x(nearest) - at)) nearest = i;
+    }
+    return nearest;
   };
 
   const readoutText = active
@@ -208,7 +229,7 @@ export function PanelLineChart({
           onBlur={() => {
             setActiveIndex(null);
           }}
-          aria-label={`${title ?? "Line chart"}, ${String(validPoints.length)} points${latestValid ? `, latest ${formatNum(latestValid.value)}${suffix}` : ""}`}
+          aria-label={`${title ?? kind + " chart"}, ${String(validPoints.length)} points${latestValid ? `, latest ${formatNum(latestValid.value)}${suffix}` : ""}`}
           onPointerMove={(e) => {
             setActiveIndex(
               pickIndex(e.clientX, e.currentTarget.getBoundingClientRect()),
@@ -219,8 +240,8 @@ export function PanelLineChart({
               pickIndex(e.clientX, e.currentTarget.getBoundingClientRect()),
             );
           }}
-          onPointerLeave={() => {
-            setActiveIndex(null);
+          onPointerLeave={(e) => {
+            if (e.pointerType !== "touch") setActiveIndex(null);
           }}
         >
           {ticks.map((v, i) => (
@@ -231,14 +252,39 @@ export function PanelLineChart({
               </text>
             </g>
           ))}
-          {segmentPaths.map(({ area }, i) =>
-            area ? (
-              <path
-                key={`a${String(i)}`}
-                className="a2ui-chart-area"
-                d={area}
-              />
-            ) : null,
+          {kind === "area" &&
+            segmentPaths.map(({ area }, i) =>
+              area ? (
+                <path
+                  key={`a${String(i)}`}
+                  className="a2ui-chart-area"
+                  d={area}
+                />
+              ) : null,
+            )}
+          {bars &&
+            validPoints.map((p) => {
+              const barWidth = Math.min(48, step * 0.72);
+              return (
+                <rect
+                  className="a2ui-chart-bar"
+                  key={p.index}
+                  x={x(p.index) - barWidth / 2}
+                  y={Math.min(y(0), y(p.value))}
+                  width={barWidth}
+                  height={Math.abs(y(p.value) - y(0))}
+                  rx={Math.min(3, barWidth / 5)}
+                />
+              );
+            })}
+          {bars && (
+            <line
+              className="a2ui-chart-cross"
+              x1={PAD.left}
+              x2={PAD.left + plotW}
+              y1={y(0)}
+              y2={y(0)}
+            />
           )}
           {hasTarget ? (
             <line
@@ -258,20 +304,22 @@ export function PanelLineChart({
               y2={PAD.top + plotH}
             />
           ) : null}
-          {segmentPaths.map(({ seg, line }, i) =>
-            seg.length > 1 ? (
-              <path
-                key={`l${String(i)}`}
-                className="a2ui-chart-line"
-                d={line}
-              />
-            ) : null,
-          )}
+          {!bars &&
+            segmentPaths.map(({ seg, line }, i) =>
+              seg.length > 1 ? (
+                <path
+                  key={`l${String(i)}`}
+                  className="a2ui-chart-line"
+                  d={line}
+                />
+              ) : null,
+            )}
           {validPoints.map((p) => {
             const isolated =
               (points[p.index - 1]?.value ?? null) === null &&
               (points[p.index + 1]?.value ?? null) === null;
             const isLatest = latestValid?.index === p.index;
+            if (bars && p.index !== activeIndex) return null;
             return showAllDots ||
               isolated ||
               p.index === activeIndex ||
@@ -288,22 +336,33 @@ export function PanelLineChart({
           <g className="a2ui-chart-axis">
             {firstPoint ? (
               <text x={PAD.left} y={HEIGHT - 6} textAnchor="start">
-                {firstPoint.label}
+                {axis?.[0] ?? firstPoint.label.slice(0, 10)}
               </text>
             ) : null}
-            {midPoint && points.length > 2 && plotW >= 200 ? (
-              <text x={x(midIndex)} y={HEIGHT - 6} textAnchor="middle">
-                {midPoint.label}
+            {midPoint && (axis || points.length > 2) && plotW >= 200 ? (
+              <text x={PAD.left + plotW / 2} y={HEIGHT - 6} textAnchor="middle">
+                {axis?.[1] ?? midPoint.label.slice(0, 10)}
               </text>
             ) : null}
-            {lastPoint && points.length > 1 ? (
+            {lastPoint && (axis || points.length > 1) ? (
               <text x={PAD.left + plotW} y={HEIGHT - 6} textAnchor="end">
-                {lastPoint.label}
+                {axis?.[2] ?? lastPoint.label.slice(0, 10)}
               </text>
             ) : null}
           </g>
         </svg>
       </div>
+      <table className="visually-hidden">
+        <caption>{title ?? kind + " chart"}</caption>
+        <tbody>
+          {points.map((p, i) => (
+            <tr key={i}>
+              <th scope="row">{p.label}</th>
+              <td>{p.value === null ? "No data" : String(p.value) + suffix}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

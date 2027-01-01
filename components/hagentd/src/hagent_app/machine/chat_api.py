@@ -234,6 +234,7 @@ class MachineChatApi:
     def routes(self) -> list[web.RouteDef]:
         return [
             web.get(f"{_BASE}/chat", self.chat),
+            web.get(f"{_BASE}/panel-values", self.panel_values),
             web.post(
                 f"{_BASE}/messages/{{message_id:post-[0-9a-f]{{32}}}}/panel-action",
                 self.panel_action,
@@ -533,6 +534,14 @@ class MachineChatApi:
         return self._json((await decisions.for_ui(agent, [found]))[0])
 
     # ------------------------------------------------------------ chat
+
+    async def panel_values(self, request: web.Request) -> web.WebSocketResponse:
+        """One private subscription for the visible components of this chat."""
+        agent = await self._agent(request)
+        stream = self._parts().panel_values
+        if stream is None:
+            raise ApiError(503, "not_ready", "the machine harness does not run")
+        return await stream.serve(request, agent, self._secrets)
 
     async def panel_action(self, request: web.Request) -> web.Response:
         agent = await self._machine_agent(request)

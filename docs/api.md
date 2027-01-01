@@ -1534,6 +1534,36 @@ The chat gives `panel_sender` from the agent record and `panel_enabled` from
 its current state. Show the summary `text` when the page cannot draw the
 panel. The view remains available when the agent is off.
 
+`WebSocket api/agents/{id}/machine/panel-values`
+
+The page opens one socket for the visible live components in this chat.
+The same session and agent checks apply as for the chat. Send a list of
+1 to 24 references. Each list replaces the previous subscription. Close
+the socket when the last component goes out of view.
+
+```json
+[{"message":"post-0123456789abcdef0123456789abcdef","revision":1,"component":"now"}]
+```
+
+The app reads the entity ID and period from the open panel on that post.
+It sends an object with `refs` (the list) and `values` in the same order.
+Each value is one of these forms.
+
+- `null` clears the display. This includes a missing or changed panel, an
+  unavailable entity or HA connection, and loss of read access.
+- `EntityState` gives `name`, `unit` and `state` as strings. HA state changes
+  update the display.
+- `EntityHistory` gives `name`, `unit`, `zone` (the home time zone), `end`
+  and up to 192 `points`. Each point is a pair of time and reading.
+  Times are milliseconds since the Unix epoch. A missing or nonnumeric
+  reading makes a gap. While loading or after a failure the object can
+  give `loading: true` or `unavailable: true` in place of the graph data.
+  The app caches each period for 60 seconds and checks access again on
+  each delivery.
+
+An empty text frame signals an idle connection every five seconds. The
+page clears the display after 15 seconds of silence or on disconnect.
+
 `POST api/agents/{id}/machine/messages/{message_id}/panel-action`
 
 ```json

@@ -49,6 +49,8 @@ LIMITS = {
 RULES = [
     "Use one A2UI 1.0 createSurface with root. No updates or nested templates.",
     "IDs start with a letter or underscore. Use ASCII letters, digits and underscores.",
+    "EntityState and EntityHistory take a literal entityId in your HA read scope.",
+    "EntityHistory takes 1 to 168 hours. Above 24 it shows hourly means.",
     "Use plain text. A Button needs a Text child. No Markdown.",
     "A Link needs http, https or mailto without credentials.",
     "Use literal formatString with paths only. Only catalog functions and @index.",
@@ -246,6 +248,10 @@ _DISPLAY = {
     "Metric",
     "Divider",
     "LineChart",
+    "BarChart",
+    "AreaChart",
+    "EntityState",
+    "EntityHistory",
     "Button",
 }
 _STEP_TOLERANCE = 1e-7
@@ -377,7 +383,7 @@ class _Graph:
             _limit("text", self.length(c["text"], scope))
         if kind == "Link":
             _url(self.resolve(c["url"], scope))
-        if kind == "LineChart":
+        if kind in {"LineChart", "BarChart", "AreaChart"}:
             points = self.resolve(c["points"], scope)
             _require(isinstance(points, list), "chart points must be an array")
             _limit("points", len(points))

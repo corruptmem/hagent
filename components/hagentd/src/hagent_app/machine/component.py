@@ -132,6 +132,7 @@ from hagent_app.machine.note_api import NoteApi
 from hagent_app.machine.options import Options, OptionsError
 from hagent_app.machine.origin_news import BranchOwner, NewsDesk
 from hagent_app.machine.origins import OriginError, SandboxOrigins, admission
+from hagent_app.machine.panel_values import PanelValues
 from hagent_app.machine.pool import (
     QGROUP_STATUS,
     PoolProblem,
@@ -428,6 +429,7 @@ class MachineComponent:
         self._tools = tools
         self._relay: ModelRelay | None = None
         self.ha: HAGateway | None = None
+        self.panel_values: PanelValues | None = None
         self._default_budget = default_budget
         self._incus: IncusClient | None = None
         self.machines: Machines | None = None
@@ -525,6 +527,9 @@ class MachineComponent:
             audit=lambda: None if self._tools is None else self._tools.audit,
         )
         self.ha = HAGateway(services)
+        self.panel_values = PanelValues(
+            ctx.db, self.ha, ctx.states, self._events, registry()
+        )
         directory = Directory(services, self.ha)
         machines = self.machines
         self.browse = MachineFiles(

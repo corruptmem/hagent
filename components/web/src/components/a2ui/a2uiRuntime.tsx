@@ -145,6 +145,13 @@ function Panel({
   const retryButton = useRef<HTMLButtonElement>(null);
   const version = useRef(panel.data_revision);
   const closed = panel.state === "closed";
+  const address = useMemo(
+    () =>
+      enabled && !closed
+        ? { agent: agentId, message: messageId, revision: panel.revision }
+        : null,
+    [agentId, messageId, panel.revision, enabled, closed],
+  );
   const sent =
     !!panel.submission || panel.state === "sent" || status === "sent";
   const locked =
@@ -276,6 +283,7 @@ function Panel({
           <>
             <PanelRuntimeContext
               value={{
+                address,
                 onLink: showLink,
                 actionBusy: locked,
                 sending: status === "sending",

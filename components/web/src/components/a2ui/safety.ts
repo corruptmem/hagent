@@ -54,6 +54,7 @@ export function utf8Bytes(text: string): number {
 }
 
 export interface ChartPoint {
+  position?: number;
   label: string;
   /** Numeric value, or null for a missing reading (renders a gap). */
   value: number | null;
@@ -111,7 +112,7 @@ export function panelUrlHost(checkedUrl: string): string | null {
  * numeric strings. `null`, `""`, `"unavailable"`, and non-finite values
  * return `null` so the chart draws a gap instead of zero.
  */
-function parseChartValue(raw: unknown): number | null {
+export function parseChartValue(raw: unknown): number | null {
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? raw : null;
   }
@@ -662,7 +663,11 @@ function checkedMessage(raw: unknown) {
         ? resolveInScope(data, scope, v["@path"])
         : v;
     if (c.component === "Link") requirePanel(parsePanelUrl(resolve(c.url)));
-    if (c.component === "LineChart")
+    if (
+      c.component === "LineChart" ||
+      c.component === "BarChart" ||
+      c.component === "AreaChart"
+    )
       requirePanel(Array.isArray(resolve(c.points)));
     if (c.component === "Button") {
       requirePanel(

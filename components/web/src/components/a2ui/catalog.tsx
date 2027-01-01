@@ -1,6 +1,8 @@
 import {
   createComponentImplementation,
   type ReactCatalogComponent,
+  useSignalValue,
+  type ReactComponentImplementation,
 } from "@a2ui/react";
 import { Catalog, createFunctionImplementation } from "@a2ui/web_core";
 import { OpenUrlApi } from "@a2ui/web_core/v1_0";
@@ -17,6 +19,10 @@ import {
   SliderApi,
   MetricApi,
   LineChartApi,
+  AreaChartApi,
+  BarChartApi,
+  EntityStateApi,
+  EntityHistoryApi,
   functions,
   HAGENT_CATALOG_ID,
 } from "./definitions";
@@ -24,7 +30,9 @@ import { createContext, use } from "react";
 
 import { visible } from "../plainText";
 import { Icon, StatusChip } from "../ui";
-import { PanelLineChart } from "./LineChart";
+import { PanelChart } from "./LineChart";
+import { LiveValue } from "./LiveValue";
+import type { Address } from "./live";
 import {
   MAX_LABEL_LENGTH,
   MAX_RESOLVED_TEXT_CHARS,
@@ -34,6 +42,7 @@ import {
 } from "./safety";
 
 export interface PanelRuntimeState {
+  address: Address | null;
   onLink: (url: string) => void;
   actionBusy: boolean;
   sending: boolean;
@@ -41,6 +50,7 @@ export interface PanelRuntimeState {
 }
 
 export const PanelRuntimeContext = createContext<PanelRuntimeState>({
+  address: null,
   onLink: () => undefined,
   actionBusy: false,
   sending: false,
@@ -422,15 +432,15 @@ const MetricImpl = createComponentImplementation(
   },
 );
 
-const LineChartImpl = createComponentImplementation(
-  LineChartApi,
-  ({ props, accessibilityRef }) => (
+function chart(api: typeof LineChartApi, kind: "line" | "bar" | "area") {
+  return createComponentImplementation(api, ({ props, accessibilityRef }) => (
     <div
       ref={accessibilityRef}
       className="a2ui-chart-wrap"
       style={flexWeight(props.weight)}
     >
-      <PanelLineChart
+      <PanelChart
+        kind={kind}
         title={asOptText(props.title, MAX_LABEL_LENGTH)}
         seriesLabel={asOptText(props.seriesLabel, MAX_LABEL_LENGTH)}
         unit={asOptText(props.unit, 20)}
@@ -439,8 +449,26 @@ const LineChartImpl = createComponentImplementation(
         points={sanitizeChartPoints(props.points)}
       />
     </div>
-  ),
-);
+  ));
+}
+
+function live(
+  api: typeof EntityStateApi | typeof EntityHistoryApi,
+): ReactComponentImplementation {
+  return {
+    ...createComponentImplementation(api, () => null),
+    view: function Value({ node }) {
+      const { hours } = useSignalValue(node.props);
+      return (
+        <LiveValue
+          address={use(PanelRuntimeContext).address}
+          id={node.componentId}
+          hours={typeof hours === "number" ? hours : 0}
+        />
+      );
+    },
+  };
+}
 
 const HAGENT_COMPONENTS: ReactCatalogComponent[] = [
   CardImpl,
@@ -454,7 +482,11 @@ const HAGENT_COMPONENTS: ReactCatalogComponent[] = [
   ChoicePickerImpl,
   SliderImpl,
   MetricImpl,
-  LineChartImpl,
+  chart(LineChartApi, "line"),
+  chart(BarChartApi, "bar"),
+  chart(AreaChartApi, "area"),
+  live(EntityStateApi),
+  live(EntityHistoryApi),
 ];
 
 /**

@@ -375,7 +375,7 @@
 }
 
 .a2ui-legend-target::before {
-  border-top: 2px dashed var(--hg-color-accent-text);
+  border-top: 2px dashed var(--hg-color-warning-text);
 }
 
 .a2ui-chart-canvas {
@@ -414,7 +414,7 @@
 }
 
 .a2ui-chart-target {
-  stroke: var(--hg-color-accent-text);
+  stroke: var(--hg-color-warning-text);
   stroke-width: 1.5;
   stroke-dasharray: 5 4;
 }
@@ -541,4 +541,29 @@
 }
 .a2ui-panel {
   overflow-wrap: anywhere;
+}
+
+.a2ui-live {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2);
+}
+.a2ui-live-label {
+  color: var(--hg-color-primary-text);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+}
+.a2ui-live-label::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+.a2ui-chart-bar {
+  fill: var(--hg-color-primary-text);
 }

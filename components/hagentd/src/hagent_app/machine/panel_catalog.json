@@ -418,6 +418,124 @@
         "component",
         "points"
       ]
+    },
+    "BarChart": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "BarChart"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "seriesLabel": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "unit": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "target": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Represents a value that can be either a literal number, a path to a number in the data model, or a function call returning a number."
+        },
+        "targetLabel": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "points": {
+          "$ref": "common_types.json#/$defs/DynamicValue",
+          "description": "A value that can be a literal, a path, or a function call returning any type."
+        },
+        "weight": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "component",
+        "points"
+      ]
+    },
+    "AreaChart": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "AreaChart"
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "seriesLabel": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "unit": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "target": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Represents a value that can be either a literal number, a path to a number in the data model, or a function call returning a number."
+        },
+        "targetLabel": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Represents a string"
+        },
+        "points": {
+          "$ref": "common_types.json#/$defs/DynamicValue",
+          "description": "A value that can be a literal, a path, or a function call returning any type."
+        },
+        "weight": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "component",
+        "points"
+      ]
+    },
+    "EntityState": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "EntityState"
+        },
+        "entityId": {
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+        }
+      },
+      "required": [
+        "component",
+        "entityId"
+      ]
+    },
+    "EntityHistory": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "EntityHistory"
+        },
+        "entityId": {
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+        },
+        "hours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 168
+        }
+      },
+      "required": [
+        "component",
+        "entityId",
+        "hours"
+      ]
     }
   },
   "functions": {
@@ -684,6 +802,18 @@
         },
         {
           "$ref": "#/components/LineChart"
+        },
+        {
+          "$ref": "#/components/BarChart"
+        },
+        {
+          "$ref": "#/components/AreaChart"
+        },
+        {
+          "$ref": "#/components/EntityState"
+        },
+        {
+          "$ref": "#/components/EntityHistory"
         }
       ],
       "discriminator": {

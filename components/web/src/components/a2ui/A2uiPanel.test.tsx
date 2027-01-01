@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { machineChatApi, type ChatPanel } from "../../api/machineChat";
+import { FakeWebSocket } from "../../test/setup";
 import cases from "../../test/fixtures/panels.json";
 import { A2uiSurfaceRuntime } from "./a2uiRuntime";
 import { validatePanelPayload } from "./safety";
@@ -166,4 +167,62 @@ it("treats text as inert and asks before opening a link", () => {
   );
   expect(link).toHaveFocus();
   open.mockRestore();
+});
+
+it("shares one stream while visible and drops a withdrawn reading", async () => {
+  const observers: IntersectionObserverCallback[] = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  function visible(isIntersecting: boolean) {
+    for (const observe of observers)
+      observe(
+        [{ isIntersecting } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+  }
+  render(
+    <A2uiSurfaceRuntime {...props} panel={{ ...panel, a2ui: cases.live }} />,
+  );
+  expect(FakeWebSocket.instances).toHaveLength(0);
+  await act(async () => {
+    visible(true);
+    await Promise.resolve();
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  const socket = FakeWebSocket.instances[0];
+  if (!socket) throw new Error("Missing subscription");
+  const refs = ["now", "day"].map((component) => ({
+    message: props.messageId,
+    revision: 1,
+    component,
+  }));
+  const reading = { name: "Room", unit: "°C", state: "21.4" };
+  act(() => {
+    socket.emit({
+      refs,
+      values: [
+        reading,
+        { ...reading, end: 1000, zone: "UTC", points: [[1000, 21.4]] },
+      ],
+    });
+  });
+  expect(screen.getByRole("table")).toBeInTheDocument();
+  expect(screen.getAllByText(/21.4/).length).toBeGreaterThan(1);
+  act(() => {
+    socket.emit({ refs, values: [null, null] });
+  });
+  expect(screen.queryByText(/21.4/)).toBeNull();
+  await act(async () => {
+    visible(false);
+    await Promise.resolve();
+  });
+  expect(socket.onclose).toBeNull();
 });

@@ -2271,6 +2271,22 @@ bounds. To change them or a default input value, replace the panel.
 A refresh changes only display data. Each context path must resolve.
 The catalog has no `@checks`. Use no secret data in a panel.
 
+For a live value, give `EntityState` a literal `entityId`. For a graph, give
+`EntityHistory` the same field and an integer `hours` from 1 to 168.
+Up to 24 hours the graph shows state changes. For longer periods it shows
+hourly means from the HA recorder. The recorder stores past readings.
+The graph uses the time zone of the home.
+
+The app reads the entity for a visible component of an open panel.
+It checks the current read scope of the agent before each delivery.
+The page removes the value when access ends or HA disconnects. Live
+values stay out of the panel data model, actions and notices.
+
+Use `LineChart`, `BarChart` or `AreaChart` for a series of numbers. Set
+`points` to numbers or to objects with `label` and `value`. A null value
+makes a gap. Set `unit` for the whole series. An optional `target` draws
+a dashed reference line.
+
 A button press sends one `panel_action` item to the optional `inbox`
 (default `default`). Its data holds `message_id`, `revision`, `data_revision`,
 `user_id`, `user_name`, `context_untrusted: true` and `action` with

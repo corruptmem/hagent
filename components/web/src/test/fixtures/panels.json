@@ -78,6 +78,27 @@
       "dataModel": { "items": [{ "label": "One" }, { "label": "Two" }] }
     }
   },
+  "live": {
+    "version": "1.0",
+    "createSurface": {
+      "catalogId": "https://hagent.local/catalogs/chat/v1.json",
+      "surfaceId": "temperature",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["now", "day"] },
+        {
+          "id": "now",
+          "component": "EntityState",
+          "entityId": "sensor.lounge_temp"
+        },
+        {
+          "id": "day",
+          "component": "EntityHistory",
+          "entityId": "sensor.lounge_temp",
+          "hours": 24
+        }
+      ]
+    }
+  },
   "badPaths": ["/items/", "//items", "/constructor", "/a/__proto__"],
   "badCalls": ["regex", "and", "unknown"]
 }

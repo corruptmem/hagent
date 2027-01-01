@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import time
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from hagent_app.agents.definition import AgentDefinition
 from hagent_app.machine import panels
-from test_machine_chat import Env
+from helpers.wait import wait_until
+from test_machine_chat import Env, chat_env
 from test_machine_chat import env as env  # noqa: PLC0414 - fixture
 from test_message_people import BOB
 from test_people import _chat_routes, _ui
@@ -165,3 +168,63 @@ async def test_panel_scope_and_revisions(
     assert (await env.api.post(url, json={**SEND, "revision": 2})).status == 409
     assert len(await env.read(agent.id, inbox="walks")) == 2
     assert (await env.call(agent.id, "PUT", path, replacement))[0] == 429
+
+
+LIVE = {"text": "Room temperature", "panel": {"format": 1, "a2ui": CASES["live"]}}
+SENSOR = "sensor.lounge_temp"
+READ = {"read": {"entities": [SENSOR]}}
+
+
+async def test_live_values_belong_to_the_chat_and_revision(env: Env) -> None:
+    owner = await env.machine_agent(tools__ha=READ)
+    other = await env.machine_agent(tools__ha=READ)
+    post = await env.post(owner.id, LIVE)
+    for agent, revision in ((other, 1), (owner, 2)):
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(
+                [{"message": post["id"], "revision": revision, "component": "now"}]
+            )
+            assert (await ws.receive_json())["values"] == [None]
+
+
+async def test_scope_loss_removes_state_and_cached_history(tmp_path: Path) -> None:
+    async with chat_env(tmp_path, all_routes=True) as env:
+        agent = await env.machine_agent(tools__ha=READ)
+        post = await env.post(agent.id, LIVE)
+        ha = env.h.ha
+        await ha.set_state(
+            SENSOR, "20", {"friendly_name": "Room", "unit_of_measurement": "°C"}
+        )
+        await wait_until(
+            lambda: bool((s := env.h.states.get(SENSOR)) and s.state == "20")
+        )
+        command = "history/history_during_period"
+        ha.handlers[command] = lambda _ha, _msg: {
+            SENSOR: [{"s": "19", "lu": time.time() - 60}]
+        }
+        refs = [
+            {"message": post["id"], "revision": 1, "component": c}
+            for c in ("now", "day")
+        ]
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(refs)
+            state, history = (await ws.receive_json())["values"]
+            assert state == {"name": "Room", "state": "20", "unit": "°C"}
+            assert history["loading"]
+            assert (await ws.receive_json())["values"][1]["points"][-1][1] == "19"
+            await ha.set_state(SENSOR, "21")
+            assert (await ws.receive_json())["values"][0]["state"] == "21"
+            data = json.loads(agent.definition.model_dump_json())
+            data["tools"]["ha"] = {}
+            await env.h.agents.update(
+                agent.id, AgentDefinition.from_json(json.dumps(data))
+            )
+            assert (await ws.receive_json())["values"] == [None, None]
+            before = len(ha.commands_of(command))
+            await ws.send_json(refs)
+            assert (await ws.receive_json())["values"] == [None, None]
+            assert len(ha.commands_of(command)) == before

@@ -186,6 +186,28 @@ export const LineChartApi = {
     .strict(),
 };
 
+export const BarChartApi = { ...LineChartApi, name: "BarChart" };
+export const AreaChartApi = { ...LineChartApi, name: "AreaChart" };
+
+export const EntityStateApi = {
+  name: "EntityState",
+  schema: z
+    .object({
+      entityId: z
+        .string()
+        .max(255)
+        .regex(/^[a-z0-9_]+\.[a-z0-9_]+$/),
+    })
+    .strict(),
+};
+
+export const EntityHistoryApi = {
+  name: "EntityHistory",
+  schema: EntityStateApi.schema.extend({
+    hours: z.number().int().min(1).max(168),
+  }),
+};
+
 export const functions = [
   FormatStringImplementation,
   FormatNumberImplementation,
@@ -208,6 +230,10 @@ export const components = [
   SliderApi,
   MetricApi,
   LineChartApi,
+  BarChartApi,
+  AreaChartApi,
+  EntityStateApi,
+  EntityHistoryApi,
 ];
 
 export function catalogDocument() {
