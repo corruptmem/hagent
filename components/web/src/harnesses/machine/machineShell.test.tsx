@@ -10,13 +10,7 @@ import type { MachineEntry, MachineTurn } from "../../api/machineChat";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
 import { settle } from "./settled";
-import {
-  activityOf,
-  blocksOf,
-  partsOf,
-  progressOf,
-  runningItem,
-} from "./entries";
+import { activityOf, blocksOf, progressOf, runningItem } from "./entries";
 import { MACHINE_COMMANDS, PANELS } from "./panels/registry";
 
 const BASE = `/api/agents/${AGENT_ID}`;
@@ -313,7 +307,6 @@ describe("a turn (TASK-210.22)", () => {
       true,
       true,
     ]);
-    expect(partsOf([])).toEqual([]);
     expect(activityOf([said("leased")])).toBe("working");
     expect(activityOf([said("queued")])).toBe("waiting");
     expect(activityOf([said("acked")])).toBeNull();
@@ -347,12 +340,13 @@ describe("a turn (TASK-210.22)", () => {
     // The stop goes to the turn that runs, not to the newest message.
     const held = { ...said("leased"), id: "inbox-13" } as MachineEntry;
     const open = agentMessage(3, "c", { turn: { ...other, ended_at: null } });
-    // The app knows more than the entries, also for a draft and a queued message.
+    // The line stays while a draft grows: nobody knows yet if it is the answer.
+    // The app knows more than the entries, also for a queued message.
     const draft = agentMessage(4, "d", {
       state: "draft",
       turn: { ...other, ended_at: null },
     });
-    expect(progressOf([draft], "working").state).toBeNull();
+    expect(progressOf([draft], "working").state).toBe("working");
     expect(progressOf([draft, said("queued")], "lost")).toEqual({
       state: "lost",
       since: other.started_at,
@@ -365,6 +359,67 @@ describe("a turn (TASK-210.22)", () => {
     expect(
       runningItem([service, { ...answer, item_state: "leased" }]),
     ).toBeNull();
+  });
+});
+
+describe("the work of a turn (TASK-323)", () => {
+  const ITEM = WAKE.item_id;
+  const at = (ended_at: string | null) => ({ ...WAKE, ended_at });
+  const stepOf = (n: number, turn: typeof WAKE): MachineEntry => ({
+    type: "step",
+    cursor: `s${n}`,
+    id: `step-${n}`,
+    text: `Step ${n}`,
+    at: "2026-12-10T08:00:10+00:00",
+    turn,
+  });
+  const entries = (ended: string | null): MachineEntry[] => {
+    const turn = at(ended);
+    return [
+      agentMessage(1, "I look at the hall.", { turn, interim: true }),
+      stepOf(1, turn),
+      agentMessage(2, "A notice in the middle.", { turn }),
+      agentMessage(3, "Now the vent.", { turn, interim: true }),
+      stepOf(2, turn),
+    ];
+  };
+
+  it("shows only the newest remark and step while the turn runs", async () => {
+    app(entries(null));
+    renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Chat history" });
+    expect(await within(list).findByText("Now the vent.")).toBeVisible();
+    expect(within(list).getByText("Step 2")).toBeVisible();
+    expect(within(list).getByText("A notice in the middle.")).toBeVisible();
+    expect(within(list).queryByText("I look at the hall.")).toBeNull();
+    expect(within(list).queryByText("Step 1")).toBeNull();
+    expect(within(list).queryByText(/Worked for/)).toBeNull();
+  });
+
+  it("folds the work of an ended turn, and never a message", async () => {
+    const end = "2026-12-10T08:00:50+00:00";
+    const turn = { ...at(end), started_at: "2026-12-10T08:00:00+00:00" };
+    app([
+      ...entries(end).map((e) => ({ ...e, turn })),
+      agentMessage(4, "All good.", { turn, in_reply_to: ITEM }),
+    ]);
+    const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
+    const list = await screen.findByRole("list", { name: "Chat history" });
+    const fold = await within(list).findByRole("button", {
+      name: "Worked for 50 s · 2 steps",
+    });
+    expect(within(list).getByText("A notice in the middle.")).toBeVisible();
+    expect(within(list).getByText("All good.")).toBeVisible();
+    expect(within(list).queryByText("Now the vent.")).toBeNull();
+    await userEvent.click(fold);
+    await queryClient.invalidateQueries();
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    const work = document.getElementById(
+      fold.getAttribute("aria-controls") ?? "",
+    );
+    expect(work).toHaveTextContent(
+      /I look at the hall\..*Step 1.*Now the vent\..*Step 2/,
+    );
   });
 });
 

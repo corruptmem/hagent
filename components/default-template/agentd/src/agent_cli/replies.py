@@ -85,7 +85,7 @@ class CallerAnswer(NoAnswer):
     def whole(self, *extra: str) -> str:
         """The value as the model gave it. A program reads it, so it gets no more."""
         del extra
-        return "".join(self._parts)
+        return "".join(p.text for p in self._parts)
 
     async def finish(self, result: Delivery) -> None:
         value = result.text if self._plain else json.loads(result.text)

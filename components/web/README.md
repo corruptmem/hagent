@@ -622,8 +622,8 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   the bottom (48 px slack, `END_SLACK` in `src/screens/chat/scroll.ts`). While the operator reads older entries,
   the view stays put and the jump button (`chat-jump`) shows "N new
   messages": the message entries below the newest entry that the operator
-  saw at the bottom. A step, a request, a wake line and more draft text do
-  not count. With no new message the button says "Jump to latest". A status
+  saw at the bottom. A step, a remark, a request, a wake line and more draft
+  text do not count. With no new message the button says "Jump to latest". A status
   region announces the count. A send always goes to the bottom (TASK-249).
 - In tests, `layout.machine` (`src/test/layout.ts`) gives the machine chat
   list a content height, because the list is not virtual.
@@ -644,6 +644,19 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   (`chatDraft.ts`) and the composer options (`chatOptions.ts`) for each agent.
 - An open request with no loaded entry shows above the messages
   (`OlderRequests.tsx`).
+- **The work of a turn** (TASK-323, `turnView` in `entries.ts`): a **remark** is a message
+  with `interim: true`. While the turn runs, its row shows the messages, the newest
+  remark and the step that runs now. After the turn, one button holds all remarks and
+  steps in their order (`Work` in `ChatBlock.tsx`). A message, a card, a picture or a cut
+  text never goes into it. The fold has one key for the life of the row, so it stays
+  open during an update. "9+ steps" means that older entries are not loaded. A turn that
+  goes on in a later row has one fold in each row, and only the last one has the time.
+- Nobody knows at the start of a draft if it is a remark or the answer. So a short
+  draft has the colour of a remark and the size of a message (`is-open`). An answer
+  changes only its colour when it is final, has more than 160 characters or has a form
+  (a list, a table, code, a second paragraph). No word of it moves. A remark becomes
+  smaller one time, at the same place.
+- A remark is no new message: the jump button and its status region do not count it.
 - **The working line** (TASK-307, `WorkingLine.tsx`) is the last row while the agent has a
   message: a mark, a text and the time since the message came. `progressOf` joins the
   entries with `hold` of `GET .../machine/problems`, because an item stays `leased` after

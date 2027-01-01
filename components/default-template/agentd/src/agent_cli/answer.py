@@ -1,8 +1,15 @@
 """The answer to an inbox item: one message for each item.
 
-In the chat, a text before a tool call is no answer. It becomes an **interim message**
-of its own before the step of the call (``Answer.split``), so the chat shows the work in
-its order. The text after the last call is the answer.
+In the chat, a **remark** is no answer. It becomes an **interim message** of its own
+before the step of the next call (``Answer.split``), so the chat shows the work in its
+order. Which text is a remark:
+
+- The OpenAI Responses API can label a text (``phase``): ``commentary`` is a remark, and
+  ``final_answer`` is the answer, also beside a tool call.
+- With no label, a text before a tool call is a remark, and the text after the last call
+  is the answer.
+
+A turn that ends with a remark and no answer gives this text as the answer.
 
 Each text goes out as a draft from its first words, and the chat shows each new part
 (TASK-310). With an older app, only a long text does, at most once each second. The
@@ -16,8 +23,10 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterable, Callable, Sequence
+from collections.abc import AsyncIterable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
+from typing import Any
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -88,6 +97,23 @@ def _keys(key: str) -> tuple[str, str]:
     return key, f"{key}:again"
 
 
+# The labels of a text in ``provider_details`` of its part.
+COMMENTARY = "commentary"
+FINAL = "final_answer"
+
+
+@dataclass(slots=True)
+class Part:
+    """A text of the model, with its label or an empty one."""
+
+    text: str
+    label: str = ""
+
+    def named(self, details: Mapping[str, Any] | None) -> None:
+        """Take the label of a part or of its first delta."""
+        self.label = str((details or {}).get("phase") or self.label)
+
+
 class Answer:
     """The answer to the item ``item_id``: the text that ends its turn.
     ``again`` is true when an earlier attempt can have posted the answer."""
@@ -121,7 +147,7 @@ class Answer:
         self._recalled = not again
         # One text for each text part since the last interim message. The answer joins
         # them, so no text that the model wrote for the operator gets lost.
-        self._parts: list[str] = []
+        self._parts: list[Part] = []
         # How many of them are from before the stream that runs now.
         self._before = 0
         self._draft: Draft | None = None
@@ -134,7 +160,11 @@ class Answer:
 
     @property
     def text(self) -> str:
-        return "\n\n".join(p.strip() for p in self._parts if p.strip())
+        """The text of the answer so far."""
+        parts = self._parts
+        if self._splits and any(p.label == FINAL for p in parts):
+            parts = [p for p in parts if p.label != COMMENTARY]
+        return _joined(parts)
 
     async def stream(self, events: AsyncIterable[AgentStreamEvent]) -> None:
         """Take the text of a run as the model writes it."""
@@ -142,13 +172,23 @@ class Answer:
         self._before = len(self._parts)
         async for event in events:
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-                self._parts.append(event.part.content)
+                new = Part("")
+                new.named(event.part.provider_details)
+                if new.label == FINAL and any(
+                    p.label == COMMENTARY for p in self._parts
+                ):
+                    # The answer starts, so the remark before it is over.
+                    await self.split()
+                new.text = event.part.content
+                self._parts.append(new)
             elif isinstance(event, PartDeltaEvent) and isinstance(
                 event.delta, TextPartDelta
             ):
                 if not self._parts:
-                    self._parts.append("")
-                self._parts[-1] += event.delta.content_delta
+                    self._parts.append(Part(""))
+                details = event.delta.provider_details
+                self._parts[-1].named(details if isinstance(details, dict) else None)
+                self._parts[-1].text += event.delta.content_delta
             elif self._shown == self.text:
                 continue
             else:
@@ -175,20 +215,32 @@ class Answer:
         self._recalled = True
 
     async def split(self) -> None:
-        """A tool call comes next: end the text so far as an interim message. When the
-        app refuses it, the text goes into the next message."""
-        text, draft = _cut(self.text, self.limit), self._draft
-        if not self._splits or not text or (draft and not draft.can_split):
+        """More work comes next: end the remark so far as an interim message. When the
+        app refuses it, the text goes into the next message. A text with the label of an
+        answer stays."""
+        draft = self._draft
+        if draft and not draft.can_split:
+            self._splits = False
+        stays = [p for p in self._parts if p.label == FINAL]
+        text = _cut(_joined([p for p in self._parts if p.label != FINAL]), self.limit)
+        if not self._splits or not text:
             return
+        if stays:
+            # The draft and its key belong to the answer.
+            draft = None
         if text in self._old:
             self._old.remove(text)
         else:
             ident = draft.id if draft else ""
-            self._open.append(Remark(text=text, key=self._key, draft=ident))
-            self._draft = None
-            self._key = _new_key()
+            key = _new_key() if stays else self._key
+            self._open.append(Remark(text=text, key=key, draft=ident))
+            if not stays:
+                self._draft = None
+                self._key = _new_key()
         self._said.append(text)
-        self._parts, self._next, self._shown = [], 0.0, ""
+        self._parts = stays
+        if not stays:
+            self._next, self._shown = 0.0, ""
         try:
             while self._open:
                 await self._send(self._open[0])
@@ -198,7 +250,7 @@ class Answer:
             log.info("nobody knows if a text arrived: %s", log_cause(err))
         except ChannelError as err:
             log.info("the text before a call waits: %s", log_cause(err))
-            self._parts = self._take_back(self._open)
+            self._parts = [Part(t) for t in self._take_back(self._open)] + stays
             del self._said[-len(self._open) :]
             self._open = []
         self._before = len(self._parts)
@@ -249,7 +301,7 @@ class Answer:
 
     def take(self, text: str) -> None:
         """Make ``text`` the whole text of the answer."""
-        self._parts = [text]
+        self._parts = [Part(text)]
 
     async def _grow(self, *, ended: bool = False) -> None:
         text, draft = self.text, self._draft
@@ -412,6 +464,10 @@ class Answer:
             answers = found.raw.get("in_reply_to") == self._item
             return found.state == "final" and answers != interim
         return True
+
+
+def _joined(parts: Sequence[Part]) -> str:
+    return "\n\n".join(p.text.strip() for p in parts if p.text.strip())
 
 
 class RoomAnswer(Answer):

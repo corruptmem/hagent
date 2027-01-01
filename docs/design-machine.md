@@ -2099,7 +2099,15 @@ A safe retry (TASK-295):
 Interim messages (TASK-306):
 
 - An agent often writes a text, calls a tool and writes the next text. The text before
-  the call is an interim message. The chat shows it at its place, before the step.
+  the call is a **remark**, and an interim message holds it.
+- The chat keeps the remarks and the steps apart from the answers (TASK-323). While the
+  turn runs, it shows only the newest remark and the step that runs now. After the turn,
+  one line holds all of them, for example "Worked for 50 s · 9 steps". A person can open
+  it. An interim message with files, a panel or a view stays an ordinary message.
+- The OpenAI Responses API labels a text with `phase`. The default agent uses the label:
+  `commentary` is a remark and `final_answer` is the answer, also beside a tool call. With
+  no label, a text before a tool call is a remark. The relay passes the label in both
+  directions, and the agent sends it back with the history.
 - An interim message answers nothing. It never counts as unread, and the list of chats
   does not show it as the newest message. So a turn gives one unread answer.
 - A draft can start with `in_reply_to`, because the agent does not know yet if a call

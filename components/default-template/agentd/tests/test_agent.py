@@ -31,13 +31,17 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
+    AgentStreamEvent,
     LoadCapabilityCallPart,
     LoadCapabilityReturnPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
     TextContent,
     TextPart,
+    TextPartDelta,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -468,6 +472,32 @@ async def test_the_chat_has_the_texts_and_the_calls_in_their_order(
         ("Step 3", False, None, "final"),
         ("All good.", False, item, "final"),
     ]
+
+
+async def test_the_label_of_the_api_tells_a_remark_from_an_answer() -> None:
+    """A labelled answer beside a tool call stays. A remark after it goes out."""
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Check."})
+    said = answer.Answer(fake.channel(), item, splits=True)
+
+    async def write(**texts: str) -> None:
+        async def events() -> AsyncIterator[AgentStreamEvent]:
+            for index, (phase, text) in enumerate(texts.items()):
+                label = {"phase": phase}
+                part = TextPart(text[:2], provider_details=label)
+                yield PartStartEvent(index=index, part=part)
+                yield PartDeltaEvent(index=index, delta=TextPartDelta(text[2:]))
+
+        await said.stream(events())
+
+    await write(commentary="I look.", final_answer="It is open.")
+    await said.split()
+    await write(commentary="I close it.")
+    await said.split()
+    await write(final_answer="Closed now.")
+    assert said.text == "It is open.\n\nClosed now."
+    remarks = [m["text"] for m in fake.messages.values() if m.get("interim")]
+    assert remarks == ["I look.", "I close it."]
 
 
 @pytest.mark.parametrize(
