@@ -21,7 +21,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ID, fakeApi } from "../../test/fakeApi";
-import { McpAppView } from "./McpAppView";
+import { McpAppView, START_MS } from "./McpAppView";
 import { MAX_LIVE } from "./viewSlots";
 
 const SANDBOX = "http://hagent.test:18000";
@@ -98,6 +98,7 @@ function fromFrame(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -205,17 +206,73 @@ describe("an MCP Apps view (TASK-210.5)", () => {
     expect(screen.queryByTitle("View from Heating")).toBeNull();
   });
 
-  it("runs only a few views, and the person chooses one more", async () => {
+  it("gives no view to a browser that cannot hold it", async () => {
+    api();
+    show();
+    fromFrame(
+      await screen.findByTitle<HTMLIFrameElement>("View from Heating"),
+      {
+        jsonrpc: "2.0",
+        method: "ui/notifications/sandbox-unsafe",
+        params: {},
+      },
+    );
+    expect(screen.getByText(/This browser is too old/)).toBeVisible();
+    expect(screen.queryByTitle("View from Heating")).toBeNull();
+  });
+
+  it("ends a view that does not start, and tries it again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api();
+    show();
+    const frame =
+      await screen.findByTitle<HTMLIFrameElement>("View from Heating");
+    fromFrame(frame, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/sandbox-proxy-ready",
+      params: {},
+    });
+    act(() => {
+      vi.advanceTimersByTime(START_MS);
+    });
+    expect(screen.getByText(/its page did not start/)).toBeVisible();
+    expect(screen.queryByTitle("View from Heating")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    const second =
+      await screen.findByTitle<HTMLIFrameElement>("View from Heating");
+    fromFrame(second, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/initialized",
+    });
+    act(() => {
+      vi.advanceTimersByTime(START_MS);
+    });
+    expect(screen.getByTitle("View from Heating")).toBe(second);
+  });
+
+  it("never runs more than a few views, also while one closes", async () => {
+    let peak = 0;
+    const count = () => {
+      peak = Math.max(peak, document.querySelectorAll("iframe").length);
+    };
+    const observer = new MutationObserver(count);
+    observer.observe(document.body, { childList: true, subtree: true });
     api();
     show(MAX_LIVE + 1);
     await waitFor(() => {
       expect(screen.getAllByTitle("View from Heating")).toHaveLength(MAX_LIVE);
     });
+    const before = screen.getAllByTitle("View from Heating");
     fireEvent.click(screen.getByRole("button", { name: "Show this view" }));
     // The oldest view goes, and it then waits for a press.
     await screen.findByRole("button", { name: "Show this view" });
     await waitFor(() => {
-      expect(screen.getAllByTitle("View from Heating")).toHaveLength(MAX_LIVE);
+      const now = screen.getAllByTitle("View from Heating");
+      expect(now).toHaveLength(MAX_LIVE);
+      expect(now.filter((f) => !before.includes(f))).toHaveLength(1);
     });
+    observer.disconnect();
+    expect(peak).toBe(MAX_LIVE);
   });
 });

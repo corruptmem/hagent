@@ -4,71 +4,91 @@
  *
  * A view gets a place when it comes into sight. When all places are taken, the
  * oldest view out of sight closes. When all of them are in sight, the new one
- * waits for a press.
+ * waits for a press. A frame that closes keeps its place until it is gone.
  */
 
-/** The live frames at the same time. */
+/** The frames at the same time, with the frames that close. */
 export const MAX_LIVE = 3;
 /** A view has this time to save its state before its frame goes. */
 const CLOSE_MS = 500;
 
 /**
- * `off`: no frame. `waiting`: in sight, with no free place. `live`: the frame
- * runs. `closing`: the view got the word that its frame goes.
+ * `off`: no frame. `waiting`: in sight, with no free place. `queued`: it gets the
+ * place of a frame that closes. `live`: the frame runs. `closing`: the view got the
+ * word that its frame goes. `failed`: no frame, and `reasonOf` says why.
  */
-export type SlotState = "off" | "waiting" | "live" | "closing";
+export type SlotState =
+  "off" | "waiting" | "queued" | "live" | "closing" | "failed";
 
 interface Slot {
   el: Element;
   seen: boolean;
   state: SlotState;
-  /** The view has no frame, because it failed. So it takes no place. */
-  failed?: boolean;
+  /** The person asked for this view. */
+  wanted?: boolean;
+  /** The code of the reason (`VIEW_TEXT`). */
+  reason?: string;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /** In the order in which they became live. */
 const slots = new Map<string, Slot>();
 const listeners = new Set<() => void>();
 
-function running(): [string, Slot][] {
-  return [...slots].filter(([, s]) => s.state === "live" && !s.failed);
+function inState(state: SlotState): [string, Slot][] {
+  return [...slots].filter(([, s]) => s.state === state);
 }
 
 function close(id: string, slot: Slot) {
   slot.state = "closing";
-  setTimeout(() => {
+  slot.timer = setTimeout(() => {
     closed(id);
   }, CLOSE_MS);
 }
 
 function open(id: string, slot: Slot) {
   slot.state = "live";
-  slot.failed = false;
+  slot.wanted = false;
   slots.delete(id);
   slots.set(id, slot);
 }
 
-/** The newest message first: it is the last one in the page. */
-function lowest([, a]: [string, Slot], [, b]: [string, Slot]): number {
+/** The view that the person wants comes first, then the newest message. */
+function first([, a]: [string, Slot], [, b]: [string, Slot]): number {
+  if (a.wanted !== b.wanted && (a.wanted || b.wanted)) return a.wanted ? -1 : 1;
   const after = a.el.compareDocumentPosition(b.el);
   return after & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1;
 }
 
 function settle() {
-  for (const [id, slot] of [...slots].sort(lowest)) {
-    if (!slot.seen && slot.state === "waiting") slot.state = "off";
-    if (!slot.seen || slot.state === "live" || slot.state === "closing")
+  let free = MAX_LIVE - inState("live").length - inState("closing").length;
+  // The places that come free soon, with no view for them yet.
+  let soon = inState("closing").length;
+  for (const [id, slot] of [...slots].sort(first)) {
+    if (!["off", "waiting", "queued"].includes(slot.state)) continue;
+    if (!slot.seen) {
+      slot.state = "off";
+      slot.wanted = false;
       continue;
-    const live = running();
-    const hidden = live.find(([, s]) => !s.seen);
-    if (live.length >= MAX_LIVE) {
-      if (!hidden) {
+    }
+    if (free > 0) {
+      free -= 1;
+      open(id, slot);
+      continue;
+    }
+    if (soon === 0) {
+      const live = inState("live");
+      const goes =
+        live.find(([, s]) => !s.seen) ?? (slot.wanted ? live[0] : undefined);
+      if (!goes) {
         slot.state = "waiting";
         continue;
       }
-      close(...hidden);
+      close(...goes);
+      soon += 1;
     }
-    open(id, slot);
+    soon -= 1;
+    slot.state = "queued";
   }
   for (const listener of listeners) listener();
 }
@@ -85,25 +105,22 @@ export function seen(id: string, el: Element, inSight: boolean) {
   timer = setTimeout(settle);
 }
 
-/** The person wants this view: the oldest live one closes. */
+/** The person wants this view, or tries it again: the oldest live one can close. */
 export function show(id: string) {
   const slot = slots.get(id);
-  if (slot?.state !== "waiting") return;
-  const live = running();
-  const oldest = live[0];
-  if (oldest && live.length >= MAX_LIVE) close(...oldest);
-  open(id, slot);
+  if (slot?.state !== "waiting" && slot?.state !== "failed") return;
+  slot.state = "off";
+  slot.wanted = true;
   settle();
 }
 
-/** The view failed, or the person tries it again. */
-export function setFailed(id: string, failed: boolean) {
+/** The view cannot show. Its frame goes at once, and its place is free. */
+export function fail(id: string, reason: string) {
   const slot = slots.get(id);
-  if (!slot || (slot.failed ?? false) === failed) return;
-  slot.failed = failed;
-  const live = running();
-  const oldest = live.find(([other]) => other !== id);
-  if (oldest && live.length > MAX_LIVE) close(...oldest);
+  if (slot?.state !== "live" && slot?.state !== "closing") return;
+  clearTimeout(slot.timer);
+  slot.state = "failed";
+  slot.reason = reason;
   settle();
 }
 
@@ -111,17 +128,23 @@ export function setFailed(id: string, failed: boolean) {
 export function closed(id: string) {
   const slot = slots.get(id);
   if (slot?.state !== "closing") return;
+  clearTimeout(slot.timer);
   slot.state = "off";
   settle();
 }
 
 /** The message left the page. */
 export function forget(id: string) {
+  clearTimeout(slots.get(id)?.timer);
   if (slots.delete(id)) settle();
 }
 
 export function stateOf(id: string): SlotState {
   return slots.get(id)?.state ?? "off";
+}
+
+export function reasonOf(id: string): string {
+  return slots.get(id)?.reason ?? "other";
 }
 
 export function subscribe(listener: () => void): () => void {

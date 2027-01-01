@@ -1057,6 +1057,10 @@ export const VIEW_TEXT: Record<string, string> = {
   too_large: "The view does not show, because it is too large.",
   origin_unavailable:
     "The view does not show, because hagent has no free port for the pages of this agent.",
+  unsafe: "This browser is too old to show this view safely.",
+  no_frame:
+    "The view does not show, because this browser does not reach the page address of the agent.",
+  no_start: "The view does not show, because its page did not start.",
   other: "The view does not show. hagent could not load it.",
 };
 

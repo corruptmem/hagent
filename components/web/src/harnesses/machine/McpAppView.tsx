@@ -26,9 +26,10 @@ import { VIEW_TEXT } from "../../help";
 import { hostContext } from "./mcpView";
 import {
   closed,
+  fail as failSlot,
   forget,
+  reasonOf,
   seen,
-  setFailed,
   show,
   stateOf,
   subscribe,
@@ -38,6 +39,10 @@ import {
 const PROTOCOL = "2026-01-26";
 /** A view loads a little before it comes into sight. */
 const NEAR = "200px 0px";
+/** The app gives the page in this time: the server of the agent has 60 seconds. */
+const LOAD_MS = 70_000;
+/** A page tells in this time that it started (`ui/notifications/initialized`). */
+export const START_MS = 15_000;
 
 interface ViewOrigin {
   agent_id: string;
@@ -74,6 +79,7 @@ export function McpAppView({ agentId, messageId, view }: McpAppViewProps) {
   const id = useId();
   const box = useRef<HTMLElement>(null);
   const state = useSyncExternalStore(subscribe, () => stateOf(id));
+  const reason = reasonOf(id);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -116,6 +122,21 @@ export function McpAppView({ agentId, messageId, view }: McpAppViewProps) {
           slot={id}
           closing={state === "closing"}
         />
+      ) : state === "failed" ? (
+        <div className="chat-view-note" role="note">
+          <span>{VIEW_TEXT[reason] ?? VIEW_TEXT.other}</span>
+          {/* The same browser gives the same answer. */}
+          {reason === "unsafe" ? null : (
+            <button
+              type="button"
+              onClick={() => {
+                show(id);
+              }}
+            >
+              Try again
+            </button>
+          )}
+        </div>
       ) : (
         <div
           className="chat-view-body"
@@ -130,6 +151,8 @@ export function McpAppView({ agentId, messageId, view }: McpAppViewProps) {
             >
               Show this view
             </button>
+          ) : state === "queued" ? (
+            <span className="muted">Loading the view…</span>
           ) : null}
         </div>
       )}
@@ -172,6 +195,31 @@ function ViewFrame({
   });
   const target = origin.data?.origin;
   const data = page.data;
+  const loaded = target !== undefined && data !== undefined;
+  const error = page.error ?? origin.error;
+  // The proxy page answered. Without it, the browser cannot reach the sandbox port.
+  const proxy = useRef(false);
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (!error) return;
+    failSlot(slot, error instanceof ApiError ? error.code : "other");
+  }, [slot, error]);
+
+  // A frame with no answer must not stay empty and keep its place.
+  useEffect(() => {
+    const late = setTimeout(
+      () => {
+        if (started.current) return;
+        if (!loaded) failSlot(slot, "no_answer");
+        else failSlot(slot, proxy.current ? "no_start" : "no_frame");
+      },
+      loaded ? START_MS : LOAD_MS,
+    );
+    return () => {
+      clearTimeout(late);
+    };
+  }, [slot, loaded]);
 
   useEffect(() => {
     if (!target || !data) return;
@@ -187,7 +235,6 @@ function ViewFrame({
     const fail = (id: number | string, text: string, code = -32000) => {
       post({ jsonrpc: "2.0", id, error: { code, message: text } });
     };
-    let ready = false;
     const onMessage = (event: MessageEvent) => {
       // Only the proxy frame of this view, from the sandbox origin.
       if (event.source !== frame.current?.contentWindow) return;
@@ -195,13 +242,18 @@ function ViewFrame({
       const got = event.data as JsonRpc | null;
       if (got?.jsonrpc !== "2.0" || typeof got.method !== "string") return;
       const { id, method, params } = got;
+      if (method === "ui/notifications/sandbox-unsafe") {
+        failSlot(slot, "unsafe");
+        return;
+      }
       if (method === "ui/notifications/sandbox-proxy-ready") {
+        proxy.current = true;
         notify("sandbox-resource-ready", { html: data.html });
         return;
       }
       if (method === "ui/notifications/initialized") {
-        if (ready) return;
-        ready = true;
+        if (started.current) return;
+        started.current = true;
         notify("tool-input", { arguments: data.input });
         if (data.result) notify("tool-result", data.result);
         return;
@@ -239,7 +291,8 @@ function ViewFrame({
     window.addEventListener("message", onMessage);
     // The person changed the theme.
     const scheme = new MutationObserver(() => {
-      if (ready) notify("host-context-changed", hostContext(frame.current));
+      if (started.current)
+        notify("host-context-changed", hostContext(frame.current));
     });
     scheme.observe(document.documentElement, {
       attributeFilter: ["data-scheme"],
@@ -248,7 +301,7 @@ function ViewFrame({
       window.removeEventListener("message", onMessage);
       scheme.disconnect();
     };
-  }, [target, data, message]);
+  }, [target, data, message, slot]);
 
   useEffect(() => {
     if (!closing) return;
@@ -273,28 +326,6 @@ function ViewFrame({
     };
   }, [closing, target, slot]);
 
-  const error = page.error ?? origin.error;
-  const failed = error !== null;
-  useEffect(() => {
-    setFailed(slot, failed);
-  }, [slot, failed]);
-  if (error) {
-    const code = error instanceof ApiError ? error.code : "";
-    return (
-      <div className="chat-view-note" role="note">
-        <span>{VIEW_TEXT[code] ?? VIEW_TEXT.other}</span>
-        <button
-          type="button"
-          onClick={() => {
-            void page.refetch();
-            void origin.refetch();
-          }}
-        >
-          Try again
-        </button>
-      </div>
-    );
-  }
   if (!origin.data || !data)
     return (
       <div className="chat-view-body" style={{ height: heightOf(view.height) }}>
