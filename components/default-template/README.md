@@ -267,8 +267,9 @@ first value that exists applies:
 3. The default of the manifest. This is also so with an older app, which writes no
    `template.json`.
 
-A change of a skill applies from the next turn. After a change of a setting, the main
-session ends when no turn runs, and `agentd` starts it again.
+The agent reads the skills at each run and the settings at the start of each turn.
+A turn keeps its settings until it ends. When the file cannot be read, the agent
+keeps the last settings it read.
 
 `agentd/src/agent_cli/options.py` has the list of the settings, and it reads the choices
 in `template.json`. `image/manifest.py` makes the manifest from that list and from the

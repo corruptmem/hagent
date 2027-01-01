@@ -20,7 +20,7 @@ from agent_cli.args import Options, parse
 from agent_cli.channel import Channel
 from agent_cli.journal import JournalFormatter, SafeFormatter
 from agent_cli.models import build_model, model_client
-from agent_cli.options import settings_of
+from agent_cli.options import TemplateSettings
 from agent_cli.status import Source, of_stdin
 from agent_cli.store import DEFAULT_INBOX, StoreError
 from agent_cli.terminal import Front, InputError, lines_of, whole_prompt
@@ -36,7 +36,8 @@ async def _serve(options: Options, alive: Alive | None) -> int:
 
 
 async def _work(options: Options) -> int:
-    settings = settings_of(os.environ)
+    refresh_settings = TemplateSettings(os.environ)
+    settings = refresh_settings()
     lines = status = None
     if options.prompt == "-":
         options = await asyncio.to_thread(_prompt_of_stdin, options)
@@ -54,6 +55,7 @@ async def _work(options: Options) -> int:
                 Channel(),
                 lambda key: build_model(key, settings, http),
                 front,
+                refresh_settings=refresh_settings,
                 lines=lines,
                 traceparent=os.environ.get("TRACEPARENT"),
                 status=status,

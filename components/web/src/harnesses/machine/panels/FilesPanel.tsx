@@ -259,7 +259,7 @@ function Files({ agentId, version }: PanelProps & { version: FilesVersion }) {
         {off ? OFF[off] : <span key={said.n}>{said.text}</span>}
       </p>
       {off ? (
-        <EmptyState>{OFF[off]}</EmptyState>
+        <p className="warning-box">{OFF[off]}</p>
       ) : dir ? (
         <>
           <div className="machine-fs-path">
@@ -323,13 +323,13 @@ function Files({ agentId, version }: PanelProps & { version: FilesVersion }) {
             </p>
           ) : null}
           {dir.entries.length === 0 ? (
-            <p className="machine-fs-note">The directory is empty.</p>
+            <EmptyState>The directory is empty.</EmptyState>
           ) : null}
           {file ? (
             <File agentId={agentId} file={file} version={version} />
-          ) : (
+          ) : dir.entries.length > 0 ? (
             <p className="machine-fs-none">Choose a file to see it.</p>
-          )}
+          ) : null}
         </>
       ) : start.error ? (
         <>

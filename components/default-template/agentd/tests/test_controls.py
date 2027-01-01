@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import suppress
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -29,6 +28,7 @@ from agent_cli.channel import Item
 from agent_cli.controls import EFFORT, MODEL, Controls, declaration, pick
 from agent_cli.history import History
 from agent_cli.models import NoModelError
+from agent_cli.options import TemplateSettings
 from agent_cli.settings import Settings
 from agent_cli.turns import HISTORY_STAYS
 
@@ -71,14 +71,17 @@ def test_only_callable_models_and_the_present_choice_first() -> None:
     assert model["label"] == "Model"
     assert model["default"] == "default"
     assert [c["value"] for c in model["choices"]] == ["default", TERRA]
-    assert [c["label"] for c in model["choices"]] == ["gpt-6-luna", "gpt-6.1-terra"]
+    assert [c["label"] for c in model["choices"]] == [
+        "Default (gpt-6-luna)",
+        "gpt-6.1-terra",
+    ]
     assert model["choices"][0]["hint"] == (
         "Default · openai · $0.25 in, $2 out per 1M tokens"
     )
     # A local choice is the present one.
     model = _by_key(declaration(Settings(model=TERRA), facts, []))[MODEL]
     assert [c["value"] for c in model["choices"]] == ["default", LUNA]
-    assert model["choices"][0]["label"] == "gpt-6.1-terra"
+    assert model["choices"][0]["label"] == "Default (gpt-6.1-terra)"
 
 
 def test_the_effort_goes_to_the_highest_cap() -> None:
@@ -87,6 +90,10 @@ def test_the_effort_goes_to_the_highest_cap() -> None:
         option = _by_key(declaration(Settings(), _facts(*rows), []))[EFFORT]
         return [c["value"] for c in option["choices"]]
 
+    option = _by_key(declaration(Settings(effort="medium"), _facts(_row(LUNA)), []))
+    assert option[EFFORT]["choices"][0]["label"] == "Default (medium)"
+    option = _by_key(declaration(Settings(), _facts(_row(LUNA)), []))
+    assert option[EFFORT]["choices"][0]["label"] == "Default"
     assert efforts(None) == ["default", "minimal", "low", "medium", "high"]
     assert efforts("low", "medium") == ["default", "minimal", "low", "medium"]
     assert efforts("low", None)[-1] == "high"
@@ -183,7 +190,9 @@ async def test_the_controls_follow_the_models(settings: Settings) -> None:
     plan = {"key": "plan_only", "type": "toggle", "label": "Plan", "default": False}
     fake.options = [plan]
     fake.facts |= _facts(_row(LUNA), _row(TERRA))
-    upkeep = Controls(fake.channel(), replace(settings, model=""))
+    settings.metadata.mkdir()
+    load = TemplateSettings({"AGENTD_METADATA": str(settings.metadata)})
+    upkeep = Controls(fake.channel(), settings, refresh_settings=load)
 
     def models() -> list[str]:
         option = _by_key(fake.options).get(MODEL)
@@ -210,6 +219,20 @@ async def test_the_controls_follow_the_models(settings: Settings) -> None:
         fake.facts["allowed_models"].append(7)
         upkeep.look()
         await _until(lambda: models() == ["default", TERRA, OPUS])
+        # The app swaps the set while the agent waits for its next item.
+        folder = settings.metadata / ".new"
+        folder.mkdir()
+        (folder / "template.json").write_text(
+            json.dumps({"settings": {"AGENTD_MODEL": TERRA, "AGENTD_EFFORT": "medium"}})
+        )
+        (settings.metadata / "template.json").symlink_to(".data/template.json")
+        link = settings.metadata / ".next"
+        link.symlink_to(folder.name)
+        link.replace(settings.metadata / ".data")
+        await _until(lambda: models() == ["default", LUNA, OPUS])
+        options = _by_key(fake.options)
+        assert options[MODEL]["choices"][0]["label"] == "Default (gpt-6.1-terra)"
+        assert options[EFFORT]["choices"][0]["label"] == "Default (medium)"
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):

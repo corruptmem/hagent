@@ -81,6 +81,7 @@ class MessageRoutes:
         options: Options | None = None,
         files: Files | None = None,
         reveal: Reveal | None = None,
+        before_delivery: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._messages = messages
         self._inbox = inbox
@@ -90,6 +91,7 @@ class MessageRoutes:
         self._options = options
         self._files = files
         self._reveal = reveal
+        self._before_delivery = before_delivery
         self._closing = False
 
     async def _close(self, _app: web.Application) -> None:
@@ -287,9 +289,10 @@ class MessageRoutes:
             transport = request.transport
             return not (self._closing or transport is None or transport.is_closing())
 
+        agent_id = self._agent_of(request)
         try:
             found = await self._inbox.read(
-                self._agent_of(request),
+                agent_id,
                 wait=wait,
                 limit=limit,
                 lease=lease,
@@ -299,6 +302,8 @@ class MessageRoutes:
             )
         except InboxError as err:
             return self._refused(err)
+        if found.items and self._before_delivery is not None:
+            await self._before_delivery(agent_id)
         return json_response(
             {
                 "items": [await self._shown(request, i) for i in found.items],
