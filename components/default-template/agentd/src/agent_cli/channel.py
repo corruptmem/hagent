@@ -196,15 +196,20 @@ class Draft:
         self,
         text: str | None = None,
         *,
+        answers: bool = True,
         interim: bool = False,
         files: Sequence[str] = (),
     ) -> Message:
-        """Make the message final. With ``interim``, it is no answer any more."""
+        """Make the message final. Without ``answers``, it does not answer its item any
+        more: an interim message, or a message before the end of the work. An app
+        knows the second one when ``GET /self`` has ``early_replies``."""
         body: dict[str, Any] = {"final": True}
         if files:
             body["attachments"] = list(files)
         if interim:
             body["interim"] = True
+        elif not answers:
+            body["in_reply_to"] = None
         if text is not None:
             body["text"] = text
         return self.channel.patch(self.id, body)
@@ -408,6 +413,10 @@ class Channel:
 
     def patch(self, message_id: str, body: Mapping[str, Any]) -> Message:
         return self._to_message(self.call("PATCH", f"/messages/{message_id}", body))
+
+    def answer_with(self, message_id: str, item_id: str) -> Message:
+        """Name a final message of the turn of ``item_id`` as the answer to it."""
+        return self.patch(message_id, {"in_reply_to": item_id})
 
     def message(self, message_id: str) -> Message:
         return self._to_message(self.call("GET", f"/messages/{message_id}"))

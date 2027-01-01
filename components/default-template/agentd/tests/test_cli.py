@@ -264,7 +264,7 @@ async def test_one_item_of_an_inbox(program: Program) -> None:
         "queued",
     ]
     prompt = _prompts(program.model.seen[0])[-1]
-    assert "Your text is the result of this item, and it goes to: stdout." in prompt
+    assert "Your answer is the result of this item, and it goes to: stdout." in prompt
     assert "Nobody waits" not in prompt
 
 

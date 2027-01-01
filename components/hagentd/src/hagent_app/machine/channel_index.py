@@ -215,6 +215,8 @@ TEXTS: Mapping[str, str] = {
     "GET /messages/<id>": "One message.",
     "PATCH /messages/<id>": (
         "Grow a draft: {append} or {text}, {final: true}, {interim: true}."
+        " {final: true, in_reply_to: null}: a message before the answer."
+        " {in_reply_to: ID of the item} alone: a final message becomes the answer."
         " {live: {rev, from, text}}: the text from the character ``from`` on, several"
         " times each second. rev: ``live`` of the last answer. End with {text,"
         " final: true}."

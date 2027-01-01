@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,9 +21,10 @@ from pydantic_ai.models.function import AgentInfo
 from test_agent import LONG, SILENT, TEXT, Reply, _fast, _returned, settings
 from test_cli import Blocked, DiedError, Program, _dies, _run, program
 
-from agent_cli import app, record, worker
+from agent_cli import app, delivery, record, ways, worker
+from agent_cli.answer import NO_FILES, Answer
 from agent_cli.args import parse
-from agent_cli.channel import Item
+from agent_cli.channel import ChannelError, Item
 from agent_cli.delivery import MADE, READY, Deliveries, Delivery
 from agent_cli.history import History
 from agent_cli.store import Store, turn_folders
@@ -184,6 +186,72 @@ async def test_a_repeated_turn_posts_only_a_new_remark(
     assert [m["text"] for m in fake.posted()] == texts
     # The program that reads the events gets the whole text.
     assert program.events()[-1]["answer"] == "\n\n".join(texts)
+
+
+async def test_a_repeated_turn_sends_a_reply_one_time(
+    program: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A remark with the same text is no reply. A reply of the dead process is."""
+    monkeypatch.setattr(ways, "TOOL_MODELS", (re.compile(".*"),))
+    fake = program.fake
+    item = fake.put("message", {"text": "Hi"})
+
+    def plays(*replies: Reply) -> Callable[[list[ModelMessage], AgentInfo], Reply]:
+        left = iter(replies)
+        return lambda *_: next(left)
+
+    def reply(text: str, *, end: bool = False) -> dict[str, Any]:
+        return {"reply": {"text": text, "end_turn": end}}
+
+    async def dies(*_: object, **__: object) -> None:
+        raise DiedError
+
+    work = {TEXT: "A", "shell": {"command": "true"}}
+    with monkeypatch.context() as patch:
+        patch.setattr(Turns, "_finish", dies)
+        for turn in (plays(work, "x"), plays(reply("A"), "x")):
+            await _dies(program, "--one", *MAIN, script=turn)
+            fake.items[item]["state"] = "queued"
+    script = plays(reply("B"), reply("A", end=True))
+    assert await program.run("--one", *MAIN, script=script) == 0
+    found = [(m["text"], m["interim"], m.get("in_reply_to")) for m in fake.posted()]
+    assert found == [("A", True, None), ("A", False, item), ("B", False, None)]
+
+
+async def test_a_saved_reply_arrives_without_its_files(program: Program) -> None:
+    """The process died in an outage, and the app deleted the file."""
+    fake = program.fake
+    fake.no_files = True
+    item = fake.put("message", {"text": "Hi"})
+    early = delivery.Reply(
+        text="A", key="k", draft="", mark="m", files=["f"], out=True, id=""
+    )
+    folder = Deliveries(program.settings.state / "deliveries")
+    folder.save(Delivery(item, "operator", "B", item=item, before=[early]))
+    assert await program.run("--one", *MAIN, script=lambda *_: "never") == 0
+    found = [(m["text"], m.get("in_reply_to")) for m in fake.posted()]
+    assert found == [(f"A\n\n{NO_FILES}", None), ("B", item)]
+
+
+async def test_a_refused_reply_is_not_lost_when_a_later_one_is_the_answer() -> None:
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Hi"})
+    channel = fake.channel()
+    post = channel.post
+
+    def refuses(text: str, **more: Any) -> Any:
+        if text == "A" and more.get("key") == "a":
+            raise ChannelError("forbidden", "no")
+        return post(text, **more)
+
+    channel.post = refuses  # type: ignore[method-assign]
+    one, two = (
+        delivery.Reply(text=t, key=k, draft="", mark=k, files=[], out=True, id="")
+        for t, k in (("A", "a"), ("B", "b"))
+    )
+    result = Delivery(item, "operator", "", item=item, before=[one, two], reply=two)
+    await Answer(channel, item, splits=True).finish(result)
+    assert sorted(m["text"] for m in fake.posted()) == ["A", "B"]
 
 
 async def test_a_merged_item_has_new_work(program: Program, tmp_path: Path) -> None:

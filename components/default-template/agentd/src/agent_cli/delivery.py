@@ -12,6 +12,11 @@ prompt. It is also the key of the post (``Channel.post``) and of the item
 check: after a crash between the write and the note of it, the text comes again. The
 JSON events have the ID.
 
+A turn that sends a message before its end writes its replies so far (``Reply``) into a
+file of its own. The next attempt of the item reads them, so it sends none of them a
+second time. This file is no record of a result: an older program would take it for the
+end of the turn.
+
 A record goes after the end of the item is on the disk. The file of a long reply stays
 longer, because its reader is another session (``Store.tidy``).
 """
@@ -27,7 +32,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from agent_cli.history import read_json, write_file
 
@@ -45,12 +50,26 @@ _PLAIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
 class Remark(TypedDict):
-    """A text before a tool call, on its way to the chat. ``key`` is the one of its
-    post, and ``draft`` the ID of its draft or empty."""
+    """A text before more work, on its way to the chat. ``key`` is the one of its
+    post, and ``draft`` the ID of its draft or empty. ``hidden``: the model knows that
+    nobody reads it, so it never becomes a part of the answer."""
 
     text: str
     key: str
     draft: str
+    hidden: NotRequired[bool]
+
+
+class Reply(Remark):
+    """A message that the model sent with the tool ``reply``. ``mark`` names its text
+    and the content of its files. ``out``: it goes to the chat before the end of the
+    turn. ``id`` is the one of its message, or empty while nobody knows that it
+    arrived."""
+
+    mark: str
+    files: list[str]
+    out: bool
+    id: str
 
 
 @dataclass(slots=True)
@@ -63,7 +82,8 @@ class Delivery:
     item: with more of them, the item has new work. ``said`` has the texts of the turn
     that are messages of their own, and ``before`` the ones of them that nobody saw
     arrive. ``text_key`` is the key of the draft that the answer can have. ``files`` has
-    the IDs of the files that the answer shows."""
+    the IDs of the files that the answer shows. ``reply`` is the answer when it is a
+    message of ``said``: then it only gets its name as the answer."""
 
     id: str
     place: str | None
@@ -80,10 +100,13 @@ class Delivery:
     before: list[Remark] = field(default_factory=list)
     text_key: str = ""
     files: list[str] = field(default_factory=list)
+    reply: Reply | None = None
 
     @property
     def whole(self) -> str:
         """All that the model wrote in the turn."""
+        if self.reply is not None:
+            return self.said
         return "\n\n".join(t for t in (self.said, self.text) if t)
 
     @property
@@ -103,6 +126,7 @@ class Deliveries:
         self._room = room
         # The records that a full disk refused. This process still knows them.
         self._memory: dict[str, Delivery] = {}
+        self._begun: dict[str, list[Reply]] = {}
 
     def _path(self, ident: str, ending: str) -> Path:
         """An ID can come from outside, so it is only a name here."""
@@ -116,6 +140,25 @@ class Deliveries:
             return self._memory[ident]
         path = self._path(ident, "json")
         return _read(path) if path.exists() else None
+
+    def begun(self, ident: str) -> list[Reply]:
+        """The replies of a turn that did not end."""
+        if ident in self._begun:
+            return self._begun[ident]
+        path = self._path(ident, "replies")
+        found = read_json(path) if path.exists() else None
+        return found if isinstance(found, list) else []
+
+    def save_begun(self, ident: str, replies: list[Reply]) -> None:
+        """Save the replies of a turn that runs. A full disk must not stop it."""
+        data = json.dumps(replies, ensure_ascii=False).encode(errors="surrogatepass")
+        try:
+            write_file(self._path(ident, "replies"), data)
+        except OSError as err:
+            log.warning("cannot save the replies of a turn: %s", err.strerror)
+            self._begun[ident] = replies
+        else:
+            self._begun.pop(ident, None)
 
     def save(self, delivery: Delivery) -> None:
         """Write the record. A full disk must not stop the delivery."""
@@ -151,7 +194,9 @@ class Deliveries:
     def remove(self, ident: str) -> None:
         """The result is at its place, and nothing brings its work back."""
         self._memory.pop(ident, None)
+        self._begun.pop(ident, None)
         try:
+            self._path(ident, "replies").unlink(missing_ok=True)
             self._path(ident, "json").unlink(missing_ok=True)
         except OSError as err:
             log.warning("cannot delete the record of a result: %s", err.strerror)

@@ -964,10 +964,12 @@ class Messages:
     ) -> dict[str, Any]:
         """``PATCH /messages/<id>``: extend or replace the text of a draft,
         and optionally make it final. A trace context replaces the one of
-        the message."""
+        the message. With only ``in_reply_to``, name a final message as the answer."""
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
             raise _bad(msg)
+        if set(body) == {"in_reply_to"} and isinstance(body["in_reply_to"], str):
+            return await self._name_answer(agent_id, ident, body["in_reply_to"])
         # Before the gate: the server of the agent can be slow.
         final = body.get("final") is True and body.get("interim") is not True
         if "view" in body:
@@ -986,6 +988,43 @@ class Messages:
             await self._notices(agent_id, [notice])
             return await self.get(agent_id, ident)
         return self._with_live(agent_id, message)
+
+    async def _name_answer(
+        self, agent_id: str, ident: str, item_id: str
+    ) -> dict[str, Any]:
+        """Make a final message of the turn of ``item_id`` the answer to it. An item has
+        one answer. A repeated call changes nothing."""
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            with transaction(conn):
+                row_id = parse_post(ident)
+                row = None if row_id is None else _row(conn, agent_id, row_id)
+                if row is None:
+                    raise MessageError("not_found", f"no message {ident!r}")
+                if row["in_reply_to"] != item_id:
+                    _refuse_stopped(conn, agent_id, item_id)
+                    if (
+                        row["kind"] != "text"
+                        or row["state"] != "final"
+                        or row["interim"]
+                        or row["in_reply_to"] is not None
+                        or row["started_by"] != item_id
+                        or _has_answer(conn, agent_id, item_id)
+                    ):
+                        msg = f"the message {ident} cannot answer {item_id}"
+                        raise MessageError("conflict", msg)
+                    conn.execute(
+                        "UPDATE machine_messages SET in_reply_to = ?"
+                        " WHERE id = ? AND agent_id = ?",
+                        (item_id, row["id"], agent_id),
+                    )
+                    row = _row(conn, agent_id, row["id"])
+                    assert row is not None  # noqa: S101 - updated above
+                return message_json(conn, row)
+
+        message = await self._run(run)
+        self._changed(agent_id, "posted")
+        return message
 
     async def _patch(  # noqa: PLR0915 - the checks of section 5.7.2
         self,
@@ -1016,6 +1055,11 @@ class Messages:
             msg = "title, pin, choices, notify and to go with final"
             raise _bad(msg)
         interim = _interim(body, final=final)
+        # The agent wrote it before the end of its work, and its answer comes later.
+        early = "in_reply_to" in body
+        if early and (not final or body["in_reply_to"] is not None):
+            msg = "in_reply_to can only become null, with final"
+            raise _bad(msg)
         fields.panel = await _panel(body, allowed=final and not interim)
         fields.view = view
         fields.people = self._named(fields.to)
@@ -1042,11 +1086,12 @@ class Messages:
                     raise MessageError("rate_limited", _pin_limit_text())
                 if interim:
                     _interim_limit(conn, agent_id, now_dt)
+                if interim or early:
                     # The draft began as the answer, and it is none.
                     conn.execute(
-                        "UPDATE machine_messages SET interim = 1, in_reply_to = NULL"
+                        "UPDATE machine_messages SET interim = ?, in_reply_to = NULL"
                         " WHERE id = ? AND agent_id = ?",
-                        (row_id, agent_id),
+                        (interim, row_id, agent_id),
                     )
                 conn.execute(
                     "UPDATE code_chat_posts SET text = ? WHERE id = ? AND agent_id = ?",

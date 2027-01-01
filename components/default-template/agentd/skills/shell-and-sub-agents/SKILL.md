@@ -68,18 +68,36 @@ Never call the shell again and again to look if something is ready. Each look is
 |---|---|
 | a command of up to 270 s | run it in the foreground with a `timeout` that is long enough |
 | two or more such commands | one call: `a > a.log 2>&1 & b > b.log 2>&1 & wait` |
-| a longer command | let its end wake you, and end the turn (below) |
+| a longer command, or one that runs already | let its end wake you, and end the turn (below) |
 | a file or a state, for up to 270 s | one call: `timeout 240 sh -c 'until [ -s FILE ]; do sleep 2; done'` |
 | a program in tmux, for up to 270 s | the program ends with `tmux wait-for -S done1`, and you run `timeout 240 tmux wait-for done1` |
-| a file or a state, for longer | a path unit, a timer or a service of systemd that adds an item (`hagent-cli inbox add`) |
+| a file, a state or a time, for longer | a path unit, a service or a timer of systemd that adds an item (`hagent-cli inbox add`) |
 | an answer of a person | end the turn. The answer starts a new one |
 
+**Nothing wakes you by itself. When you leave something running that matters, set its
+wake-up before you end the turn.** There are three ways:
+
+1. You did not start it yet: put the wake-up behind the command, and run both in the
+   background.
+2. It runs already, for example because it passed its `timeout`: wait for its PID in a second
+   command with `mode: background`.
+3. You wait for a file, a state or a time: use systemd (the table above).
+
 ```sh
-# Run the long job in the background, and wake me at its end
+# 1. Run the long job, and wake me at its end
 tmux new-session -d -s import 'cd /srv/jobs/import && ./import.sh > log.txt 2>&1; hagent-cli inbox add import "Exit status $?. Read /srv/jobs/import/log.txt"'
 ```
 
-This also wakes you after a failure. A job in tmux ends when `agentd.service` or the machine
+```sh
+# 2. Wake me when PID 4711 ends. Its result named the PID and the file after "Status:"
+waitpid -e 4711; hagent-cli inbox add import "PID 4711 ended. Its exit_code is in /srv/agent/.pydantic-ai-harness/shell/JOB/status.json"
+```
+
+`waitpid` does not give the exit status, so the item names the status file. `-e` also accepts a
+process that is gone. A machine from an older image has no `waitpid`: use
+`tail --pid=4711 -f /dev/null` in its place.
+
+Both also wake you after a failure. A command in the background or in tmux ends when `agentd.service` or the machine
 starts again. Use `systemd-run` for a job that must go on.
 
 ## A program that needs a terminal

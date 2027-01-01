@@ -1,5 +1,6 @@
-"""The tools ``attach_file``, with which the model looks at an image or a PDF, and
-``show_file``, which shows a file to the operator in the answer.
+"""The tools ``attach_file``, with which the model looks at an image or a PDF,
+``show_file``, which shows a file to the operator in the answer, and ``reply``, which
+sends a message (``ways``).
 
 The shell gives only text. A file stays in the history until its turn ends, and
 then the history keeps only its name. hagent reserves the budget of a model call
@@ -10,9 +11,11 @@ model that sees no images also gets no old ones.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -98,8 +101,8 @@ def _read(path: Path, limit: int = MAX_FILE) -> bytes:
 
 async def attach_file(ctx: RunContext[Any], path: str) -> list[str | BinaryContent]:
     """Look at an image (PNG, JPEG, GIF, WebP) or a PDF of this machine. Only you see
-    it, until this turn ends. To show a file to the operator, use `show_file`. This tool
-    cannot open a text file: read that in the shell.
+    it, until this turn ends. "How you answer" tells how to show a file to
+    the operator. This tool cannot open a text file: read that in the shell.
 
     Args:
         path: The absolute path of the file, at most 3.5 MB. A smaller file
@@ -128,7 +131,16 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
     Args:
         path: The absolute path of the file, at most 25 MB.
     """
-    turn = ctx.deps
+    _takes_files(ctx.deps, 1)
+    name, real, data = await _load(path)
+    found = await _upload(ctx.deps, name, data)
+    ctx.deps.answer.files.append(str(found["id"]))
+    how = _how(found)
+    return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
+
+
+def _takes_files(turn: Any, count: int) -> None:
+    """Refuse ``count`` more files when the answer does not take them."""
     answer = turn.answer
     if not turn.reply or answer is None or answer.place != "operator":
         msg = (
@@ -137,17 +149,31 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
             " takes no files."
         )
         raise ModelRetry(msg)
-    if len(answer.files) >= MAX_FILES:
-        msg = f"The answer has {MAX_FILES} files already, the limit."
+    if answer.file_count + count > MAX_FILES:
+        msg = f"A message takes {MAX_FILES} files at most."
         raise ModelRetry(msg)
+
+
+def _how(found: Mapping[str, Any]) -> str:
+    """How the chat shows an uploaded file."""
+    return "a picture" if found.get("content_type") in PICTURES else "a download"
+
+
+async def _load(path: str) -> tuple[str, Path, bytes]:
+    """The name, the real path and the content of a file."""
     name = Path(path).name
     real = await asyncio.to_thread(Path(path).resolve)
     data = await asyncio.to_thread(_read, real, MAX_SHOWN)
     if len(data) > MAX_SHOWN:
         msg = f"{name} has more than 25 MB."
         raise ModelRetry(msg)
+    return name, real, data
+
+
+async def _upload(turn: Any, name: str, data: bytes) -> dict[str, Any]:
+    """Store the file for one message. Return its reference."""
     try:
-        found = await asyncio.to_thread(turn.channel.upload, name, data)
+        return dict(await asyncio.to_thread(turn.channel.upload, name, data))
     except ChannelUnavailableError as err:
         log.warning("cannot upload a file: %s", log_cause(err))
         msg = "hagent did not answer. Try it again one time."
@@ -155,9 +181,69 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
     except ChannelError as err:
         msg = f"hagent refused the file: {err}"
         raise ModelRetry(msg) from err
-    answer.files.append(str(found["id"]))
-    how = "a picture" if found.get("content_type") in PICTURES else "a download"
-    return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
+
+
+def mark_of(text: str, files: Sequence[tuple[str, bytes]] = ()) -> str:
+    """What makes two replies the same: the text, and the names and the content of the
+    files."""
+    found = [[name, hashlib.sha256(data).hexdigest()] for name, data in files]
+    return hashlib.sha256(json.dumps([text, found]).encode()).hexdigest()
+
+
+async def reply(
+    ctx: RunContext[Any],
+    text: str,
+    files: list[str] | None = None,
+    *,
+    end_turn: bool,
+) -> str:
+    """Send a message to the person, the room or the program that waits for your answer.
+    They see only what you send with this tool. All plain text that you write is a
+    working remark, and it is hidden by default.
+
+    Args:
+        text: The message, in Markdown, with all that the person needs.
+        files: The absolute paths of files of this machine that the message shows, at
+            most 10 files of 25 MB. The chat shows an image (PNG, JPEG, GIF, WebP) as a
+            picture, and each other file as a download. Only for the operator.
+        end_turn: true: this is your last message, and the turn ends. Call no other tool
+            beside it. false: your work goes on. The operator gets the message now. A
+            room or a program gets all messages of the turn as one text at the end.
+    """
+    turn = ctx.deps
+    answer, text = turn.answer, text.strip()
+    if not turn.reply or answer is None:
+        msg = (
+            "Nobody waits for an answer in this turn. When the operator must know"
+            " something new, use `hagent-cli message post` in the shell. Then call"
+            " `end_silently`."
+        )
+        raise ModelRetry(msg)
+    if not text:
+        msg = "The text is empty. Write the message into `text`."
+        raise ModelRetry(msg)
+    if files:
+        _takes_files(turn, len(files))
+    loaded = [await _load(path) for path in files or ()]
+    mark = mark_of(text, [(name, data) for name, _, data in loaded])
+    known, found, shown = answer.knows(mark), [], ""
+    for name, _, data in loaded if not known else ():
+        file = await _upload(turn, name, data)
+        found.append(str(file["id"]))
+        shown += f" It shows {name} as {_how(file)}."
+    last = ctx.tool_call_id == turn.closing
+    now = await answer.add(text, mark, found, last=last)
+    if last:
+        return f"This is your answer.{shown}"
+    told = "The message is sent." if now else "Your answer starts with this text."
+    if known:
+        told = "You sent this message already, so it does not go out again."
+    if not end_turn:
+        return f"{told}{shown} Go on with the work. Do not send the same text again."
+    return (
+        f"{told}{shown} The turn goes on, because you called another tool too. Look at"
+        " its result. When it changes nothing for the person, call `end_silently`."
+    )
 
 
 def without_files(message: ModelMessage) -> ModelMessage:
