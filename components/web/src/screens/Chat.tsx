@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, createElement } from "react";
 import { chatViewOf } from "../harnesses/registry";
-import { EmptyState, Loading } from "../components/ui";
+import { Loading } from "../components/ui";
 import { useAgentHarness } from "../harnesses/descriptors";
 import { agentQuery } from "../api/queries";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -43,7 +43,11 @@ export function Chat({
   if (!harness && error) return <ErrorMessage error={error} />;
   if (!harness && !settled) return <Loading />;
   if (!ChatView)
-    return <EmptyState>The harness of this agent has no chat view.</EmptyState>;
+    return (
+      <p className="warning-box" role="status">
+        The harness of this agent has no chat view.
+      </p>
+    );
   return (
     <Suspense fallback={<Loading />}>
       {createElement(ChatView, {

@@ -89,8 +89,9 @@ from agent_cli.prompts import (
     prompt,
 )
 from agent_cli.settings import Settings
-from agent_cli.store import InboxFiles
+from agent_cli.store import InboxFiles, Session
 from agent_cli.tools import JOBS
+from agent_cli.turns import Turns
 from agent_cli.worker import Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
@@ -245,7 +246,11 @@ def settings(tmp_path: Path) -> Settings:
 
 @asynccontextmanager
 async def _running(
-    settings: Settings, fake: FakeChannel, model: FakeModel
+    settings: Settings,
+    fake: FakeChannel,
+    model: FakeModel,
+    *,
+    refresh_settings: Callable[[], Settings] | None = None,
 ) -> AsyncIterator[Callable[[str], bool]]:
     """Yield a check: does the agent hold an item?
 
@@ -263,11 +268,16 @@ async def _running(
             fake.dropped(item_id)
 
     channel = fake.channel()
-    agent = TestWorker(
+    inbox = InboxFiles(inbox_folder(settings))
+    turns = Turns(
+        settings,
         channel,
-        main_turns(settings, channel, model.make),
-        InboxFiles(inbox_folder(settings)),
+        model.make,
+        Session(main_folder(settings)),
+        inbox,
+        refresh_settings=refresh_settings,
     )
+    agent = TestWorker(channel, turns, inbox)
     loop = asyncio.get_running_loop()
     threads = ThreadPoolExecutor()
     loop.set_default_executor(threads)
@@ -1139,14 +1149,17 @@ REFUSED_CALL = ModelHTTPError(400, "m", {"error": {"message": "Use /v1/responses
 
 
 @pytest.mark.usefixtures("_rounds")
-@pytest.mark.parametrize("repair", ["model", "effort", "reply"])
+@pytest.mark.parametrize(
+    "repair", ["model", "effort", "reply", "small_model", "max_tokens", "cache"]
+)
 async def test_the_items_wait_after_a_call_that_the_provider_refuses(
     settings: Settings, repair: str
 ) -> None:
     fake = FakeChannel()
     model = FakeModel(lambda *_: REFUSED_CALL)
     wakes = [fake.put("peer", {"text": f"{n}"}) for n in range(10)]
-    async with _running(settings, fake, model):
+    current = settings
+    async with _running(settings, fake, model, refresh_settings=lambda: current):
         await _until(lambda: all(_leases(fake, i).count(600) > 2 for i in wakes))
         # One item found the cause: with the same call again, and with no prompt.
         # Nothing goes to the chat.
@@ -1164,6 +1177,12 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
             fake.facts["chat_model"]["key"] = "openai/gpt-5.2"
         elif repair == "effort":
             fake.facts["chat_model"]["reasoning_effort"] = "low"
+        elif repair == "small_model":
+            current = replace(current, small_model="openai/small")
+        elif repair == "max_tokens":
+            current = replace(current, max_tokens=2048)
+        elif repair == "cache":
+            current = replace(current, cache="off")
         else:
             # For example a new key: the agent does not see this change.
             model.script = lambda messages, _info: (

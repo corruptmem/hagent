@@ -1,0 +1,2 @@
+- Template settings apply from the next message. The Settings panel shows the chosen value while it saves and confirms a successful save.
+- The message box names the default model and effort and uses one height for its controls.

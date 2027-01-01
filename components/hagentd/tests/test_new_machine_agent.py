@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from aiohttp import ClientSession
 from hagent_app.agents import AgentDefinition
+from hagent_app.agents.api import AgentsApi
 from hagent_app.agents.component import DefinitionChecker
 from hagent_app.agents.definition import fill_new_agent
 from hagent_app.agents.models import DefinitionInvalidError
@@ -79,6 +80,8 @@ async def api(env: Env) -> AsyncIterator[Api]:
         assert env.machine.images is not None
         env.machine.images.fetcher = files.fetcher()
         env.machine.default_image = lambda: files.address
+        agents_api = AgentsApi(lambda: service)
+        http.add_routes(agents_api.routes())
         http.add_routes(env.machine.routes())
         http.add_routes(env.machine.new_agent_api(cast("Any", agents)).routes())
         await http.start(cast("AppContext", None))

@@ -2,10 +2,12 @@
  * The settings of the template of a machine agent (TASK-297.1): what the image of
  * the agent offers. A pick saves at once. A text and a number have a Save button.
  */
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { machineChatKeys } from "../../../api/machineChat";
 import type { ImageManifest, TemplateSetting } from "../../../api/machineNew";
 import { agentQuery } from "../../../api/queries";
-import type { Agent } from "../../../api/types";
+import type { Agent, TemplateValue } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { EmptyState, Icon, Loading } from "../../../components/ui";
@@ -33,6 +35,12 @@ export default function SettingsPanel({ agentId }: PanelProps) {
   const agent = useQuery(agentQuery(agentId));
   const image = useQuery(imageQuery(agentId));
   const saving = useSave(agentId);
+  const client = useQueryClient();
+  const refreshOptions = () => {
+    void client.invalidateQueries({
+      queryKey: machineChatKeys.options(agentId),
+    });
+  };
   const error = agent.error ?? image.error;
   if (!agent.data || !image.data)
     return error ? <ErrorMessage error={error} /> : <Loading />;
@@ -51,6 +59,7 @@ export default function SettingsPanel({ agentId }: PanelProps) {
               agent={agent.data}
               manifest={manifest}
               setting={setting}
+              onSaved={refreshOptions}
               saving={saving}
             />
           ) : (
@@ -59,6 +68,7 @@ export default function SettingsPanel({ agentId }: PanelProps) {
               agent={agent.data}
               manifest={manifest}
               setting={setting}
+              onSaved={refreshOptions}
             />
           ),
         )}
@@ -71,6 +81,7 @@ interface RowProps<S extends TemplateSetting = TemplateSetting> {
   agent: Agent;
   manifest: ImageManifest;
   setting: S;
+  onSaved: () => void;
 }
 
 function PickRow({
@@ -78,18 +89,23 @@ function PickRow({
   manifest,
   setting,
   saving,
+  onSaved,
 }: RowProps<Parameters<typeof PickControl>[0]["setting"]> & {
   saving: Saving;
 }) {
-  const value = valueOf(
-    setting,
-    agent.definition.machine.template ?? NO_CHOICES,
+  const [pick, setPick] = useState<{ value: TemplateValue } | "saved" | null>(
+    null,
   );
+  const pending = pick !== null && pick !== "saved";
+  const value = pending
+    ? pick.value
+    : valueOf(setting, agent.definition.machine.template ?? NO_CHOICES);
   return (
     <SettingRow
       setting={setting}
       note={settingNote(setting, value)}
-      busy={saving.busy === setting.key}
+      busy={pending}
+      status={pending ? "Saving…" : pick === "saved" ? "Saved" : ""}
     >
       {(ids) => (
         <PickControl
@@ -98,10 +114,16 @@ function PickRow({
           value={value}
           disabled={saving.busy !== null}
           onPick={(next) => {
-            void saving.save(
-              setting.key,
-              changeChoices(manifest, (c) => withValue(c, setting.key, next)),
-            );
+            setPick({ value: next });
+            void saving
+              .save(
+                setting.key,
+                changeChoices(manifest, (c) => withValue(c, setting.key, next)),
+              )
+              .then((ok) => {
+                setPick(ok ? "saved" : null);
+                if (ok) onSaved();
+              });
           }}
         />
       )}
@@ -109,7 +131,7 @@ function PickRow({
   );
 }
 
-function TypeRow({ agent, manifest, setting }: RowProps) {
+function TypeRow({ agent, manifest, setting, onSaved }: RowProps) {
   // "" is no choice: the field shows the default as its placeholder.
   const field = useFieldDraft(
     agent,
@@ -122,6 +144,7 @@ function TypeRow({ agent, manifest, setting }: RowProps) {
       changeChoices(manifest, (c) =>
         withValue(c, setting.key, typedValue(setting, text)),
       )(d),
+    onSaved,
   );
   const problem = numberProblem(setting, field.text);
   return (

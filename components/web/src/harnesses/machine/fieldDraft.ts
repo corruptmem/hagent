@@ -69,6 +69,7 @@ export function useFieldDraft(
   name: string,
   read: (definition: AgentDefinition) => string,
   write: (definition: AgentDefinition, text: string) => AgentDefinition,
+  onSaved?: () => void,
 ) {
   const client = useQueryClient();
   const key = `${agent.id} ${name}`;
@@ -94,6 +95,7 @@ export function useFieldDraft(
         draft: more ? { text: now.text, base } : null,
         save: more ? "none" : "done",
       });
+      onSaved?.();
       await client.invalidateQueries({ queryKey: keys.agents });
     } catch (err) {
       put(key, {

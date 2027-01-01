@@ -5,17 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
-from pathlib import Path
 
 from pydantic_ai.models import Model
 
 from agent_cli.args import STDOUT, Options
 from agent_cli.channel import Channel
 from agent_cli.controls import Controls
-from agent_cli.options import choices
 from agent_cli.record import READER_SECONDS
 from agent_cli.settings import Settings
 from agent_cli.spending import set_limit
@@ -25,15 +22,11 @@ from agent_cli.terminal import Front, InputError, Prompt, Stop, parse_line
 from agent_cli.turns import Turns
 from agent_cli.worker import Worker
 
-log = logging.getLogger(__name__)
-
 WORKED, FAILED, REFUSED = 0, 1, 2
 # At the end: the time of the reader of stdout for the last events.
 CLOSE_SECONDS = 5.0
 # The lines for stdout that can wait while a wrong line of stdin adds one more.
 MAX_UNREAD = 100
-# The time between two looks at the settings that the operator chose.
-SETTINGS_SECONDS = 5.0
 
 Lines = AsyncIterator[str | InputError]
 
@@ -76,6 +69,7 @@ async def run(  # noqa: PLR0913 - the parts of the process
     models: Callable[[str], Model],
     front: Front,
     *,
+    refresh_settings: Callable[[], Settings] | None = None,
     lines: Lines | None = None,
     traceparent: str | None = None,
     status: Status | None = None,
@@ -103,6 +97,14 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 }
             )
             own = settings_for(settings, options)
+
+            def current() -> Settings:
+                return (
+                    own
+                    if refresh_settings is None
+                    else settings_for(refresh_settings(), options)
+                )
+
             turns = Turns(
                 own,
                 channel,
@@ -111,6 +113,7 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 inbox,
                 front=front,
                 default_reply=options.default_reply,
+                refresh_settings=current,
             )
             worker = Worker(
                 channel,
@@ -119,7 +122,9 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 one=options.one,
                 status=status,
                 # Only the agent of the operator has the message box.
-                controls=Controls(channel, own)
+                controls=Controls(
+                    channel, own, refresh_settings=current if refresh_settings else None
+                )
                 if options.inbox == DEFAULT_INBOX and not options.one
                 else None,
             )
@@ -128,7 +133,6 @@ async def run(  # noqa: PLR0913 - the parts of the process
                 turns,
                 options,
                 front,
-                settings.metadata,
                 lines=lines,
                 traceparent=traceparent,
             )
@@ -144,7 +148,6 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
     turns: Turns,
     options: Options,
     front: Front,
-    metadata: Path,
     *,
     lines: Lines | None,
     traceparent: str | None,
@@ -169,9 +172,6 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
         front.watch(gone)
     done = asyncio.create_task(worker.done.wait())
     tasks = [t for t in (feed, work, done) if t is not None]
-    if options.inbox == DEFAULT_INBOX:
-        # ``agentd`` starts the main session again, with the new settings.
-        tasks.append(asyncio.create_task(_end_for_new_settings(metadata, worker)))
     try:
         await asyncio.wait((work, done), return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -183,22 +183,6 @@ async def _serve(  # noqa: PLR0913 - the parts of the process
     if front.gone and options.default_reply == STDOUT:
         return FAILED
     return FAILED if options.one and turns.failure is not None else WORKED
-
-
-async def _end_for_new_settings(metadata: Path, worker: Worker) -> None:
-    """End the program between two turns when the operator chose other settings. The
-    skills need no new start: each run reads them."""
-    first = await asyncio.to_thread(choices, metadata)
-    before = first
-    while True:
-        await asyncio.sleep(SETTINGS_SECONDS)
-        now = await asyncio.to_thread(choices, metadata)
-        # Two looks: the app can replace its files at the moment of one.
-        if now.settings == before.settings != first.settings and worker.idle:
-            log.info("the operator chose other settings: the program starts again")
-            worker.done.set()
-            return
-        before = now
 
 
 async def _feed(

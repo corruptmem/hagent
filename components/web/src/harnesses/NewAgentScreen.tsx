@@ -2,13 +2,7 @@ import { Link, Navigate } from "@tanstack/react-router";
 import { createElement, Suspense } from "react";
 import type { HarnessList } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
-import {
-  EmptyState,
-  Icon,
-  Loading,
-  PageHeader,
-  PagePending,
-} from "../components/ui";
+import { Icon, Loading, PageHeader, PagePending } from "../components/ui";
 import { AGENTS_TEXT, NEW_AGENT_TEXT } from "../help";
 import {
   findHarness,
@@ -30,7 +24,9 @@ export function NewDefaultAgent() {
     return (
       <section>
         <PageHeader title="New agent" />
-        <EmptyState>{AGENTS_TEXT.noKind}</EmptyState>
+        <p className="warning-box" role="status">
+          {AGENTS_TEXT.noKind}
+        </p>
       </section>
     );
   return (
@@ -79,11 +75,17 @@ export function NewAgentScreen({ kind }: { kind: string }) {
   const screen = newAgentScreen(kind);
   const intro = newAgentIntro(kind);
   const body = !harness ? (
-    <EmptyState>No harness has this kind.</EmptyState>
+    <p className="warning-box" role="status">
+      No harness has this kind.
+    </p>
   ) : !harness.available ? (
-    <EmptyState>{harness.unavailable_reason}</EmptyState>
+    <p className="warning-box" role="status">
+      {harness.unavailable_reason}
+    </p>
   ) : !screen ? (
-    <EmptyState>This kind has no creation screen.</EmptyState>
+    <p className="warning-box" role="status">
+      This kind has no creation screen.
+    </p>
   ) : (
     <Suspense fallback={<PagePending />}>
       {createElement(screen, { kind })}

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import io
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -11,16 +9,15 @@ from typing import Any
 
 import pytest
 from fake_channel import FakeChannel
+from folders import inbox_folder, main_folder
 from manifest import manifest
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo
-from test_agent import FakeModel, Reply, _do, _metadata, settings
+from test_agent import FakeModel, _do, _metadata, settings
 
-from agent_cli import app
-from agent_cli.args import parse
-from agent_cli.options import Choices, choices, settings_of
+from agent_cli.channel import Item
+from agent_cli.options import Choices, TemplateSettings, choices, settings_of
 from agent_cli.settings import INSTRUCTIONS, SKILLS, Settings
-from agent_cli.terminal import Front
+from agent_cli.store import InboxFiles, Session
+from agent_cli.turns import Turns
 
 __all__ = ["settings"]
 BUILT_IN = sorted(file.parent.name for file in SKILLS.glob("*/SKILL.md"))
@@ -128,39 +125,43 @@ def test_without_a_good_file_all_defaults_apply(
     assert found == Settings(metadata=tmp_path)
 
 
-async def test_the_program_starts_again_for_new_settings_and_not_in_a_turn(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
+async def test_the_next_message_uses_the_new_settings_in_the_same_process(
+    settings: Settings,
 ) -> None:
-    monkeypatch.setattr(app, "SETTINGS_SECONDS", 0.01)
     fake = FakeChannel()
-    _choose(settings.metadata, skills={"systemd-services": False})
-    go = asyncio.Event()
-    started = asyncio.Event()
-
-    def script(_messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        started.set()
-        return "Done." if go.is_set() else {"shell": {"command": "sleep 0.1"}}
-
-    model = FakeModel(script)
-    options = parse(["--session", "main", "--inbox", "default", "--no-tty"])
-    item = fake.put("message", {"text": "Hi."})
-    front = Front(io.StringIO())
-    running = asyncio.create_task(
-        app.run(options, settings, fake.channel(), model.make, front)
+    chosen = TemplateSettings({"AGENTD_METADATA": str(settings.metadata)})
+    channel = fake.channel()
+    model = FakeModel(lambda *_: "Done.")
+    turns = Turns(
+        settings,
+        channel,
+        model.make,
+        Session(main_folder(settings)),
+        InboxFiles(inbox_folder(settings)),
+        refresh_settings=lambda: replace(settings, model=chosen().model),
     )
-    try:
-        await asyncio.wait_for(started.wait(), 10)
-        # A choice of a skill needs no new start.
-        _choose(settings.metadata, skills={"systemd-services": True})
-        await asyncio.sleep(0.2)
-        _choose(settings.metadata, settings={"AGENTD_MAX_TOKENS": 2048})
-        await asyncio.sleep(0.3)
-        assert not running.done()
-        go.set()
-        assert await asyncio.wait_for(running, 20) == app.WORKED
-        assert fake.state(item) == "acked"
-    finally:
-        running.cancel()
+    scheduled = ["openai/first", "openai/second", "openai/third"]
+    for key in scheduled:
+        _choose(settings.metadata, settings={"AGENTD_MODEL": key})
+        ident = fake.put(
+            "message", {"text": "Hi", "options": {"agentd_model": "default"}}
+        )
+        await turns.chat(Item.of(fake.items[ident], channel), reply=True)
+    assert model.keys == scheduled
+    assert [message["text"] for message in fake.posted()] == ["Done."] * len(scheduled)
+
+
+def test_an_unreadable_file_keeps_the_last_settings(tmp_path: Path) -> None:
+    load = TemplateSettings({"AGENTD_METADATA": str(tmp_path)})
+    _choose(tmp_path, settings={"AGENTD_MODEL": "openai/chosen"})
+    assert load().model == "openai/chosen"
+    path = tmp_path / "template.json"
+    path.write_text('{"settings":')
+    assert load().model == "openai/chosen"
+    path.unlink()
+    assert load().model == "openai/chosen"
+    _choose(tmp_path, settings={})
+    assert load().model == ""
 
 
 # ------------------------------------------------------------- the skills

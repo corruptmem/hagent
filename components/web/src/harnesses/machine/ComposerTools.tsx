@@ -343,7 +343,12 @@ function OptionMenu({
     items[next]?.focus();
   };
 
-  const name = `${option.label}: ${current?.label ?? value}`;
+  const label = current?.label ?? value;
+  const name = `${option.label}: ${label}`;
+  const defaultName =
+    current?.value === "default"
+      ? /^Default \((.+)\)$/.exec(label)?.[1]
+      : undefined;
   return (
     <>
       <button
@@ -365,8 +370,10 @@ function OptionMenu({
           show();
         }}
       >
-        <span className="machine-option-label">{option.label}</span>
-        <span className="machine-option-value">{current?.label ?? value}</span>
+        <span className="machine-option-label">
+          {defaultName ? "Default" : option.label}
+        </span>
+        <span className="machine-option-value">{defaultName ?? label}</span>
         <Icon name="down" size={12} />
       </button>
       {place
