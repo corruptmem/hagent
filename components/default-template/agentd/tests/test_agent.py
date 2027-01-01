@@ -51,8 +51,9 @@ from pydantic_ai_harness.compaction import pin
 
 from agent_cli import __main__ as program
 from agent_cli import answer, metadata, telemetry, worker
+from agent_cli.answer import NO_FILES
 from agent_cli.args import parse
-from agent_cli.channel import ChannelError
+from agent_cli.channel import Channel, ChannelError
 from agent_cli.history import (
     NO_HISTORY,
     NO_REASONING,
@@ -163,7 +164,8 @@ class FakeModel:
             for index, (name, args) in enumerate(calls):
                 yield {
                     index: DeltaToolCall(
-                        name=name,
+                        # "tool#2" is a second call of the same tool.
+                        name=name.partition("#")[0],
                         json_args=json.dumps(args),
                         tool_call_id=f"call-{len(self.seen)}-{index}",
                     )
@@ -631,7 +633,7 @@ async def test_the_answer_shows_a_file_in_one_message(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is None:
             return {"show_file": {"path": str(picture)}}
-        return "Here is the plot."
+        return "x" * 64_000 if gone else "Here is the plot."
 
     fake = FakeChannel(lost_posts=1, no_files=gone)
     await _do(settings, fake, script, fake.put("message", {"text": "Show the plot"}))
@@ -639,10 +641,35 @@ async def test_the_answer_shows_a_file_in_one_message(
     assert fake.files[ident] == b"picture"
     (answer,) = fake.posted()
     if gone:
-        assert answer["text"].startswith("Here is the plot.\n\n[The files")
+        assert answer["text"].endswith(NO_FILES)
+        assert len(answer["text"]) <= 64_000
         assert "attachments" not in answer
     else:
         assert (answer["text"], answer["attachments"]) == ("Here is the plot.", [ident])
+
+
+async def test_parallel_files_keep_their_order_and_their_limit(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-315. The app refuses a message with more than ten files."""
+    calls: dict[str, Any] = {}
+    for n in range(11):
+        (tmp_path / f"{n}.png").write_bytes(str(n).encode())
+        calls[f"show_file#{n}"] = {"path": str(tmp_path / f"{n}.png")}
+    upload = Channel.upload
+
+    def slow_first(self: Channel, name: str, content: bytes) -> dict[str, Any]:
+        if name == "0.png":
+            time.sleep(0.2)
+        return upload(self, name, content)
+
+    monkeypatch.setattr(Channel, "upload", slow_first)
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Show them"})
+    await _do(settings, fake, lambda m, _: calls if len(m) == 1 else "All.", item)
+    (answer,) = fake.posted()
+    shown = [fake.files[ident] for ident in answer["attachments"]]
+    assert shown == [str(n).encode() for n in range(10)]
 
 
 async def test_a_ready_answer_waits_for_the_channel(settings: Settings) -> None:

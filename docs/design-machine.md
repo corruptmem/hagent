@@ -2773,10 +2773,12 @@ File reference:
 - `name` is 1 to 255 characters. The app removes each path part (`/`,
   `\`) and each control character. The name is text of its author: an
   agent name is model text.
-- `content_type` is the type of the picture when the first bytes of the file are those
-  of a PNG, JPEG, GIF or WebP file (TASK-315). Else it is the type that the uploader
+- `content_type` is the type of the picture when the file is a complete PNG, JPEG, GIF or
+  WebP file with at most 50 megapixels (TASK-315, `pictures.py`). The app reads the
+  structure and the size in the header, and decodes no pixel. Else it is the type that the uploader
   gave, and the app checks only its form (`type/subtype`). Without a type, or with the
-  false type of one of these pictures, it is `application/octet-stream`.
+  false type of one of these pictures, it is `application/octet-stream`. A file from before
+  TASK-315 keeps the type of its uploader.
 
 The message field `attachments` holds 0 to 10 file references. An
 operator message (`message` item, section 5.7.6) and an agent message

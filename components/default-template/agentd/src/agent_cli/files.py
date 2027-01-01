@@ -102,7 +102,8 @@ async def attach_file(ctx: RunContext[Any], path: str) -> list[str | BinaryConte
 async def show_file(ctx: RunContext[Any], path: str) -> str:
     """Show a file of this machine to the operator, in your answer of this turn. The
     chat shows an image (PNG, JPEG, GIF, WebP) as a picture below the text of the
-    answer, and each other file as a download. Then end the turn with that text.
+    answer, and each other file as a download, also a
+    damaged image or one with more than 50 megapixels. Then end the turn with that text.
 
     Args:
         path: The absolute path of the file, at most 25 MB.
@@ -120,7 +121,8 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
         msg = f"The answer has {MAX_FILES} files already, the limit."
         raise ModelRetry(msg)
     name = Path(path).name
-    data = await asyncio.to_thread(_read, Path(path), MAX_SHOWN)
+    real = await asyncio.to_thread(Path(path).resolve)
+    data = await asyncio.to_thread(_read, real, MAX_SHOWN)
     if len(data) > MAX_SHOWN:
         msg = f"{name} has more than 25 MB."
         raise ModelRetry(msg)
@@ -135,7 +137,7 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
         raise ModelRetry(msg) from err
     answer.files.append(str(found["id"]))
     how = "a picture" if found.get("content_type") in PICTURES else "a download"
-    return f"Your answer will have {name} as {how}. Now write the answer."
+    return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
 
 
 def without_files(message: ModelMessage) -> ModelMessage:

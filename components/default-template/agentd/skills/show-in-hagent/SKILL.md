@@ -51,8 +51,9 @@ documents. Ask for the host first when your allowlist does not have it.
 
 You do not see the screen of the operator. So say "shown" only after a check:
 
-- A picture: look at the file one time with `attach_file` when you made it yourself. Then
-  the result of `show_file` must say `a picture`. For a post, `message get` must list the
+- A picture: look at the file one time with `attach_file`, except when the operator sent
+  it. Then the result of `show_file` must say `a picture`. This says that the answer will
+  have a complete picture, and not that somebody saw it. For a post, `message get` must list the
   file with a `content_type` of a picture.
 - A page: `curl` gets it in your machine, and `port list` shows the port as `active`.
 - A link: `header list-links` shows the state `active`.

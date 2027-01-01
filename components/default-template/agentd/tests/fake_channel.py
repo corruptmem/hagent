@@ -384,6 +384,8 @@ class FakeChannel:
     def _patch(self, message: dict[str, Any], body: Any) -> httpx2.Response:
         if message["state"] != "draft":
             return _error(409, "conflict")
+        if self.no_files and body.get("attachments"):
+            return _error(400, "bad_request")
         if "append" in body:
             message["text"] += body["append"]
         message.update({k: v for k, v in body.items() if k not in {"append", "final"}})

@@ -23,7 +23,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, TypeIs
 
-from pydantic_ai import Agent, RunContext, StructuredDict, capture_run_messages
+from pydantic_ai import Agent, RunContext, StructuredDict, Tool, capture_run_messages
 from pydantic_ai.exceptions import ModelHTTPError, UserError
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -202,7 +202,8 @@ def build_agent() -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
-        tools=[attach_file, show_file],
+        # One file after the other: the answer keeps their order and their limit.
+        tools=[attach_file, Tool(show_file, sequential=True)],
         retries=2,
         capabilities=[SHELL, Steps(), EmptyEnd()],
     )

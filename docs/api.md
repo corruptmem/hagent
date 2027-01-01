@@ -2501,8 +2501,9 @@ download, with `Content-Disposition: attachment`,
 sandbox`. An `img` element can show it. A file of another agent is 404 `not_found`.
 
 `content_type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp` only when the
-first bytes of the file say so. The type of the uploader counts for each other file. So a
+file is a complete picture of this type with at most 50 megapixels. The type of the uploader counts for each other file. So a
 client can show these four types as a picture, and must offer the others as a download.
+A file from before TASK-315 keeps the type of its uploader.
 
 Errors: 400 `bad_request`; 413 `too_large` (the file is larger than
 `machine.file_mib`, or the files of the agent or of the installation

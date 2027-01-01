@@ -21,12 +21,14 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import struct
 import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
+from zlib import compress, crc32
 
 import aiohttp
 import pytest
@@ -1316,10 +1318,48 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
     assert _contents(files) == set()
 
 
+def _png(width: int, height: int) -> bytes:
+    def part(name: bytes, data: bytes) -> bytes:
+        body = name + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", crc32(body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    pixels = compress(b"\0\0\0" * 2)
+    parts = part(b"IHDR", header) + part(b"IDAT", pixels) + part(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + parts
+
+
+# Pictures of 2 by 2 pixels that Pillow wrote.
+_JPEG = bytes.fromhex(
+    "ffd8ffe000104a46494600010100000100010000ffdb004300ffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffdb004301ffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffc00011080002000203011100021101031101ffc40014000100000000000000"
+    "000000000000000003ffc40014100100000000000000000000000000000000ffc40014010100"
+    "000000000000000000000000000000ffc40014110100000000000000000000000000000000ff"
+    "da000c03010002110311003f00307fffd9"
+)
+_GIF = bytes.fromhex(
+    "474946383761020002008000000000000000002c0000000002000200000806000108041010003b"
+)
+_WEBP = bytes.fromhex(
+    "52494646240000005745425056503820180000003001009d012a020002000cc0ce25a4000370"
+    "00feec670000"
+)
+
+
 @pytest.mark.parametrize(
     ("content", "given", "kind"),
     [
-        (b"\x89PNG\r\n\x1a\nrest", None, "image/png"),
+        (_png(2, 2), None, "image/png"),
+        (_png(2, 2)[:-9], "image/png", "application/octet-stream"),
+        # 1 GiB of memory in the browser, in a file of some bytes.
+        (_png(16384, 16384), None, "application/octet-stream"),
+        (_JPEG, None, "image/jpeg"),
+        (_GIF, None, "image/gif"),
+        (b"GIF89a", "image/gif", "application/octet-stream"),
+        (_WEBP, None, "image/webp"),
         (b"<script>alert(1)</script>", "image/png", "application/octet-stream"),
         (b"<svg onload='alert(1)'/>", "image/svg+xml", "image/svg+xml"),
     ],

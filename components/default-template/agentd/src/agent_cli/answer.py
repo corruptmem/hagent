@@ -284,6 +284,7 @@ class Answer:
                 raise
             # The app deletes a file that waited too long. The text must arrive.
             log.warning("the app refused the files: %s", log_cause(err))
+            text = _cut(text, self.limit - len(NO_FILES) - 2)
             await self._put(f"{text}\n\n{NO_FILES}", result.key, [])
 
     async def _put(self, text: str, key: str, files: list[str]) -> None:
