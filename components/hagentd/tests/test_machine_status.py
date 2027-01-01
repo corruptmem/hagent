@@ -292,7 +292,7 @@ async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
     rows = [
         row(2, 1, "supervisor"),
         row(3, 2, "custom\0--primary"),
-        row(4, 3, "sh\0-c\0# Gather\x1b data\nsleep 100"),
+        row(4, 3, "sh\0-c\0limit() {\n  ulimit\n}"),
         row(6, 1, "detached"),
         row(7, 1, "web", "views@1"),
         row(8, 1, "log", "system@2"),
@@ -327,8 +327,11 @@ async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
     )
     rows[2]["ticks"] = 150
     rows.extend(row(n, 1, "system", "system@2") for n in range(10, 32))
-    rows.append(row(33, 4, "sleep 100"))
-    rows.append(row(34, 2, "newest"))
+    rows += [
+        row(33, 4, "sh\0-c\0# Gather\x1b data\nsleep 100"),
+        row(34, 2, "sh\0-c\0limit() {\n  ulimit\n}"),
+        row(35, 34, "newest"),
+    ]
     snapshot()
     _, body = await env.get("state")
     groups = body["processes"]["groups"]
@@ -338,6 +341,7 @@ async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
     assert set(jobs) == {4, 6, 34} and not jobs[6]["stoppable"]
     assert jobs[4]["memory"] == 8192 and jobs[4]["title"] == "Gather  data"
     assert jobs[4]["cpu"] == 0.75
+    assert jobs[34]["title"] == "newest"
     assert groups["services"][0]["description"] == "Graphs  daily"
     assert [(s["title"], s["ports"]) for s in groups["services"]] == [
         ("views@1.service", [8080])
