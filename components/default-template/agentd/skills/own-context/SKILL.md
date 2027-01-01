@@ -23,9 +23,11 @@ Each call ends with a block `<meter>`. Your program writes it.
 | `now` | the time. Look here and not at old messages |
 | `cost today` | what you spent of the daily budget. At the limit, all model calls stop |
 | `cost of this turn` | look here before you begin another large step |
-| `messages` | the size of your history. This is the part that you can change |
+| `messages` | the size of your history. This is the part that you can change. An image or a PDF page counts with a rough number |
+| `cost of the messages in each call` | what you pay for `messages` in the next call. After a pause, the cache is empty and the higher number counts |
 | `last call` | the input of the last call, and how much of it the provider had in its **cache** |
-| `context window` | the most that the model can take |
+| `context window` | the most that the model can take, and how much of it is used. The room for your answer counts too |
+| `warning` | your context is too large or too expensive. Do what it says |
 | `context edit` | what happened with your last edit. The line comes one time |
 
 Cached input costs about a tenth of the price. The cache works from the start of the context
@@ -34,7 +36,14 @@ that comes after the first changed message**. After that, each call is cheaper.
 
 ## When to make it smaller
 
-Do it:
+Nobody does it for you. Your program never makes your context shorter: it only warns you.
+
+| Warning | Do |
+|---|---|
+| more than 40,000 tokens of messages, or 70 % of the window | make it smaller when this task ends |
+| more than 100,000 tokens, 85 % of the window, or 25 % of the budget of a day for one call | make it smaller now, before all other work |
+
+Also do it:
 
 - before a new long task, when the old one is done and its details do not matter;
 - when large results of tools are old: you used them, or you can get them again;
@@ -48,8 +57,22 @@ When the operator asks for it, do it at each size. Else do not do it:
   is cheaper than one near the start;
 - to hide a mistake, or a word of the operator.
 
-Your program also shortens the oldest part by itself at a limit. But it does not know what is
-important, and you do.
+## When a call fails
+
+A call that is too long for the model fails, and so does one that the provider blocks. Then
+your program helps you one time:
+
+1. You get your context without the newest message and without some of the newest results of
+   tools. A short text in the place of each one has the path of the file with all of it. A
+   note tells what happened.
+2. Make your context smaller at once, to less than the size in the note. Read such a file
+   only in parts.
+3. When a call is refused again for its content and your context is not clearly smaller, your
+   program starts a **new, empty context**. It has the item that you work on and the path of
+   the old context. List it with `agent-cli context PATH`. Look at the end of `turn.jsonl`
+   first, and do no work a second time.
+
+When an item also fails in the new context, it ends as failed, and the operator reads it.
 
 ## Write notes first
 
@@ -104,8 +127,8 @@ before the prompt of a later turn: `jq 'del(.[2:30])'`. Look at `agent-cli conte
 messages 2 and 30 must both be a `user-prompt`.
 
 Messages that come after your draft stay. But a draft is too old when the context changed in
-another way since then, for example when your program shortened it. Then it is refused. Start
-again from `$AGENTD_CONTEXT`.
+another way since then, for example after another edit. Then it is refused. Start again from
+`$AGENTD_CONTEXT`.
 
 What must stay:
 

@@ -236,6 +236,8 @@ async def test_a_spent_budget_refuses_with_402_before_the_provider(
     assert headers["x-should-retry"] == "false"
     error = json.loads(raw)["error"]
     assert (error["type"], error["code"]) == ("insufficient_quota", "budget_spent")
+    # No day can pay it.
+    assert error["exceeds_daily_budget"] is True
     assert env.upstream.seen == []
     assert await env.providers.reservations() == 0
 

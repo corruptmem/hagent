@@ -47,6 +47,9 @@ PAYMENT_REQUIRED = 402
 # The start of the message of an HTTP 402 of the app. Each other 402 comes
 # from the provider: its account has no credit.
 BUDGET_SPENT = "daily budget of "
+# The flag of the app in the error: the call needs more than the whole budget of a day,
+# also with the smallest output that the app can give. An older app has no flag.
+ABOVE_DAY = "exceeds_daily_budget"
 # The code of the same cause in a row of ``allowed_models`` (``GET /self``).
 BUDGET_CODE = "budget_spent"
 # The start of the message that the channel sends in place of an HTTP 401 or
@@ -143,6 +146,16 @@ def budget_spent(err: BaseException) -> bool:
     )
 
 
+def above_budget(err: BaseException | None) -> bool:
+    """True when the app refused the call and no day can pay it. A budget that is only
+    spent today is another case."""
+    return (
+        isinstance(err, ModelHTTPError)
+        and budget_spent(err)
+        and _error(err).get(ABOVE_DAY) is True
+    )
+
+
 def call_refused(err: BaseException) -> bool:
     """True when the same model call fails again: for example HTTP 400, 401,
     403 or 404, or a provider account with no credit or quota. Not a spent
@@ -158,12 +171,31 @@ def call_refused(err: BaseException) -> bool:
     )
 
 
-def error_text(err: ModelHTTPError) -> str:
-    """The message of the provider or the channel, or an empty text."""
+def _error(err: ModelHTTPError) -> Mapping[str, Any]:
+    """The error of the provider or the channel, also in the shape of Anthropic."""
     body = err.body
     inner = body.get("error", body) if isinstance(body, Mapping) else None
-    text = inner.get("message") if isinstance(inner, Mapping) else None
-    return str(text or "")
+    return inner if isinstance(inner, Mapping) else {}
+
+
+def error_text(err: ModelHTTPError) -> str:
+    """The message of the provider or the channel, or an empty text."""
+    return str(_error(err).get("message") or "")
+
+
+def call_cause(err: ModelHTTPError) -> str:
+    """Why the call failed, in words of this program or of the app. Never the text of a
+    provider: it can quote the prompt."""
+    text = error_text(err)
+    if budget_spent(err) or text.startswith(KEY_REFUSED):
+        return text[:300]
+    if err.status_code in {401, 403}:
+        return "the model provider refuses the key or the account"
+    if err.status_code == 429:  # noqa: PLR2004 - a status of HTTP
+        return "the rate limit of the model provider is reached"
+    if err.status_code >= 500:  # noqa: PLR2004 - a status of HTTP
+        return "the model provider has a fault"
+    return "the model provider refuses the call"
 
 
 async def _send_trace(request: httpx2.Request) -> None:

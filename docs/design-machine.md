@@ -381,10 +381,10 @@ read it without the download of the image.
    {"name": "systemd-services", "title": "Services",
     "description": "Runs a program as a service.", "default": true}],
  "settings": [
-   {"key": "AGENTD_HISTORY_TOKENS", "type": "choice", "label": "Length of the history",
-    "help": "How much of the chat the model reads.", "default": "60000",
-    "choices": [{"value": "20000", "label": "Short", "hint": "Costs less"},
-                {"value": "60000", "label": "Normal", "hint": ""}]},
+   {"key": "ANSWERS", "type": "choice", "label": "Length of the answers",
+    "help": "How much the agent writes.", "default": "normal",
+    "choices": [{"value": "short", "label": "Short", "hint": "Costs less"},
+                {"value": "normal", "label": "Normal", "hint": ""}]},
    {"key": "STEPS", "type": "number", "label": "Steps", "default": 20,
     "min": 1, "max": 100}]}
 ```
@@ -562,7 +562,7 @@ that it does not know. A later task can add fields.
 ```json
 {"definition_version": 7,
  "skills": {"systemd-services": false},
- "settings": {"AGENTD_HISTORY_TOKENS": "20000"}}
+ "settings": {"ANSWERS": "short"}}
 ```
 
 - The file holds only what the operator chose. For an entry that is missing, the
@@ -1014,9 +1014,15 @@ The rules of this section apply, with these differences:
 - The reservation counts against the daily budget of the agent and the
   installation budget. A refusal returns `budget_spent` before any byte
   goes to the provider. The text of the refusal starts with "daily budget of".
-  It holds the amounts only for the own budget of the agent. For a budget of
+  It holds the amounts only for the own budget of the agent: what is
+  spent and reserved, the budget, and what the call needs. For a budget of
   all machine agents, it holds no amount, because such an amount tells the costs of other agents. The
   operator sees the amounts in the UI.
+- **No day can pay the call** (TASK-313). The object `error` then also has
+  `"exceeds_daily_budget": true`, in the shape of each API family. The call needs more than the
+  whole daily budget of the agent, also with the smallest output that the app can give it. The
+  app compares the exact amounts. A refusal by the budget of all machine agents never has the
+  flag.
 - The meter settles the cost from the usage of the response. OpenRouter
   sends usage with each response, and with the last chunk of a stream.
   A stream that stops with no usage costs an estimate, at most the
@@ -2837,10 +2843,9 @@ options from `GET /self`. The model of the agent does not declare them.
   answers with the cause and asks for another choice. It does not use
   a different model with no notice.
 - A choice for one message never costs history. When the provider refuses the history
-  with the chosen model or effort, the program does not try a shorter one. The
+  with the chosen model or effort, the program starts no new context. The
   saved history stays, and the answer tells the operator to choose another one. When the
-  turn already did some work, the answer says that this work stays. A chosen
-  model with a small context window does not lower the limit of the compaction. A
+  turn already did some work, the answer says that this work stays. A
   tool call of another provider, or of another vendor of OpenRouter, gets an ID that
   each one takes.
 - The program looks at the models at its start, after each item and each 10

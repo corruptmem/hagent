@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -17,8 +18,16 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.usage import RequestUsage
 
-from agent_cli.files import FORGOTTEN, MAX_FILE, attach_file, media_type
+from agent_cli.edit import size_of
+from agent_cli.files import (
+    FORGOTTEN,
+    IMAGE_TOKENS,
+    MAX_FILE,
+    attach_file,
+    media_type,
+)
 from agent_cli.history import History
 from agent_cli.tools import step_text
 
@@ -72,7 +81,7 @@ async def test_another_file_goes_back_to_the_model(tmp_path: Path) -> None:
 def test_the_saved_history_has_no_files(tmp_path: Path) -> None:
     """A file that stays makes each later call large."""
     history = History(tmp_path)
-    messages: list[ModelMessage] = [
+    messages: list[Any] = [
         ModelRequest(parts=[UserPromptPart("Look.")]),
         ModelResponse(
             parts=[ToolCallPart("attach_file", {"path": "/a.png"}, "call-1")]
@@ -80,8 +89,12 @@ def test_the_saved_history_has_no_files(tmp_path: Path) -> None:
         _shown(PNG),
         ModelResponse(parts=[TextPart("A cat.")]),
     ]
+    messages[3] = replace(messages[3], usage=RequestUsage(input_tokens=9000))
     history.save(messages)
     saved = history.load()
+    # The size counts the file, and no old usage counts it in the next call.
+    assert size_of(messages) - size_of(saved) > IMAGE_TOKENS / 2
+    assert not cast("ModelResponse", saved[3]).usage.input_tokens
     assert len(saved) == 4
     (part,) = saved[2].parts
     assert isinstance(part, ToolReturnPart)

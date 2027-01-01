@@ -189,7 +189,7 @@ async def test_an_openai_model_gets_one_mark_before_the_meter(
         body, meter = without_meter(whole)
         options = body.pop("prompt_cache_options", {})
         assert options.keys() <= {"comparison_response_id"}
-        assert "cache" not in meter.partition("last call")[0]
+        assert meter.startswith("<meter>")
         text = json.dumps(body)
         assert text.count("cache") == (1 if marked else 0)
         if marked:
