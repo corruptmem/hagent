@@ -509,10 +509,12 @@ function inspect(value: unknown, depth = 0): number {
   return count;
 }
 
-function expressions(value: unknown): number {
-  if (Array.isArray(value))
-    return value.reduce<number>((n, v) => n + expressions(v), 0);
-  if (!isPlainRecord(value)) return 0;
+function expressions(value: unknown, calls: string[]): void {
+  if (Array.isArray(value)) {
+    for (const item of value) expressions(item, calls);
+    return;
+  }
+  if (!isPlainRecord(value)) return;
   requirePanel(!("call" in value));
   for (const k of ["path", "@path"])
     if (k in value)
@@ -524,6 +526,7 @@ function expressions(value: unknown): number {
         allowedFunctions.has(name) &&
         (!("catalogId" in value) || value.catalogId === HAGENT_CATALOG_ID),
     );
+    calls.push(name);
     if (name === "formatString") {
       const tpl = object(value.args).value;
       requirePanel(
@@ -541,10 +544,31 @@ function expressions(value: unknown): number {
       requirePanel(!rest.includes("$" + "{"));
     }
   }
-  return Object.values(value).reduce<number>(
-    (n, v) => n + expressions(v),
-    "@call" in value ? 1 : 0,
+  for (const child of Object.values(value)) expressions(child, calls);
+}
+
+function containsBinding(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsBinding);
+  return (
+    isPlainRecord(value) &&
+    ("@path" in value ||
+      "@call" in value ||
+      Object.values(value).some(containsBinding))
   );
+}
+
+function checkContextPath(path: string, base: string, inputs: Set<string>) {
+  const absolute = path.startsWith("/")
+    ? path
+    : path === "."
+      ? base
+      : base + "/" + path;
+  requirePanel(absolute && absolute !== "/");
+  for (const input of inputs) {
+    requirePanel(
+      !absolute.startsWith(input + "/") && !input.startsWith(absolute + "/"),
+    );
+  }
 }
 
 function checkInput(c: Obj, data: Obj, inputs: Set<string>) {
@@ -613,7 +637,7 @@ function checkedMessage(raw: unknown) {
   );
   const defs = new Map<string, Obj>();
   const inputs = new Set<string>();
-  const calls = new Map<string, number>();
+  const calls = new Map<string, string[]>();
   for (const def of create.components) {
     const { id, component, ...props } = object(def);
     const api = components.find((a) => a.name === component);
@@ -630,7 +654,18 @@ function checkedMessage(raw: unknown) {
     const c = { id, component, ...props } as Obj;
     requirePanel(!("@checks" in props));
     if (isInput(c)) checkInput(c, data, inputs);
-    calls.set(id, expressions(c));
+    const names: string[] = [];
+    expressions(c, names);
+    calls.set(id, names);
+    if (component === "Button") {
+      const event = object(c.action).event;
+      if (event)
+        for (const expr of Object.values(object(object(event).context ?? {}))) {
+          if (isPlainRecord(expr))
+            requirePanel(!Object.values(expr).some(containsBinding));
+          else requirePanel(!containsBinding(expr));
+        }
+    }
     requirePanel(api.schema.safeParse(props).success);
     defs.set(id, c);
   }
@@ -640,16 +675,18 @@ function checkedMessage(raw: unknown) {
     work = 0;
   const parents = new Set<string>();
   const seen = new Set<string>();
-  function walk(id: unknown, scope: unknown, template: boolean) {
+  function walk(id: unknown, scope: unknown, base: string) {
     requirePanel(typeof id === "string" && !parents.has(id));
     const c = defs.get(id);
     requirePanel(c);
-    if (isInput(c)) requirePanel(!template && !seen.has(id));
+    if (isInput(c)) requirePanel(!base && !seen.has(id));
     drawn += 1 + (Array.isArray(c.options) ? c.options.length : 0);
     requirePanel(drawn <= MAX_DRAWN_COMPONENTS);
     seen.add(id);
     parents.add(id);
-    work += calls.get(id) ?? 0;
+    const names = calls.get(id) ?? [];
+    requirePanel(base || !names.includes("@index"));
+    work += names.length;
     requirePanel(work <= MAX_PANEL_FUNCTION_CALLS);
     const size = componentResolvedTextChars(c, data, scope);
     text += size;
@@ -675,8 +712,10 @@ function checkedMessage(raw: unknown) {
         const event = object(act.event);
         const name = event.name;
         for (const expr of Object.values(object(event.context ?? {})))
-          if (isPlainRecord(expr) && "@path" in expr)
+          if (isPlainRecord(expr) && typeof expr["@path"] === "string") {
+            checkContextPath(expr["@path"], base, inputs);
             requirePanel(resolve(expr) != null);
+          }
         requirePanel(typeof name === "string" && name.trim());
       } else {
         const fn = object(act.functionCall);
@@ -686,20 +725,21 @@ function checkedMessage(raw: unknown) {
         );
       }
     }
-    if ("child" in c) walk(c.child, scope, template);
+    if ("child" in c) walk(c.child, scope, base);
     if (Array.isArray(c.children)) {
-      for (const child of c.children) walk(child, scope, template);
+      for (const child of c.children) walk(child, scope, base);
     } else if ("children" in c) {
       const t = object(c.children);
-      requirePanel(!template && typeof t.path === "string");
+      requirePanel(!base && typeof t.path === "string");
       const list = resolvePointer(data, t.path);
       requirePanel(Array.isArray(list) && list.length <= MAX_TEMPLATE_ITEMS);
-      for (const item of list.length ? list : [undefined])
-        walk(t.componentId, item, true);
+      const prefix = t.path.startsWith("/") ? t.path : "/" + t.path;
+      for (const [index, item] of (list.length ? list : [undefined]).entries())
+        walk(t.componentId, item, prefix + "/" + String(index));
     }
     parents.delete(id);
   }
-  walk("root", data, false);
+  walk("root", data, "");
   requirePanel(seen.size === defs.size);
   return {
     message: {

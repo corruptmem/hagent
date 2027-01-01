@@ -2268,7 +2268,11 @@ Bind each input to a separate absolute path. A slider takes a number.
 A picker takes a list of choice values. Use each input once, outside
 templates. Use literal button text, labels of controls, options and slider
 bounds. To change them or a default input value, replace the panel.
-A refresh changes only display data. Each context path must resolve.
+A refresh changes only display data. For each context field, use a literal,
+a direct `@path` or a direct `@call`. Do not nest bindings or calls in
+a context field. Each path must resolve. Never send the root `/`, a parent
+of an input or part of an input. Send the exact input path. Use `@index`
+only in a template.
 The catalog has no `@checks`. Use no secret data in a panel.
 
 A button press sends one `panel_action` item to the optional `inbox`
