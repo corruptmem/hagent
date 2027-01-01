@@ -247,7 +247,11 @@ def _webp_size(data: bytes) -> Size | None:  # Fixed WebP header offsets below.
 
 def _image_size(value: str, pos: int, mime: str) -> Size | None:
     limit = _SCAN_CHARS if mime == "image/jpeg" else _IMAGE_SIZE_CHARS
-    data = base64.b64decode(value[pos : pos + limit])
+    return image_size(base64.b64decode(value[pos : pos + limit]), mime)
+
+
+def image_size(data: bytes, mime: str) -> Size | None:
+    """The width and the height in the header of an image, from its first bytes."""
     size = None
     png_header, gif_header = 24, 10
     if mime == "image/jpeg":

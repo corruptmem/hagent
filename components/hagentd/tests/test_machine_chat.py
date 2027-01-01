@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import struct
 import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -1314,6 +1315,66 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
     await env.db("DELETE FROM machine_inbox WHERE agent_id = ?", agent.id)
     assert await files.prune() == 1
     assert _contents(files) == set()
+
+
+def _png(width: int, height: int) -> bytes:
+    return b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", width, height)
+
+
+# Pictures of 2 by 2 pixels that Pillow wrote.
+_JPEG = bytes.fromhex(
+    "ffd8ffe000104a46494600010100000100010000ffdb004300ffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffdb004301ffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffc00011080002000203011100021101031101ffc40014000100000000000000"
+    "000000000000000003ffc40014100100000000000000000000000000000000ffc40014010100"
+    "000000000000000000000000000000ffc40014110100000000000000000000000000000000ff"
+    "da000c03010002110311003f00307fffd9"
+)
+_GIF = bytes.fromhex(
+    "474946383761020002008000000000000000002c0000000002000200000806000108041010003b"
+)
+_WEBP = bytes.fromhex(
+    "52494646240000005745425056503820180000003001009d012a020002000cc0ce25a4000370"
+    "00feec670000"
+)
+
+
+@pytest.mark.parametrize(
+    ("content", "given", "kind"),
+    [
+        (_png(2, 2), None, "image/png"),
+        # 1 GiB of memory in the browser, in a file of some bytes.
+        (_png(16384, 16384), None, "application/octet-stream"),
+        (_JPEG, None, "image/jpeg"),
+        (_GIF, None, "image/gif"),
+        (b"GIF89a", "image/gif", "application/octet-stream"),
+        (_WEBP, None, "image/webp"),
+        (b"<script>alert(1)</script>", "image/png", "application/octet-stream"),
+        (b"<svg onload='alert(1)'/>", "image/svg+xml", "image/svg+xml"),
+    ],
+)
+async def test_only_the_content_makes_a_file_a_picture(
+    env: Env, content: bytes, given: str | None, kind: str
+) -> None:
+    """TASK-315. No file of an agent runs on the origin of the UI."""
+    agent = await env.machine_agent()
+    files = env.machine.files
+    assert files is not None
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield content[:3]
+        yield content[3:]
+
+    stored = await files.store(agent.id, "agent", "a.png", given, chunks())
+    assert stored["content_type"] == kind
+    answer = await env.api.get(f"/api/agents/{agent.id}/machine/files/{stored['id']}")
+    assert await answer.read() == content
+    assert answer.headers["Content-Type"] == kind
+    assert answer.headers["Content-Disposition"].startswith("attachment;")
+    assert answer.headers["X-Content-Type-Options"] == "nosniff"
+    assert answer.headers["Content-Security-Policy"].startswith("sandbox")
 
 
 async def test_the_prune_never_takes_the_content_of_a_running_upload(
