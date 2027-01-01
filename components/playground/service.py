@@ -50,7 +50,7 @@ FIRST_PORT = 8500
 # second one also takes decision calls.
 DEFAULT_MODELS = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna")
 PLAY = "components/playground/play.py"
-IMAGES = ("app", "web", "machine")
+IMAGES = ("app", "web", "machine", "tools", "image")
 ANSWER_SECONDS = 60
 # No "-" at the start, no "..", and no character with a meaning for git or a shell.
 REF = re.compile(r"(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./+#-]{0,200}")
@@ -285,19 +285,26 @@ class Service:
             (new / ".version").write_text(f"{line} ({source})\n")
             new.rename(place)
 
-    def build(self, commit: str) -> None:
-        """Build the images of the commit. Nothing that runs uses them yet."""
-        env = self.environment(commit)
+    def keeps(self, commit: str) -> bool:
+        """True when the playground of the commit keeps the data of the service."""
         done = subprocess.run(  # noqa: S603
-            self.play(commit, "serve", "--help"),
-            env=env,
+            self.play(commit, "data", "--help"),
+            env=self.environment(commit),
             check=False,
             capture_output=True,
         )
-        if done.returncode:
-            msg = "this commit is too old: its playground cannot run as a service"
+        return done.returncode == 0
+
+    def build(self, commit: str) -> None:
+        """Build the images of the commit. Nothing that runs uses them yet."""
+        if not self.keeps(commit):
+            msg = "this commit is too old: its playground does not keep the data"
             raise ServiceError(msg)
-        run(self.play(commit, "build"), env, "the build failed")
+        run(self.play(commit, "build"), self.environment(commit), "the build failed")
+
+    def step(self, commit: str, step: str, error: str = "") -> None:
+        """A step of ``play.py data``, with the program of the commit."""
+        run(self.play(commit, "data", step), self.environment(commit), error)
 
     def switch(self, commit: str) -> None:
         """Run this version and wait until a person can use it."""
@@ -487,21 +494,50 @@ def install(first_port: int, ref: str) -> None:
         print("  loginctl enable-linger")
 
 
-def update(service: Service, ref: str) -> None:
-    """Build the commit, and only then change the version that runs."""
+def update(service: Service, ref: str, *, fresh: bool = False) -> None:
+    """Build the commit, and only then change the version that runs. The data stay, and
+    the app of the new version changes its database. ``fresh`` deletes them first."""
     commit, source = find_commit(ref)
     old = service.running()
+    if old is not None and not fresh and not service.keeps(old):
+        msg = (
+            "the version that runs cannot keep its agents and its chats. Save what you"
+            " need, and use `update --fresh`. Nothing changed"
+        )
+        raise ServiceError(msg)
     service.fetch(commit, source)
     print(f"Building {service.about(commit)}", flush=True)
     copy_compose(service)
     try:
         service.build(commit)
+        if old is not None and not fresh:
+            error = "this version cannot use the data of the service"
+            service.step(commit, "check", error)
     except ServiceError as err:
         service.prune(keep=old)
         msg = f"{err}. {still(service, old)}"
         raise ServiceError(msg) from None
-    print("Starting it. This deletes the agents and the chats.", flush=True)
+    change(service, old, commit, fresh=fresh)
+    service.publish()
+    service.prune(keep=commit)
+    print(f"\nThis version runs: {service.about(commit)}")
+    print(f"Model: {service.model()}\n\n{service.addresses()}")
+
+
+def change(service: Service, old: str | None, commit: str, *, fresh: bool) -> None:
+    """Stop the old version and start the new one. When this fails, the old one starts
+    again, with its data from before."""
+    saved = False
     try:
+        if old is not None:
+            systemctl("stop", service.unit.name)
+            if fresh:
+                print("Deleting the agents, the chats and Home Assistant.", flush=True)
+                run(service.play(old, "stop"), service.environment(old))
+            else:
+                service.step(commit, "save")
+                saved = True
+        print("Starting it.", flush=True)
         service.switch(commit)
     except ServiceError as err:
         journal = ("journalctl", "--user", f"--unit={service.name}", "--lines=60")
@@ -511,16 +547,21 @@ def update(service: Service, ref: str) -> None:
             raise ServiceError(msg) from None
         if old is None:
             service.stop()
+            run(service.play(commit, "stop"), service.environment(commit))
             msg = f"{err}. The service does not run"
             raise ServiceError(msg) from None
+        systemctl("stop", service.unit.name)
+        if fresh:
+            run(service.play(commit, "stop"), service.environment(commit))
+        if saved:
+            service.step(commit, "restore")
         service.switch(old)
         service.prune(keep=old)
-        msg = f"{err}. {still(service, old)}, with no agents"
+        what = "with no agents" if fresh else "with its data from before the update"
+        msg = f"{err}. {still(service, old)}, {what}"
         raise ServiceError(msg) from None
-    service.publish()
-    service.prune(keep=commit)
-    print(f"\nThis version runs: {service.about(commit)}")
-    print(f"Model: {service.model()}\n\n{service.addresses()}")
+    if saved:
+        service.step(commit, "forget")
 
 
 def still(service: Service, old: str | None) -> str:
@@ -593,6 +634,9 @@ def main() -> None:
     order.add_argument("ref", nargs="?", default="main")
     order = orders.add_parser("update", help="build a commit and run it")
     order.add_argument("ref", nargs="?", default="main", help="a branch or a commit")
+    order.add_argument(
+        "--fresh", action="store_true", help="delete the agents, the chats and HA first"
+    )
     orders.add_parser("status", help="show the commit and the addresses")
     order = orders.add_parser("logs", help="follow the log of the service")
     order.add_argument("container", nargs="*", help="only these, for example hagentd")
@@ -608,7 +652,7 @@ def main() -> None:
                 if args.order == "install":
                     install(args.first_port, args.ref)
                 elif args.order == "update":
-                    update(load(), args.ref)
+                    update(load(), args.ref, fresh=args.fresh)
                 else:
                     remove(load())
     except (ServiceError, PlaygroundError) as err:

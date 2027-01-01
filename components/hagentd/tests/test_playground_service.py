@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,11 +29,11 @@ PLAY = """\
 import json, os, pathlib, sys
 order = sys.argv[1]
 if "--help" in sys.argv:
-    sys.exit(0 if "serve" in {orders} else 2)
+    sys.exit(0 if order in {orders} else 2)
 seen = {{k: v for k, v in os.environ.items() if k.startswith(("HAGENT_", "COMPOSE_"))}}
 with open({log!r}, "a") as log:
-    log.write(json.dumps([order, {text!r}, seen]) + "\\n")
-sys.exit({text!r} == "no build" and order == "build")
+    log.write(json.dumps([" ".join(sys.argv[1:]), {text!r}, seen]) + "\\n")
+sys.exit([{text!r}, sys.argv[-1]] in [["no build", "build"], ["older", "check"]])
 """
 FAKE = """\
 #!{python}
@@ -109,7 +110,7 @@ class Computer:
         )
         return done.stdout.strip()
 
-    def commit(self, text: str, orders: tuple[str, ...] = ("serve",)) -> str:
+    def commit(self, text: str, orders: tuple[str, ...] = ("serve", "data")) -> str:
         file = self.clone / service.PLAY
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(PLAY.format(text=text, log=str(self.log), orders=orders))
@@ -236,6 +237,47 @@ def test_the_life_of_the_service(
     assert "stop" in [json.loads(x)[0] for x in computer.log.read_text().splitlines()]
 
 
+def test_an_update_keeps_the_data_or_changes_nothing(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-308: as an update of a real installation."""
+
+    def update(*args: str) -> tuple[str, list[list[str]]]:
+        """The problem, and each step with the version that did it."""
+        computer.log.write_text("")
+        problem = str(order(monkeypatch, "update", *args) or "")
+        lines = map(json.loads, computer.log.read_text().splitlines())
+        return problem, [[step, text] for step, text, _ in lines]
+
+    assert order(monkeypatch, "install") is None
+    good = computer.branch("good", "good")
+    assert update("good") == (
+        "",
+        [[s, "good"] for s in ("build", "data check", "data save", "data forget")],
+    )
+    # Its database is older than the data: the version that runs does not even stop.
+    computer.branch("older", "older")
+    stops = len([c for c in computer.calls("systemctl") if "stop" in c])
+    problem, steps = update("older")
+    assert "cannot use the data" in problem
+    assert steps == [["build", "older"], ["data check", "older"]]
+    assert len([c for c in computer.calls("systemctl") if "stop" in c]) == stops
+    # It does not start: the version from before gets its data back.
+    computer.branch("bad", "no start")
+    problem, steps = update("bad")
+    assert "with its data from before the update" in problem
+    assert [s for s, _ in steps[2:]] == ["data save", "data restore"]
+    assert f"/versions/{good}/" in computer.unit
+    # An empty one only when the person says so.
+    computer.branch("next", "next")
+    assert update("next", "--fresh") == ("", [["build", "next"], ["stop", "good"]])
+    # The service from before TASK-308 cannot keep its data.
+    monkeypatch.setattr(service.Service, "keeps", lambda _, commit: commit == good)
+    problem, steps = update("good")
+    assert "--fresh" in problem
+    assert steps == []
+
+
 def test_the_service_only_names_the_file_with_the_keys(
     computer: Computer,
     monkeypatch: pytest.MonkeyPatch,
@@ -337,6 +379,10 @@ def test_only_the_start_of_the_containers_gets_the_keys(
     monkeypatch.delenv(play.SUDO, raising=False)
     monkeypatch.delenv(play.KEY_FILE, raising=False)
     monkeypatch.setenv("HAGENT_OPENAI_API_KEY", KEY)
+    # No test uses the Incus or the Docker of this computer.
+    machines = SimpleNamespace(start=lambda _: ("certificate", 1), stop=lambda: None)
+    monkeypatch.setattr(play, "Machines", lambda *_, **__: machines)
+    monkeypatch.setattr(play.Playground, "give_image", lambda _: None)
     playground = play.configured()
     assert not playground.scripted
     with pytest.raises(play.PlaygroundError, match="Docker ended"):
