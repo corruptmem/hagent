@@ -370,6 +370,7 @@ Route: `POST /messages`
 | `--reply-to ID` | The message or the inbox item that this message answers. |
 | `--started-by ID` | The inbox item that caused this message, or agent. |
 | `--panel JSON` | A format 1 A2UI panel. Give plain text too. See message panel-catalog. - reads stdin. |
+| `--view JSON` | A page of your mcp port in the message (MCP Apps): {"tool" or "uri", "input", "height"}. Not with --panel. - reads stdin. |
 | `--attach FILE_ID` | A file that you uploaded. Repeat the flag for more. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
@@ -502,6 +503,7 @@ Route: `PATCH /messages/<id>`
 | `--expires-at TIME` | The end of an open question: 1 minute to 30 days from now. ISO 8601, or a delay: 30m, 2h, 7d. |
 | `--inbox NAME` | The inbox that gets the answer or the end of the question. The default is default. |
 | `--panel JSON` | A format 1 A2UI panel. Give plain text too. See message panel-catalog. - reads stdin. |
+| `--view JSON` | A page of your mcp port in the message (MCP Apps): {"tool" or "uri", "input", "height"}. Not with --panel. - reads stdin. |
 | `--attach FILE_ID` | A file that you uploaded. Repeat the flag for more. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
 | `--json` | Print the exact answer of the channel. |
@@ -2476,7 +2478,7 @@ Body fields with another name: `method` sets `methods`.
 
 Errors: `bad_request`, `rate_limited`.
 
-ui is a page for the operator. A webhook waits for the operator: its state is then waiting_opt_in. The chat shows no view of an mcp port in this version.
+ui is a page for the operator. A webhook waits for the operator: its state is then waiting_opt_in. mcp is an MCP server whose pages the chat shows with message post --view.
 
 ```sh
 hagent-cli port set tank --port 8090 --mode ui --title Tank

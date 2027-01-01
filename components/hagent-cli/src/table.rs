@@ -426,6 +426,13 @@ const PANEL: Arg = arg(
     Ty::Value,
     "A format 1 A2UI panel. Give plain text too. See message panel-catalog.",
 );
+const VIEW: Arg = arg(
+    "view",
+    "JSON",
+    To::Body("view"),
+    Ty::Value,
+    "A page of your mcp port in the message (MCP Apps): {\"tool\" or \"uri\", \"input\", \"height\"}. Not with --panel.",
+);
 const REVISION: Arg = pos(
     "revision",
     "N",
@@ -884,6 +891,7 @@ the --after of the next page.",
             REPLY_TO,
             STARTED_BY,
             PANEL,
+            VIEW,
             ATTACH,
         ],
         errors: PERSON_ERRORS,
@@ -982,6 +990,7 @@ the item says who did.",
             EXPIRES_AT,
             ANSWER_INBOX,
             PANEL,
+            VIEW,
             ATTACH,
         ],
         fixed: &[("final", "true")],
@@ -2421,7 +2430,7 @@ before each start of the machine. With off, you get only mentions.",
         errors: &["bad_request", "rate_limited"],
         example: "hagent-cli port set tank --port 8090 --mode ui --title Tank",
         notes: "ui is a page for the operator. A webhook waits for the operator: its state is then \
-waiting_opt_in. The chat shows no view of an mcp port in this version.",
+waiting_opt_in. mcp is an MCP server whose pages the chat shows with message post --view.",
         ..DEFAULT
     },
     Command {
