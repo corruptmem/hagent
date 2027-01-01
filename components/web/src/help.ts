@@ -1038,6 +1038,11 @@ export const MACHINE_REPO_TEXT = {
     "The machine rewrote main. The app keeps the old commits and does not push the new history: it never forces. Restore the old history in the machine.",
 } as const;
 
+/** The text in the place of a picture that did not load (TASK-315). */
+export const PICTURE_TEXT = {
+  gone: "This picture does not load. Perhaps its file is gone.",
+} as const;
+
 export const NOTES = {
   chatComposer:
     "The agent answers with its own tools and scopes. Enter sends. Shift+Enter or Alt+Enter starts a new line.",

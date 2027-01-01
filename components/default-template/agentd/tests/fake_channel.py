@@ -40,6 +40,7 @@ class FakeChannel:
     and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
     when the worker drops the item. It comes back or fails after 5 attempts. ``files``
     has the attached files. ``older``: an app that does not know ``interim``.
+    ``no_files``: an app that deleted the uploaded files.
     ``remarks``: ``lost`` takes an interim message and is gone before it answers, and
     ``refused`` takes none."""
 
@@ -56,6 +57,7 @@ class FakeChannel:
     results: dict[str, Any] = field(default_factory=dict)
     refuse: dict[str, tuple[int, str]] = field(default_factory=dict)
     older: bool = False
+    no_files: bool = False
     remarks: str = ""
     down: int = 0
     lost_acks: int = 0
@@ -175,7 +177,8 @@ class FakeChannel:
         self, request: httpx2.Request
     ) -> httpx2.Response:
         path = request.url.path
-        body: Any = json.loads(request.content) if request.content else None
+        raw = request.content
+        body: Any = raw if path == "/files" else json.loads(raw or b"null")
         with self._lock:
             if self.down:
                 self.down -= 1
@@ -305,6 +308,8 @@ class FakeChannel:
                         return _error(404, "not_found")
                     if name in self.items and _stopped(self.items[name]):
                         return _error(409, "stopped")
+                if self.no_files and body.get("attachments"):
+                    return _error(400, "bad_request")
                 for known in self.messages.values():
                     if body.get("key") and known.get("key") == body["key"]:
                         return _json(known)
@@ -349,6 +354,10 @@ class FakeChannel:
                 return _json(self.items[ident])
             case "GET", ["inbox", _, "files", ident] if ident in self.files:
                 return httpx2.Response(200, content=self.files[ident])
+            case "POST", ["files"]:
+                ident = f"file-{len(self.files):032x}"
+                self.files[ident] = body
+                return _json({"id": ident, "content_type": "image/png"}, 201)
             case "POST", ["requests"]:
                 return _json({"id": "req-1", "state": "open", **body}, 201)
         return _error(404, "not_supported")

@@ -16,7 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, Callable, Sequence
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 MAX_TEXT = 64_000
 MAX_ROOM_TEXT = 8_000
 CUT = "\n\n[The agent cut this answer: it is too long for one message.]"
+NO_FILES = "[The files of this answer are gone. Ask for them again.]"
 # The length at which an answer becomes a draft, and the time between two
 # changes of a draft.
 DRAFT_FROM = 400
@@ -106,6 +107,8 @@ class Answer:
         self._parts: list[str] = []
         self._draft: Draft | None = None
         self._last = 0.0
+        # The IDs of the uploaded files that the answer shows (``files.show_file``).
+        self.files: list[str] = []
 
     @property
     def text(self) -> str:
@@ -274,24 +277,46 @@ class Answer:
                     raise
                 refused.append(remark)
         text = "\n\n".join([*self._take_back(refused), result.text])
-        text, draft = _cut(text, self.limit), self._draft
-        if draft is None or not await self._finish_draft(draft, text):
-            await must_arrive(lambda: self._post_answer(text, result.key))
+        try:
+            await self._put(text, result.key, result.files)
+        except ChannelError as err:
+            if not result.files or err.code != "bad_request":
+                raise
+            # The app deletes a file that waited too long. The text must arrive.
+            log.warning("the app refused the files: %s", log_cause(err))
+            await self._put(f"{text}\n\n{NO_FILES}", result.key, [])
 
-    def _post_answer(self, text: str, key: str) -> None:
+    async def _put(self, text: str, key: str, files: list[str]) -> None:
+        text, draft = _cut(text, self.limit), self._draft
+        if draft is None or not await self._finish_draft(draft, text, files=files):
+            await must_arrive(lambda: self._post_answer(text, key, files))
+
+    def _post_answer(self, text: str, key: str, files: list[str]) -> None:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and self._channel.reply_to(self._item) is not None:
             return
         self._unsure = True
-        self._channel.post(text, in_reply_to=self._item, started_by=self._item, key=key)
+        self._channel.post(
+            text,
+            in_reply_to=self._item,
+            started_by=self._item,
+            key=key,
+            files=files,
+        )
 
     async def _finish_draft(
-        self, draft: Draft, text: str, *, interim: bool = False
+        self,
+        draft: Draft,
+        text: str,
+        *,
+        interim: bool = False,
+        files: Sequence[str] = (),
     ) -> bool:
         """Make the draft final. Return false when the app closed it."""
         try:
             await must_arrive(
-                lambda: draft.finish(text, interim=interim), limited=not interim
+                lambda: draft.finish(text, interim=interim, files=files),
+                limited=not interim,
             )
         except ChannelError as err:
             if err.code not in {"conflict", "not_found"}:

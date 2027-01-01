@@ -1,7 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
-// The picture of an image output (TASK-272). An `<img>` does not use `fetch`,
+// The picture of an image output (TASK-272) and of a chat message (TASK-315). An `<img>` does not use `fetch`,
 // so the fake API cannot answer it. The app never sends SVG; this is a drawing
 // for the screenshot only.
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">
@@ -14,7 +14,17 @@ const pictures: Plugin = {
   name: "harness-pictures",
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
-      if (!/^\/api\/agents\/\w+\/outputs\/\w+\/image\?/.test(req.url ?? "")) {
+      const url = req.url ?? "";
+      const file = /^\/api\/agents\/\w+\/machine\/files\/file-\w+(\w)$/.exec(
+        url,
+      );
+      // The file with the last digit 9 is gone.
+      if (file?.[1] === "9") {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      if (!file && !/^\/api\/agents\/\w+\/outputs\/\w+\/image\?/.test(url)) {
         next();
         return;
       }

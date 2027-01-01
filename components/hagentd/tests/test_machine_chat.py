@@ -1316,6 +1316,36 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
     assert _contents(files) == set()
 
 
+@pytest.mark.parametrize(
+    ("content", "given", "kind"),
+    [
+        (b"\x89PNG\r\n\x1a\nrest", None, "image/png"),
+        (b"<script>alert(1)</script>", "image/png", "application/octet-stream"),
+        (b"<svg onload='alert(1)'/>", "image/svg+xml", "image/svg+xml"),
+    ],
+)
+async def test_only_the_content_makes_a_file_a_picture(
+    env: Env, content: bytes, given: str | None, kind: str
+) -> None:
+    """TASK-315. No file of an agent runs on the origin of the UI."""
+    agent = await env.machine_agent()
+    files = env.machine.files
+    assert files is not None
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield content[:3]
+        yield content[3:]
+
+    stored = await files.store(agent.id, "agent", "a.png", given, chunks())
+    assert stored["content_type"] == kind
+    answer = await env.api.get(f"/api/agents/{agent.id}/machine/files/{stored['id']}")
+    assert await answer.read() == content
+    assert answer.headers["Content-Type"] == kind
+    assert answer.headers["Content-Disposition"].startswith("attachment;")
+    assert answer.headers["X-Content-Type-Options"] == "nosniff"
+    assert answer.headers["Content-Security-Policy"].startswith("sandbox")
+
+
 async def test_the_prune_never_takes_the_content_of_a_running_upload(
     env: Env,
 ) -> None:

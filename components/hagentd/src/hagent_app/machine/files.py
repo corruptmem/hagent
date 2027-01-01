@@ -44,6 +44,7 @@ from typing import Any
 
 from hagent_app.machine.inbox import iso, item_for_agent
 from hagent_app.machine.messages import file_json
+from hagent_app.outputs import images
 from hagent_app.storage.database import Database, transaction
 from hagent_app.storage.retention import record_run
 
@@ -58,8 +59,10 @@ _CHUNK = 64 * 1024
 _RESERVE_STEP = 1024 * 1024
 _CONTENT_NAME = re.compile(r"[0-9a-f]{32}")
 DEFAULT_TYPE = "application/octet-stream"
-# The types that the UI shows inline (section 5.7.8). Never SVG or HTML.
-PREVIEW_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+# The types that the UI shows as a picture (section 5.7.8). Never SVG or HTML.
+PICTURE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+# The first bytes that tell the type of a picture.
+_HEAD = 16
 
 
 class FileError(Exception):
@@ -102,6 +105,14 @@ def clean_type(value: str | None) -> str:
         msg = "the content type must have the form type/subtype"
         raise FileError("bad_request", msg)
     return main.lower()
+
+
+def stored_type(head: bytes, given: str) -> str:
+    """The type of a file. Only its content makes it a picture, never the word of the
+    uploader."""
+    if (picture := images.content_type(head)) is not None:
+        return picture
+    return DEFAULT_TYPE if given in PICTURE_TYPES else given
 
 
 def parse_file_id(value: str) -> str | None:
@@ -181,7 +192,8 @@ class Files:
         path = self._path(agent_id, ident)
         try:
             try:
-                size, digest = await self._write(key, path, chunks)
+                size, digest, head = await self._write(key, path, chunks)
+                kind = stored_type(head, kind)
                 return await self._insert(key, origin, clean, kind, size, digest)
             except Exception:
                 await asyncio.to_thread(path.unlink, missing_ok=True)
@@ -192,23 +204,26 @@ class Files:
 
     async def _write(
         self, key: tuple[str, str], path: Path, chunks: AsyncIterator[bytes]
-    ) -> tuple[int, str]:
-        """Write the content. Return its size and its SHA-256."""
+    ) -> tuple[int, str, bytes]:
+        """Write the content. Return its size, its SHA-256 and its first bytes."""
         await self._reserve(key)
         await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
         digest = hashlib.sha256()
         size = 0
+        head = b""
         handle = await asyncio.to_thread(lambda: path.open("wb"))
         try:
             async for chunk in chunks:
                 size += len(chunk)
+                if len(head) < _HEAD:
+                    head += chunk[:_HEAD]
                 while size > self._writing[key]:
                     await self._reserve(key)
                 digest.update(chunk)
                 await asyncio.to_thread(handle.write, chunk)
         finally:
             await asyncio.to_thread(handle.close)
-        return size, digest.hexdigest()
+        return size, digest.hexdigest(), head
 
     async def _reserve(self, key: tuple[str, str]) -> None:
         """Reserve the next step of room for an upload. Raise ``FileError``

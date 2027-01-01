@@ -62,7 +62,7 @@ class Delivery:
     ``count`` tells how many triggers, events or messages the app had merged into the
     item: with more of them, the item has new work. ``said`` has the texts of the turn
     that are messages of their own, and ``before`` the ones of them that nobody saw
-    arrive."""
+    arrive. ``files`` has the IDs of the files that the answer shows."""
 
     id: str
     place: str | None
@@ -77,6 +77,7 @@ class Delivery:
     count: int = 0
     said: str = ""
     before: list[Remark] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
 
     @property
     def whole(self) -> str:

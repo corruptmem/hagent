@@ -617,6 +617,31 @@ async def test_a_lost_response_gives_no_second_answer(settings: Settings) -> Non
     assert [m["text"] for m in fake.posted()] == ["Not the answer.", "Hello."]
 
 
+@pytest.mark.parametrize("gone", [False, True])
+async def test_the_answer_shows_a_file_in_one_message(
+    settings: Settings, tmp_path: Path, gone: bool
+) -> None:
+    """TASK-315. A file that the app deleted in the meantime does not cost the text."""
+    picture = tmp_path / "plot.png"
+    picture.write_bytes(b"picture")
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {"show_file": {"path": str(picture)}}
+        return "Here is the plot."
+
+    fake = FakeChannel(lost_posts=1, no_files=gone)
+    await _do(settings, fake, script, fake.put("message", {"text": "Show the plot"}))
+    (ident,) = fake.files
+    assert fake.files[ident] == b"picture"
+    (answer,) = fake.posted()
+    if gone:
+        assert answer["text"].startswith("Here is the plot.\n\n[The files")
+        assert "attachments" not in answer
+    else:
+        assert (answer["text"], answer["attachments"]) == ("Here is the plot.", [ident])
+
+
 async def test_a_ready_answer_waits_for_the_channel(settings: Settings) -> None:
     """An outage longer than the tries of a post, with a restart of the agent
     in it, gives one run and one answer."""
@@ -1560,7 +1585,7 @@ async def test_an_added_item_is_data_and_can_end_silently(settings: Settings) ->
 
 
 # In the order of a request: each turn of the chat has the same start.
-CHAT_TOOLS = ["attach_file", "shell", "end_silently"]
+CHAT_TOOLS = ["attach_file", "show_file", "shell", "end_silently"]
 
 
 async def test_the_data_of_a_trigger_cannot_close_its_frame(settings: Settings) -> None:

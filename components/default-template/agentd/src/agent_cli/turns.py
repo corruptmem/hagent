@@ -56,7 +56,7 @@ from agent_cli.context import (
 )
 from agent_cli.controls import chosen, pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
-from agent_cli.files import attach_file
+from agent_cli.files import attach_file, show_file
 from agent_cli.history import (
     Briefs,
     RoomReads,
@@ -205,7 +205,7 @@ def build_agent() -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
-        tools=[attach_file],
+        tools=[attach_file, show_file],
         retries=2,
         capabilities=[SHELL, Steps(), EmptyEnd()],
     )
@@ -917,6 +917,7 @@ class Turns:
             count=item.count,
             said=answer.said,
             before=answer.before,
+            files=answer.files,
         )
         await self._keep(result)
         if ending.messages is not None:

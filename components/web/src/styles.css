@@ -4913,6 +4913,104 @@ button.machine-meta:hover {
   white-space: nowrap;
 }
 
+/* The pictures of a message (TASK-315). The box has its size before the picture
+ * loads, so the chat does not move. */
+.machine-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-operator > .machine-pictures {
+  justify-content: flex-end;
+}
+
+.machine-pictures > li {
+  flex: 0 1 320px;
+  min-width: 0;
+}
+
+.machine-pictures > li:not(:only-child) {
+  flex-basis: 156px;
+}
+
+.machine-picture,
+button.machine-picture {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface-sunken);
+  cursor: zoom-in;
+}
+
+.machine-picture > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.machine-picture-gone {
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  overflow-wrap: anywhere;
+  text-align: center;
+  cursor: default;
+}
+
+.picture-large {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--hg-color-bg);
+}
+
+.picture-large-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.picture-large-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picture-large-view {
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 12px;
+  cursor: zoom-out;
+}
+
+.picture-large-view > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .composer-box > .machine-files {
   padding: 8px 10px 0;
 }
@@ -5222,6 +5320,7 @@ button.pinned-label:hover {
 }
 
 .agent-card > .machine-files,
+.agent-card > .machine-pictures,
 .agent-card > form > .error-box {
   margin: 0 14px 12px;
 }
