@@ -50,7 +50,7 @@ from pydantic_ai_harness.shell._jobs import Job
 from pydantic_ai_harness.shell._toolset import _job_id
 
 from agent_cli.answer import Answer
-from agent_cli.channel import Channel, ChannelError, Item
+from agent_cli.channel import ROOM_KINDS, Channel, ChannelError, Item
 from agent_cli.journal import log_cause
 from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
@@ -144,6 +144,29 @@ class Turn:
         except ChannelError as err:
             log.info("cannot read what this turn did in the room: %s", log_cause(err))
             return True
+
+    def posted(self) -> bool:
+        """True when a command of this turn already posted a message: in the room of
+        the turn, else in the chat. The app knows it: each command has the trace of its
+        item, so ``started_by`` of its message names the item."""
+        item = self.item
+        try:
+            if item.kind in ROOM_KINDS:
+                view = self.view
+                return view is not None and view.mark.acted(
+                    self.channel, reactions=False
+                )
+            if item.attempt > 1 and item.count > 1:
+                # The app can have merged new work into the item after the message.
+                return False
+            return any(
+                m.raw.get("started_by") == item.id and m.state == "final"
+                for m in self.channel.texts_after(item.id)
+            )
+        except ChannelError as err:
+            # A message too many is better than a lost one.
+            log.info("cannot read what this turn posted: %s", log_cause(err))
+            return False
 
     @property
     def quiet(self) -> bool:
@@ -356,17 +379,21 @@ def _reminder(turn: Turn) -> str:
     )
 
 
-def _plain_text(ctx: RunContext[Turn], text: str) -> str | None:
+async def _plain_text(ctx: RunContext[Turn], text: str) -> str | None:
     """A plain text in a turn that nobody waits for. A model writes one by
     habit, so the model must first choose an end. The text of the last try
     goes to the chat, or to the room of a mention: a lost message is worse than
     one too many. After news of a room, it goes nowhere: a remark that nobody asked
-    for is worse there."""
+    for is worse there. After a message of the turn itself, the text is only a closing
+    word, and it goes nowhere too."""
     item = ctx.deps.item
     nowhere = ctx.deps.answer is not None and ctx.deps.answer.place is None
     if nowhere and (not ctx.deps.steps or ctx.retry >= ctx.max_retries):
         # The answer of another session. An answer to it could go on for ever.
         log.info("%s: the text of the model goes nowhere", item.id)
+        return None
+    if await asyncio.to_thread(ctx.deps.posted):
+        log.info("%s: the turn posted already, so its last text goes nowhere", item.id)
         return None
     if item.kind == "room_news":
         if ctx.deps.reminded:
@@ -406,7 +433,7 @@ REPLY_OUTPUT = [SILENT_END, str]
 # Nobody waits. ``TextOutput`` keeps the tool choice of the provider free: not
 # each model permits a forced one, and a model that must call a tool can call the
 # same one again and again.
-QUIET_OUTPUT = [SILENT_END, TextOutput(_plain_text)]
+QUIET_OUTPUT = [SILENT_END, TextOutput[str | None](_plain_text)]
 
 
 def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
