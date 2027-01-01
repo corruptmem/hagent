@@ -147,13 +147,15 @@ class Env:
             return got.status, await got.json()
 
     def says(self, *chunks: bytes, code: int = 0) -> None:
-        """The answer of the log command."""
+        """The response of a read. A successful stop has no output."""
 
-        async def source() -> AsyncIterator[bytes]:
+        async def source(command: list[str]) -> AsyncIterator[bytes]:
+            if command[: len(STOP)] == list(STOP):
+                return
             for chunk in chunks:
                 yield chunk
 
-        self.fake.output = lambda _command: (source(), code)
+        self.fake.output = lambda command: (source(command), code)
 
     def places(self) -> int:
         return self.logs.places()

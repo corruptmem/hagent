@@ -263,7 +263,7 @@ function Activity({ agentId, data }: { agentId: string; data: MachineState }) {
               <ProcessEntry
                 agentId={agentId}
                 entry={entry}
-                stop={entry.stoppable ?? !found?.more}
+                stop={entry.stoppable ?? !found.more}
               />
               {listeners(entry)}
             </div>
