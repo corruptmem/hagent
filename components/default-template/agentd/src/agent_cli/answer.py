@@ -17,6 +17,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterable, Callable
+from functools import partial
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -32,6 +33,7 @@ from agent_cli.channel import (
     ChannelUnavailableError,
     Draft,
     Item,
+    Message,
 )
 from agent_cli.delivery import Delivery, Remark
 from agent_cli.journal import log_cause
@@ -76,6 +78,15 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - len(CUT)] + CUT
 
 
+def _new_key() -> str:
+    return f"text:{uuid.uuid4().hex}"
+
+
+def _keys(key: str) -> tuple[str, str]:
+    """The key of a text, and the one for the case that the app closed its draft."""
+    return key, f"{key}:again"
+
+
 class Answer:
     """The answer to the item ``item_id``: the text that ends its turn.
     ``again`` is true when an earlier attempt can have posted the answer."""
@@ -97,13 +108,16 @@ class Answer:
         # True when the chat can hold the final answer already.
         self._unsure = again
         self._splits = splits
+        # The key of the text that the model writes now. Its draft and its final post
+        # have the same one, so the app never makes two messages of one text.
+        self._key = _new_key()
         # The interim messages of this turn, and the ones of them that can still be on
         # their way: the channel was gone before it confirmed them.
         self._said: list[str] = []
         self._open: list[Remark] = []
         # The interim messages of an earlier attempt that did not come again yet.
         self._old: list[str] = []
-        self._recalled = not (splits and again)
+        self._recalled = not again
         # One text for each text part since the last interim message. The answer joins
         # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
@@ -163,10 +177,10 @@ class Answer:
         if text in self._old:
             self._old.remove(text)
         else:
-            key = f"interim:{uuid.uuid4().hex}"
-            remark = Remark(text=text, key=key, draft=draft.id if draft else "")
-            self._open.append(remark)
+            ident = draft.id if draft else ""
+            self._open.append(Remark(text=text, key=self._key, draft=ident))
             self._draft = None
+            self._key = _new_key()
         self._said.append(text)
         self._parts, self._next, self._shown = [], 0.0, ""
         try:
@@ -202,12 +216,14 @@ class Answer:
             draft = Draft(remark["draft"], self._channel)
             if await self._finish_draft(draft, text, interim=True):
                 return
-        await must_arrive(
-            lambda: self._channel.post(
-                text, started_by=self._item, key=remark["key"], interim=True
-            ),
-            limited=False,
-        )
+        post = partial(self._channel.post, text, started_by=self._item, interim=True)
+        for key in _keys(remark["key"]):
+            found = await must_arrive(partial(post, key=key), limited=False)
+            if found.state == "draft":
+                # The post of the draft arrived, and its response did not.
+                remark["draft"] = found.id
+            if await self._is_final(found, text, interim=True):
+                return
 
     @property
     def said(self) -> str:
@@ -245,12 +261,18 @@ class Answer:
                     text,
                     in_reply_to=self._item,
                     started_by=self._item,
+                    key=self._key if live else None,
                 )
                 self._channel.live = self._draft.live
+                self._shown = self._draft.sent
             else:
                 await asyncio.to_thread(draft.grow if live else draft.replace, text)
-            self._shown = text
+                self._shown = text
         except ChannelError as err:
+            if draft is None and live and err.code == "bad_request":
+                # An older app takes no key with a draft.
+                self._channel.live, self._next = False, 0.0
+                return
             # The final message holds the whole text in any case.
             log.info("the draft did not grow: %s", log_cause(err))
             if live:
@@ -270,6 +292,11 @@ class Answer:
         if not self._unsure:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
+
+    @property
+    def key(self) -> str:
+        """The key of the answer. Empty: its place has no drafts."""
+        return self._key
 
     @property
     def begun(self) -> bool:
@@ -299,16 +326,34 @@ class Answer:
                     raise
                 refused.append(remark)
         text = "\n\n".join([*self._take_back(refused), result.text])
-        text, draft = _cut(text, self.limit), self._draft
-        if draft is None or not await self._finish_draft(draft, text):
-            await must_arrive(lambda: self._post_answer(text, result.key))
-
-    def _post_answer(self, text: str, key: str) -> None:
-        # A call that failed can have arrived: its response got lost.
-        if self._unsure and self._channel.reply_to(self._item) is not None:
+        text = _cut(text, self.limit)
+        # An earlier attempt can have left a draft.
+        await self._recall()
+        if self._draft and await self._finish_draft(self._draft, text):
             return
+        for key in _keys(result.key):
+            found = await must_arrive(partial(self._post_answer, text, key))
+            if await self._is_final(found, text):
+                return
+
+    def _post_answer(self, text: str, key: str) -> Message:
+        # A call that failed can have arrived: its response got lost.
+        if self._unsure and (found := self._channel.reply_to(self._item)) is not None:
+            return found
         self._unsure = True
-        self._channel.post(text, in_reply_to=self._item, started_by=self._item, key=key)
+        return self._channel.post(
+            text, in_reply_to=self._item, started_by=self._item, key=key
+        )
+
+    async def _is_final(
+        self, found: Message, text: str, *, interim: bool = False
+    ) -> bool:
+        """True when ``found``, the answer to a post, is final now. An earlier post can
+        have made a draft. False for a draft that the app closed."""
+        if found.state != "draft":
+            return found.state != "cut"
+        draft = Draft(found.id, self._channel)
+        return await self._finish_draft(draft, text, interim=interim)
 
     async def _finish_draft(
         self, draft: Draft, text: str, *, interim: bool = False
@@ -339,6 +384,7 @@ class RoomAnswer(Answer):
 
     def __init__(self, channel: Channel, item: Item, *, again: bool = False) -> None:
         super().__init__(channel, item.id, again=again or item.attempt > 1)
+        self._recalled, self._key = True, ""
         self._room = item.room
         self.place = f"room:{item.room}"
         self._after = int(item.data.get("message_id") or 0)

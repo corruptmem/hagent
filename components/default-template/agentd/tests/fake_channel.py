@@ -216,12 +216,7 @@ class FakeChannel:
                     msg = "the response got lost"
                     raise httpx2.ReadError(msg, request=request)
                 posted = (request.method, path) == ("POST", "/messages")
-                if (
-                    self.lost_posts
-                    and posted
-                    and "kind" not in body
-                    and not body.get("draft")
-                ):
+                if self.lost_posts and posted and "kind" not in body:
                     self.lost_posts -= 1
                     msg = "the response got lost"
                     raise httpx2.ReadError(msg, request=request)
@@ -299,6 +294,10 @@ class FakeChannel:
                     return _error(409, "conflict")
                 self.options, self.version = body["options"], self.version + 1
                 return _json({"options": self.options, "version": self.version})
+            case "POST", ["messages"] if (
+                self.older and body.get("draft") and body.get("key")
+            ):
+                return _error(400, "bad_request")
             case "POST", ["messages"]:
                 for name in filter(None, map(body.get, ("in_reply_to", "started_by"))):
                     if name not in {*self.items, *self.messages, "agent"}:
@@ -320,7 +319,7 @@ class FakeChannel:
                 else:
                     base["interim"] = False
                     if state == "draft":
-                        base["live"] = True
+                        base["live"] = 1
                 self.messages[ident] = {**base, **body, "id": ident}
                 self.messages[ident]["state"] = state
                 return _json(self.messages[ident], 201)
@@ -382,10 +381,11 @@ class FakeChannel:
         if live := body.get("live"):
             if self.older:
                 return _error(400, "invalid_request")
-            if live["from"] > len(message["text"]):
+            if live["rev"] != message["live"]:
                 return _error(409, "conflict")
             message["text"] = message["text"][: live["from"]] + live["text"]
-            return _json({"id": message["id"], "state": "draft"})
+            message["live"] += 1
+            return _json({"id": message["id"], "live": message["live"]})
         message.update({k: v for k, v in body.items() if k not in {"append", "final"}})
         if body.get("interim"):
             message["in_reply_to"] = None

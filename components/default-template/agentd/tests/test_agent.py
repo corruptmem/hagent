@@ -394,8 +394,8 @@ async def test_a_text_grows_from_its_first_words(settings: Settings) -> None:
     original = fake._patch
 
     def lose(message: dict[str, Any], body: Any) -> httpx2.Response:
-        if body.get("live") == {"from": 13, "text": " hall"}:
-            message["text"] = ""
+        if body.get("live") == {"rev": 3, "from": 13, "text": " hall"}:
+            message["text"], message["live"] = "", 7
         return original(message, body)
 
     fake._patch = lose  # type: ignore[method-assign]
@@ -404,11 +404,11 @@ async def test_a_text_grows_from_its_first_words(settings: Settings) -> None:
     assert (message["text"], message["state"]) == ("I look at the hall.", "final")
     patches = [c.body for c in fake.calls if c.method == "PATCH"]
     assert [p.get("live") for p in patches] == [
-        {"from": 6, "text": " at"},
-        {"from": 9, "text": " the"},
-        {"from": 13, "text": " hall"},
-        {"from": 0, "text": "I look at the hall"},
-        {"from": 18, "text": "."},
+        {"rev": 1, "from": 6, "text": " at"},
+        {"rev": 2, "from": 9, "text": " the"},
+        {"rev": 3, "from": 13, "text": " hall"},
+        {"rev": 7, "from": 0, "text": "I look at the hall"},
+        {"rev": 8, "from": 18, "text": "."},
         None,
     ]
 
@@ -2382,7 +2382,7 @@ async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
     settings: Settings, place: str, posts: bool
 ) -> None:
     """TASK-311. A message of another item, of an earlier attempt or of another
-    session in the room is no post of this turn."""
+    session in the room is no post of this turn. Its command did not post."""
     fake = FakeChannel()
     other = fake.channel()
     old = fake.put("message", {"text": "Hi"}, state="acked")
@@ -2397,12 +2397,14 @@ async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
         if len(messages) > 1:
             return "I told them."
         if place == "room":
-            other.room_post("room-1", "News." if posts else "Of another session.")
-        elif posts:
-            other.post("News.", started_by=item)
+            other.room_post("room-1", "News.")
+            made = str(fake.rooms["room-1"][-1]["id"])
         else:
-            other.post("Old.", started_by=item if place == "again" else old)
-        return {"shell": {"command": "true message post 'News.'"}}
+            mine = posts or place == "again"
+            made = other.post("News.", started_by=item if mine else old).id
+        # hagent-cli prints the ID of its post.
+        does = f"echo id: {made} #" if posts else "false &&"
+        return {"shell": {"command": f"{does} hagent-cli message post 'News.'"}}
 
     model = await _do(settings, fake, script, item)
     found = _own(fake) if place == "room" else [m["text"] for m in fake.posted()]

@@ -54,6 +54,10 @@ class NoAnswer(Answer):
     place: str | None = None
     limit = 1 << 40
 
+    def __init__(self, channel: Channel, item_id: str) -> None:
+        super().__init__(channel, item_id)
+        self._key = ""
+
     async def _grow(self, *, ended: bool = False) -> None:
         """Nobody reads a draft."""
 

@@ -1317,9 +1317,8 @@ class MachineComponent:
         if self._events is not None:
             self._events.publish(CHAT_TOPIC, action, agent_id, {"agent_id": agent_id})
 
-    def _grew(self, agent_id: str, ident: str, start: int, text: str) -> None:
+    def _grew(self, agent_id: str, data: Mapping[str, Any]) -> None:
         if self._events is not None:
-            data = {"message_id": ident, "from": start, "text": text}
             self._events.publish(TEXT_TOPIC, "grew", agent_id, data)
 
     async def halt(self, agent_id: str) -> None:

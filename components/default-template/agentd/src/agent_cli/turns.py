@@ -913,6 +913,7 @@ class Turns:
             count=item.count,
             said=answer.said,
             before=answer.before,
+            text_key=answer.key,
         )
         await self._keep(result)
         if ending.messages is not None:

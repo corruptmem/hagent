@@ -9,6 +9,7 @@ things of hagent (messages, questions, requests, Home Assistant) it runs
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -95,8 +96,8 @@ class Turn:
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
-    # The shell commands of this attempt.
-    commands: list[str] = field(default_factory=list)
+    # The IDs of the messages that the commands of this attempt posted.
+    receipts: set[str] = field(default_factory=set)
 
     def ends_in(self, seconds: float) -> None:
         """Set the time limit. The reader of stdout has the same one."""
@@ -152,33 +153,27 @@ class Turn:
         item, so ``started_by`` of a message in the chat names the item.
 
         The app does not know the attempt. It also does not know which session wrote a
-        message of a room. There, a command of this attempt must have the text. A
-        text from a file or a variable does not count, so the turn then asks."""
+        message of a room. There, only a receipt counts. A command that hides it does
+        not count, so the turn then asks."""
         item = self.item
         try:
             if item.kind in ROOM_KINDS:
                 view = self.view
                 return view is not None and any(
-                    is_agent(m.get("sender"), view.own) and self._wrote(m.get("text"))
+                    is_agent(m.get("sender"), view.own)
+                    and str(m["id"]) in self.receipts
                     for m in self.channel.room_after(view.room, view.last)
                 )
             return any(
                 m.raw.get("started_by") == item.id
                 and m.state == "final"
-                and (item.attempt == 1 or self._wrote(m.raw.get("text")))
+                and (item.attempt == 1 or m.id in self.receipts)
                 for m in self.channel.texts_after(item.id)
             )
         except ChannelError as err:
             # A message too many is better than a lost one.
             log.info("cannot read what this turn posted: %s", log_cause(err))
             return False
-
-    def _wrote(self, text: object) -> bool:
-        """True when a command of this attempt posts ``text``."""
-        words = str(text or "").strip()
-        return bool(words) and any(
-            words in c and re.search(r"\bpost\b", c) for c in self.commands
-        )
 
     @property
     def quiet(self) -> bool:
@@ -243,9 +238,8 @@ class PlainShell(Shell[Turn]):
         del tool_def
         if call.tool_name != "shell":
             return await handler(args)
-        ctx.deps.commands.append(str(args.get("command") or ""))
         try:
-            return await one_cancel(handler(args))
+            result = await one_cancel(handler(args))
         except TimeoutError as err:
             # The end of the time of the turn is a cancel here, and no TimeoutError.
             log.warning("the computer stalled at a command: %s", log_cause(err))
@@ -254,6 +248,21 @@ class PlainShell(Shell[Turn]):
         except BaseException:
             await one_cancel(_stop_lost(ctx), pass_on=False)
             raise
+        ctx.deps.receipts |= posted_ids(str(args.get("command") or ""), str(result))
+        return result
+
+
+def posted_ids(command: str, output: str) -> set[str]:
+    """The IDs that hagent-cli printed for its posts: a line ``id: …``, or the JSON of
+    the message. It prints nothing for a post that failed."""
+    if not re.search(r"\b(?:message|room)\s+post\s", command):
+        return set()
+    found = set(re.findall(r"(?m)^id: (\S+)$", output))
+    for line in output.splitlines():
+        if line.startswith("{"):
+            with contextlib.suppress(ValueError):
+                found.add(str(json.loads(line).get("id")))
+    return found
 
 
 # The machine belongs to the agent, so no command is blocked and nothing is

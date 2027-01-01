@@ -2077,7 +2077,7 @@ Fields of `POST /messages`:
 | `to` | list of person IDs or `null` | 1 to 50 IDs of `GET /people`, each once. Only with `notify`, `pin` or `choices`: with none of them no notice goes out. |
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
 | `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
-| `key` | text or `null` | 1 to 200 characters. A name for this post, for a safe retry (below). Only for a final message of the kind `text`. |
+| `key` | text or `null` | 1 to 200 characters. A name for this post, for a safe retry (below). Only for a message of the kind `text`. |
 | `interim` | boolean | Default false. True makes an interim message (below). Only for a final message of the kind `text`, with no `in_reply_to`, `title`, `pin`, `choices`, `expires_at`, `inbox`, `notify` or `to`. |
 
 A safe retry (TASK-295):
@@ -2087,6 +2087,8 @@ A safe retry (TASK-295):
   message. A new message gives `201`.
 - The key belongs to the agent. The first message with a key wins, also when the second
   body has another text.
+- A draft can have a key (TASK-310). A later post with this key gives the draft, also when
+  the post is final. Read `state`, and finish a draft with a `PATCH`.
 
 Interim messages (TASK-306):
 
@@ -2145,22 +2147,31 @@ Drafts:
 - The UI gets a change event for a draft at most once each second
   (section 18.3).
 - **Live text** (TASK-310). `PATCH /messages/<id>` with
-  `{"live": {"from": 120, "text": "<new part>"}}` says: from the character 120 on, the
-  text of the draft is this. `live` goes alone, without `final`. The answer is
-  `{"id", "state", "length"}`. An agent can send it several times each second:
+  `{"live": {"rev": 7, "from": 120, "text": "<new part>"}}` says: from the character 120
+  on, the text of the draft is this. `live` goes alone, without `final`. An agent can send
+  it several times each second:
+  - Each change gives the text a new **revision**, a number. `live` of a draft is its
+    revision, and `rev` names the revision that the call changes. The answer is
+    `{"id", "state", "live", "length"}`, with the new revision.
+  - A call with another revision changes nothing and fails with `conflict`. This occurs
+    when a response got lost, and after a restart of the app. The agent then reads the
+    draft and sends the whole text with `from` 0. `live` is 0 when the app has no text in
+    memory.
   - The app holds the text in memory. It writes the database at most each 5 seconds,
     and when the draft becomes final or cut. Each read of the channel and of the chat
-    gives the text of now.
-  - The same call again changes nothing. When `from` is above the length of the text,
-    the call fails with `conflict`. This occurs after a restart of the app. The agent
-    then sends the whole text with `from` 0.
+    gives the text of now. The app changes and ends the drafts of an agent one after
+    another, so no part comes after the last write.
   - The UI gets each new part as an event `machine_text`, at most ten times each
-    second for one draft. The part holds no secret that the app knows. An end that can
-    be the start of a secret waits for the next part.
-  - A draft has `"live": true`. An older app does not send it, and it refuses `live`.
+    second for one draft. An event names the revision before it, so a page that misses
+    one loads the chat.
+  - No event and no read of the UI shows a secret that the app knows. An end of a draft
+    that can be the start of a secret waits for the next part.
+  - An older app sends no `live` in a draft, and it refuses `live`.
   - The default agent makes a draft from the first words of each text that it writes for
     the chat, and sends a new part each 0.15 seconds. With an older app, a text becomes
     a draft at 400 characters, and the agent sends the whole text once each second.
+  - The draft of a text and its final post have the same `key`. The agent keeps the key
+    with the result of a turn. So a lost response or a crash makes no second message.
 
 Reads:
 
