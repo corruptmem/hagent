@@ -14,13 +14,16 @@
 # - The programs prove that Home Assistant is the one of this start (net.py).
 # - A machine has no network at all. Its way out is the egress proxy of the app.
 #
-# Three containers are also in another network:
+# Three containers also have another network. A filter in the kernel (filter.sh) closes it
+# before they start. The container with the filter has the network, and the other one uses
+# it:
 #
-# - `door` takes the connections of the person, on 127.0.0.1 only. This network leads to
-#   this computer (its gateway), and only the program door.py keeps the door away from it.
+# - `door-net` takes the connections of the person, on 127.0.0.1 only, for `door`. The
+#   filter lets only the answers out.
 # - `net` is the network of the app. The app needs the internet and its names for the
-#   egress proxy. The filter in `net` refuses each address that is not on the internet.
-# - `way-out` exists only with a real key, and it leads only to the model providers.
+#   egress proxy. The filter refuses each address that is not on the internet.
+# - `way-out-net` is the network of `way-out`, which exists only with a real key. The
+#   filter lets it reach only port 443 of an address on the internet.
 
 x-closed: &closed
   dns: [127.0.0.1]
@@ -33,6 +36,28 @@ x-program: &program
   pull_policy: never
   healthcheck: { disable: true }
   stop_grace_period: 1s
+
+# The network of another container, and the filter on its way out (filter.sh).
+x-filter: &filter
+  image: ${PLAYGROUND_PROJECT}-tools:${PLAYGROUND_TAG}
+  pull_policy: never
+  entrypoint: ["sh", "/playground/filter.sh"]
+  init: true
+  environment:
+    PLAYGROUND_REFUSED: ${PLAYGROUND_REFUSED}
+  volumes:
+    - ./filter.sh:/playground/filter.sh:ro
+  tmpfs: [/run]
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 1s
+  healthcheck:
+    test: ["CMD", "test", "-e", "/run/closed"]
+    start_period: 60s
+    start_interval: 200ms
+    interval: 1h
 
 services:
   ha:
@@ -53,33 +78,16 @@ services:
       - ./entity_notes:/config/custom_components/entity_notes:ro
     stop_grace_period: 1s
 
-  # The network of the app, and the filter on its way out (filter.sh). The app can start
-  # again and again, and the filter stays.
+  # The network of the app, and the filter on its way out. The app can start again and
+  # again, and the filter stays.
   net:
-    image: ${PLAYGROUND_PROJECT}-tools:${PLAYGROUND_TAG}
-    pull_policy: never
+    <<: *filter
     build: { context: ., target: tools }
-    entrypoint: ["sh", "/playground/filter.sh"]
-    init: true
+    command: [app]
     # Not `closed`: the app looks for the names of the internet. A name of the home finds
     # an address, and the filter refuses it.
     dns_search: .
     networks: { inside: { aliases: [app.playground.invalid] }, outside: {} }
-    environment:
-      PLAYGROUND_REFUSED: ${PLAYGROUND_REFUSED}
-    volumes:
-      - ./filter.sh:/playground/filter.sh:ro
-    tmpfs: [/run]
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [NET_ADMIN]
-    security_opt: ["no-new-privileges:true"]
-    stop_grace_period: 1s
-    healthcheck:
-      test: ["CMD", "test", "-e", "/run/closed"]
-      start_period: 60s
-      start_interval: 200ms
-      interval: 1h
 
   # Only this container starts with the keys of the model providers. The recorder sees
   # them in the calls.
@@ -127,14 +135,10 @@ services:
       - ${PLAYGROUND_ROOT}:${PLAYGROUND_ROOT}
       - ${PLAYGROUND_POOL_DIR}:${PLAYGROUND_POOL_DIR}:ro
 
-  door:
-    <<: [*program, *closed]
-    entrypoint: ["python", "-u", "/playground/door.py"]
-    init: true
+  door-net:
+    <<: [*filter, *closed]
+    command: [door]
     networks: { inside: { aliases: [door.playground.invalid] }, door: {} }
-    environment:
-      PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
-      PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
     ports:
       - "127.0.0.1:${PLAYGROUND_PORT}:8099"
       - "127.0.0.1:${PLAYGROUND_HA_PORT}:8123"
@@ -142,6 +146,17 @@ services:
       # The own pages of the agents. The UI names these ports, so they are the same
       # on the host.
       - "127.0.0.1:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}"
+
+  door:
+    <<: *program
+    entrypoint: ["python", "-u", "/playground/door.py"]
+    init: true
+    network_mode: service:door-net
+    depends_on:
+      door-net: { condition: service_healthy }
+    environment:
+      PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
+      PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
     volumes:
       - ./door.py:/playground/door.py:ro
     read_only: true
@@ -172,14 +187,22 @@ services:
     mem_limit: 2g
 
   # The way to the model providers. play.py starts it only with a real key.
-  way-out:
-    <<: *program
+  way-out-net:
+    <<: *filter
+    command: [way-out]
     # Not `closed`: it needs the name server of the computer for the three hosts.
     dns_search: .
     profiles: [real]
+    networks: { inside: { aliases: [way-out.playground.invalid] }, outside: {} }
+
+  way-out:
+    <<: *program
+    profiles: [real]
+    network_mode: service:way-out-net
+    depends_on:
+      way-out-net: { condition: service_healthy }
     entrypoint: ["python", "-u", "/playground/way_out.py"]
     init: true
-    networks: { inside: { aliases: [way-out.playground.invalid] }, outside: {} }
     volumes:
       - ./door.py:/playground/door.py:ro
       - ./way_out.py:/playground/way_out.py:ro
@@ -339,8 +362,7 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   door:
     driver_opts:
-      # A connection to another computer gets no answer. This does not stop one to
-      # the gateway, which is this computer.
+      # A connection to another computer gets no answer, also without the filter.
       com.docker.network.bridge.enable_ip_masquerade: "false"
   # IPv4 only, so the app and the way out have no IPv6 address at all.
   outside:

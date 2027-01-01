@@ -57,8 +57,8 @@ PAGE_PORTS = 8
 ROOTS = "/var/lib/hagent-p"
 # The containers that never end by themselves, with ``Playground.parts``.
 PARTS = (
-    *("door", "ha", "hagentd", "image", "incus"),
-    *("net", "quota", "recorder", "web"),
+    *("door", "door-net", "ha", "hagentd", "image"),
+    *("incus", "net", "quota", "recorder", "web"),
 )
 # Read the database with the migrations of an image. It changes nothing.
 CHECK = """
@@ -136,8 +136,8 @@ class Playground:
 
     @property
     def parts(self) -> tuple[str, ...]:
-        """The containers whose end is a fault. Without the last one, no model works."""
-        return (*PARTS, "model" if self.scripted else "way-out")
+        """The containers whose end is a fault. The last ones lead to the models."""
+        return (*PARTS, *(("model",) if self.scripted else ("way-out", "way-out-net")))
 
     def variables(self, *, keys: bool = False) -> dict[str, str]:
         """The variables of compose.yaml. Only the command that makes the containers

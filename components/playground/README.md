@@ -455,8 +455,9 @@ your browser ── door ─┬─ net ── hagentd ──┬── ha (Home A
 - `incus_gate.py` is the way from the app to Incus. The app connects to a socket, as on a
   real installation. The gate adds the certificate of this playground. Incus accepts it
   only for this one project.
-- `filter.sh` is the filter on the way out of the app. It runs in the container `net`, and
-  the app uses the network of this container.
+- `filter.sh` is the filter on the way out of the app, of `door` and of `way-out`. It runs
+  in the containers `net`, `door-net` and `way-out-net`. Each of the three uses the
+  network of its container.
 - `Dockerfile` makes the files of the machine image from the image of the agent, as a
   release does. The container `image` serves them.
 - The container `quota` runs the quota service of a real host for the storage pool
@@ -485,13 +486,13 @@ one works without the others:
 1. The containers are in an internal network. It has no route to your computer, to your
    home network or to the internet. The exceptions are below. A machine has no network at
    all: its only way out is the egress proxy of the app.
-2. **The filter below the app.** The app needs the internet for its egress proxy. The
-   filter in the kernel refuses each IPv4 address that is not on the internet: private,
-   link-local, multicast and shared ones, and so the ones of a tailnet too. It refuses the
-   networks of your computer, also public ones, and each IPv6 address. It looks at the
-   address of each packet. So it also holds when a name gets another address after the
-   check of the app. The app has no right to change the filter. The app starts only when
-   the filter is there.
+2. **The filter** (`filter.sh`). Three containers have a second network, and a filter in
+   the kernel closes it before they start. It looks at the address of each packet. So it
+   also holds when a name gets another address after a check, and when the program starts
+   again. The programs have no right to change it. For the app, it refuses each IPv4
+   address that is not on the internet: private, link-local, multicast and shared ones,
+   and so the ones of a tailnet too. It also refuses the networks of your computer, also
+   public ones, and each IPv6 address.
 3. The containers use only names below `playground.invalid`. No other network has such a
    name. Most containers have no name server.
 4. Each start makes a random value, and the HA of the playground shows it. The app and
@@ -508,21 +509,22 @@ that the app needs "low-level": the filter of system calls and the range of the 
 With these settings, an app with bad intent can perhaps leave the project. So the border
 stops mistakes and not an attack by the app. An agent does not control the app.
 
-Three containers have a second network:
+These three containers have a second network:
 
-- `net`, with the app. See rule 2. It knows the names of your home network, because Docker
-  asks the name server of your computer. So a program in the app can read such an address,
-  but it cannot connect to it.
-- `door`, because Docker publishes no port of an internal network. **The network does
-  not fully close this container.** Its second network has a gateway, and the gateway is
-  your computer. So the container can connect to a program that listens on all addresses
-  of your computer. Other computers get no usable address from it, so their answers do
-  not come back. Only the program `door.py` prevents such connections: it connects each
-  port to one fixed container, no request can name another one, and no code of an agent
-  runs there.
-- `way-out`, only when you set a real key. It leads to `api.openai.com`,
-  `api.anthropic.com` and `openrouter.ai`, and only to addresses on the internet. The
-  recorder encrypts its connections, so this container sees no key.
+- The app, for its egress proxy. It knows the names of your home network, because Docker
+  asks the name server of your computer. So a program in the app can read such an
+  address, but it cannot connect to it.
+- `door`, because Docker publishes no port of an internal network. The filter lets only
+  the answers to your connections out. The program `door.py` also connects each port to
+  one fixed container, and no request can name another one.
+- `way-out`, only when you set a real key. The filter lets it reach only port 443 of the
+  addresses on the internet, with the same exceptions as for the app. The program
+  `way_out.py` leads only to `api.openai.com`, `api.anthropic.com` and `openrouter.ai`.
+  The recorder encrypts its connections, so this container sees no key.
+
+The filter also refuses a name server of your home network. This is no problem when your
+computer has a name server of its own, as `systemd-resolved` of Debian and Ubuntu. Docker
+then asks it from outside the container.
 
 More rules:
 
@@ -547,5 +549,6 @@ More rules:
   name that leads to a private address, unless you allow this address.
 - The container `quota` has the right to change the storage pool, as the service of a real
   host. It has no network, and no code of an agent runs there.
-- No container has the socket of Docker. Only `quota` and `net` have a right that a normal
-  container does not have.
+- No container has the socket of Docker. Only `quota` and the containers of the filter
+  (`net`, `door-net` and `way-out-net`) have a right that a normal container does not
+  have.

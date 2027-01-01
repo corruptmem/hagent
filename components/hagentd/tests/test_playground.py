@@ -124,18 +124,23 @@ def test_only_three_containers_are_in_a_network_with_a_way_out() -> None:
         mode = service.get("network_mode")
         if name in {"web", "incus", "quota", "copy", "machine"}:
             assert mode == "none"
-        elif name in {"hagentd", "setup"}:
-            # Below the filter.
-            assert mode == "service:net"
+        elif name in below:
+            # It starts only when the filter is there.
+            assert mode == f"service:{below[name]}"
+            if name != "setup":
+                waits = service["depends_on"][below[name]]
+                assert waits == {"condition": "service_healthy"}
         else:
             assert mode is None
             ways = {"door": {"door"}, "way-out": {"outside"}, "net": {"outside"}}
             assert set(service["networks"]) == {"inside"} | ways.get(name, set())
             assert service["dns_search"] == "."
-        if name in {"ha", "model", "recorder", "image", "door"}:
+        if name in ways:
+            assert service["entrypoint"] == ["sh", "/playground/filter.sh"]
+        if name in {"ha", "model", "recorder", "image", "door-net"}:
             assert service["dns"] == ["127.0.0.1"]
         for port in service.get("ports", ()):
-            assert name == "door"
+            assert name == "door-net"
             assert port.startswith("127.0.0.1:")
         assert "privileged" not in service
         assert "docker.sock" not in json.dumps(service)
@@ -177,6 +182,9 @@ async def test_the_door_connects_only_to_its_fixed_places(
                 writer.close()
     assert asked == [place for place in places.values() for _ in range(2)]
 
+    ways = {"door-net": {"door"}, "way-out-net": {"outside"}, "net": {"outside"}}
+    below = {"hagentd": "net", "setup": "net"}
+    below |= {"door": "door-net", "way-out": "way-out-net"}
 
 def test_each_name_is_one_that_no_network_has() -> None:
     """Docker asks the network of the computer for a name that it does not know yet.

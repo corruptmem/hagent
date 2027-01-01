@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import errno
 import hashlib
 import http.client
 import http.server
@@ -45,7 +46,8 @@ from playwright.sync_api import Locator, Page, Route, WebSocket, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import model  # the path above
+import machines  # the path above
+import model
 import play
 
 LIGHT = "light.kitchen_lights"
@@ -2027,21 +2029,34 @@ def test_no_part_reaches_the_network_of_the_computer(
         port = str(s.getsockname()[1])
         program = base64.b64encode(LOOK.encode()).decode()
         places = " ".join([f"{a},{port}" for a in sorted(own)])
-        places += "".join(f" {a},{p}" for a in sorted(router | fixed) for p in (53, 80))
+        others = sorted(router | fixed)
+        places += "".join(f" {a},{p}" for a in others for p in (53, 80, 443))
         command = f"echo {program} | base64 -d | python3 - {places}"
         # The proof of the test: with no filter, this computer answers.
-        network = f"{world.playground.project}_outside"
-        image = f"{world.playground.project}-app"
-        opened = world.playground.docker(
-            *("run", "--rm", f"--network={network}", "--entrypoint=sh"),
-            *(image, "-c", command),
-        ).decode()
         bare = {a for a in own if ":" not in a}
-        assert bare & set(opened.split()), opened
-        # The app, the only container with the way out, and the others.
-        names = ("hagentd", "ha", "incus", "model", "recorder", "image")
+        for network in ("outside", "door"):
+            opened = world.playground.docker(
+                *("run", "--rm", f"--network={world.playground.project}_{network}"),
+                *("--entrypoint=sh", f"{world.playground.project}-app", "-c", command),
+            ).decode()
+            assert bare & set(opened.split()), (network, opened)
+        # The way to the model providers, with no key. Only a start with a key has it.
+        refused = ", ".join(machines.own_networks(links))
+        world.playground.compose(
+            *("--profile=real", "up", "--detach", "--no-build", "way-out"),
+            quiet=True,
+            more={"PLAYGROUND_REFUSED": refused},
+        )
+        # The three with another network, and the others.
+        others = ["ha", "incus", "model", "recorder", "image"]
+        names = ["hagentd", "door", "way-out", *others]
         for name, seen in world.each(names, command).items():
             assert seen.split() == [], name
+        # The filter stays when the programs start again.
+        world.playground.compose("--profile=real", "restart", "door", "way-out")
+        for name, seen in world.each(("door", "way-out"), command).items():
+            assert seen.split() == [], name
+        _look_at_the_way_out(world, sorted(bare | router))
         # A machine has no network at all, only the proxy of the app.
         agent = world.agents[0]
         assert world.inside(agent, "ls /sys/class/net").split() == ["lo"]
@@ -2058,6 +2073,51 @@ def test_no_part_reaches_the_network_of_the_computer(
     assert not running & {"zeroconf", "ssdp", "dhcp", "bluetooth", "usb", "cloud"}
 
 
+def _look_at_the_way_out(world: World, private: list[str]) -> None:
+    """Dummy providers: a public server, and names that got a private address after the
+    check of the program. Only the filter stops these. Its answer is EHOSTUNREACH, and
+    the one of a computer with no program is another error."""
+    program = base64.b64encode(PROVIDER.encode()).decode()
+    command = f"echo {program} | base64 -d | python3 - {' '.join(private)}"
+    rows = [line.split() for line in world.inside("way-out", command).splitlines()]
+    stopped = str(errno.EHOSTUNREACH)
+    assert rows[:2] == [["public", "200", "0"], ["port-80", stopped]]
+    assert rows[2:] == [[address, "502", stopped] for address in private]
+
+
+PROVIDER = """\
+import asyncio, sys
+sys.path.insert(0, "/playground")
+import way_out
+
+async def error(address, port):
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(address, port), 10)
+        writer.close()
+        return 0
+    except OSError as err:
+        return err.errno
+
+async def main():
+    way_out.HOSTS = ("provider.invalid",)
+    public = await way_out.public_address("pypi.org")
+    server = await asyncio.start_server(way_out.serve, "127.0.0.1", 0)
+    async def ask(address):
+        async def found(_):
+            return address
+        way_out.public_address = found
+        place = server.sockets[0].getsockname()
+        reader, writer = await asyncio.open_connection(*place)
+        writer.write(b"CONNECT provider.invalid:443 HTTP/1.1\\r\\n\\r\\n")
+        line = await asyncio.wait_for(reader.readline(), 20)
+        writer.close()
+        return line.split()[1].decode(), await error(address, 443)
+    print("public", *await ask(public))
+    print("port-80", await error(public, 80))
+    for address in sys.argv[1:]:
+        print(address, *await ask(address))
+asyncio.run(main())
+"""
 LOOK = """\
 import socket, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -2104,7 +2164,7 @@ def test_the_way_out_has_the_normal_rules(world: World) -> None:
 def test_the_door_has_connections_only_to_its_fixed_places(
     world: World,
 ) -> None:
-    """The network of the door does not stop others, so look at the real ones."""
+    """Look at the real connections, below the filter."""
     look = (
         "import socket, struct\n"
         "for line in open('/proc/net/tcp').readlines()[1:]:\n"
