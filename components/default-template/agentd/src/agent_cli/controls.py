@@ -308,19 +308,19 @@ class Controls:
         """Run until the task is cancelled. A failure never stops the agent: an older
         app has smaller limits, and the message box then has no such control."""
         async with asyncio.TaskGroup() as group:
-            if self._watch_settings:
-                group.create_task(self._watch())
+            if self._watch_settings and sys.platform == "linux":
+                ready = asyncio.Event()
+                group.create_task(self._watch(ready))
+                await ready.wait()
             await self._upkeep()
 
-    async def _watch(self) -> None:
+    async def _watch(self, ready: asyncio.Event) -> None:
         """The app replaces the .data link in the mounted directory."""
-        if sys.platform != "linux":
-            return
         try:
             with Inotify() as watch:
                 watch.add_watch(self._folder, Mask.MOVED_TO | Mask.CLOSE_WRITE)
                 before = await asyncio.to_thread(self._settings)
-                self.look()
+                ready.set()
                 async for event in watch:
                     if event.name is None or event.name.name in {".data", FILE}:
                         now = await asyncio.to_thread(self._settings)
@@ -329,6 +329,8 @@ class Controls:
                             self.look()
         except OSError as err:
             log.info("cannot watch the message settings: %s", log_cause(err))
+        finally:
+            ready.set()
 
     async def _upkeep(self) -> None:
         while True:
