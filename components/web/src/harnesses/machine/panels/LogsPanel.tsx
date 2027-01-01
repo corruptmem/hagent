@@ -199,7 +199,11 @@ export default function LogsPanel({ agentId }: PanelProps) {
         </div>
       </div>
       {error && off === null ? <ErrorMessage error={error} /> : null}
-      {off !== null ? <p className="meta">{OFF[off] ?? OFF.stopped}</p> : null}
+      {off !== null ? (
+        <p className="warning-box" role="status">
+          {OFF[off] ?? OFF.stopped}
+        </p>
+      ) : null}
       <div
         ref={box}
         className="machine-log-lines"
@@ -214,7 +218,7 @@ export default function LogsPanel({ agentId }: PanelProps) {
         }}
       >
         {log === null && !error ? <Loading /> : null}
-        {log !== null && lines.length === 0 ? (
+        {log !== null && !error && lines.length === 0 ? (
           <EmptyState>No lines.</EmptyState>
         ) : null}
         {lines.map((line) => (
