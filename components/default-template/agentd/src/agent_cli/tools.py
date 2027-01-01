@@ -53,6 +53,7 @@ from agent_cli.channel import ROOM_KINDS, Channel, ChannelError, Item
 from agent_cli.journal import log_cause
 from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
+from agent_cli.rescue import Rescue, filtered
 from agent_cli.rooms import TALK_MESSAGES, RoomView
 from agent_cli.trace import traceparent
 from agent_cli.waits import one_cancel
@@ -74,7 +75,8 @@ class Turn:
     the steps. ``past`` is the history before the turn, ``text`` the prompt, ``seen``
     the messages of the run so far, ``taken`` the last input that the provider
     accepted, and ``kept`` the history of a turn that ended.
-    ``lost`` is what the run lost of ``past``, while no file tells it yet.
+    ``lost`` is the text for the operator about a new context, while no file tells it
+    yet. ``rescue`` is the help for a context that the provider does not take.
     ``deadline`` is the end of the turn (``time.monotonic``), with all its checks and
     repairs."""
 
@@ -92,6 +94,7 @@ class Turn:
     taken: Sequence[ModelMessage] = ()
     past: Sequence[ModelMessage] = ()
     lost: str = ""
+    rescue: Rescue | None = None
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
@@ -452,7 +455,8 @@ class EmptyEnd(AbstractCapability[Turn]):
         response: ModelResponse,
     ) -> ModelResponse:
         del request_context
-        ctx.deps.called = True
+        if not filtered(response):
+            ctx.deps.called = True
         if (
             not (ctx.deps.quiet or ctx.deps.item.kind == "room")
             # A cut or refused response is a failure, not an end.

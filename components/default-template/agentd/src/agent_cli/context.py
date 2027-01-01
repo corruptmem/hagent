@@ -30,7 +30,7 @@ from typing import Any
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import ModelHTTPError, RetryModelRequest
+from pydantic_ai.exceptions import RetryModelRequest
 from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -40,12 +40,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestContext
-from pydantic_ai.usage import RequestUsage
-from pydantic_ai_harness.compaction import (
-    ClearToolResults,
-    SlidingWindowCompaction,
-    TieredCompaction,
-)
 
 from agent_cli.edit import (
     BadContextError,
@@ -53,6 +47,7 @@ from agent_cli.edit import (
     fingerprint,
     prompt_text,
     size_of,
+    unmeasured,
 )
 from agent_cli.history import (
     CONTEXT,
@@ -65,6 +60,7 @@ from agent_cli.history import (
     write_file,
 )
 from agent_cli.journal import log_cause
+from agent_cli.rescue import fault_of, filtered
 from agent_cli.settings import Settings
 from agent_cli.store import Store, StoreError, checked_name
 from agent_cli.tools import Turn
@@ -79,20 +75,9 @@ from agent_cli.workfile import (
 
 log = logging.getLogger(__name__)
 
-# The statuses that the content of a call can cause: the saved history, the
-# prompt or a tool output.
-CONTENT_REFUSED = frozenset({400, 413, 422})
-# The most tokens that the history of a call has with no setting. A model with a small
-# window gets half of it, so that the instructions, the tools and the answer have room.
-# A larger window does not raise it: an agent pays for its whole history in each call.
-# After an hour with no call, Anthropic writes the history to its cache again, for
-# 2 times the input price. At 3 USD for a million tokens, this is 0.36 USD for 60,000
-# tokens and 1.20 USD for 200,000. The default budget of a day is 0.50 USD.
-MOST_TOKENS = 60_000
 # The variables of the shell of the agent, for ``agent-cli context``.
 FILE_VAR = "AGENTD_CONTEXT"
 PROMPT_VAR = "AGENTD_CONTEXT_PROMPT"
-LIMIT_VAR = "AGENTD_CONTEXT_LIMIT"
 START = 60
 # Notes for the meter.
 USED = "context edit: used"
@@ -105,34 +90,14 @@ KEPT = (NOT_USED, STOPPED)
 NO_FILE = "context edit: not possible now, the program cannot write the file"
 
 
-def target_tokens(settings: Settings, window: int | None) -> int:
-    """The size of the history that the automatic compaction holds."""
-    if settings.history_tokens is not None:
-        return settings.history_tokens
-    return min(MOST_TOKENS, window // 2) if window else MOST_TOKENS
-
-
-def compaction(target: int) -> TieredCompaction[Any]:
-    """The last guard of the size. No tier calls a model, so a long chat never costs
-    more and a spent budget never stops the compaction."""
-    return TieredCompaction(
-        tiers=[
-            ClearToolResults(keep_pairs=3),
-            SlidingWindowCompaction(
-                keep_tokens=target // 2, preserve_first_user_message=False
-            ),
-        ],
-        target_tokens=target,
-    )
-
-
 # ------------------------------------------------------------------------ edit
 
 
 def _live(new: ModelMessage, old: Sequence[tuple[Any, Any]]) -> ModelMessage:
     """A changed message with the live parts of the run where they did not change: the
-    file has no image and no pin. ``old`` has pairs of a part in the file and the live
-    one. A prompt can have the same text in another form, and it needs its pin too."""
+    file has no image. ``old`` has pairs of a part in the file and the live one. A
+    prompt can have the same text in another form, and the prompt cache needs the live
+    one."""
     parts = [
         next((live for shown, live in old if shown == p or _same_prompt(shown, p)), p)
         for p in new.parts
@@ -170,19 +135,11 @@ def edited(
     return [same.get(line_of(m)) or _live(m, old) for m in messages]
 
 
-def _unmeasured(message: ModelMessage) -> ModelMessage:
-    """``message`` with no usage. The compaction would take the old size of the context
-    from it."""
-    if isinstance(message, ModelResponse) and message.usage.input_tokens:
-        return replace(message, usage=RequestUsage())
-    return message
-
-
 @dataclass
 class ContextFile(AbstractCapability[Turn]):
-    """Gives the agent the context of one run as a file, takes its changes, and holds
-    the history below ``target``. ``prompt`` is the text of the turn with the folder
-    name ``turn``. ``notes`` are the lines for the next meter.
+    """Gives the agent the context of one run as a file, and takes its changes.
+    ``prompt`` is the text of the turn with the folder name ``turn``. ``notes`` are the
+    lines for the next meter.
 
     Each look at the files runs to its end, also when a stop comes (``last_write``).
     Else a late write could replace what the end of the turn saves."""
@@ -190,7 +147,6 @@ class ContextFile(AbstractCapability[Turn]):
     history: History
     turn: str
     prompt: str
-    target: int
     notes: list[str]
     # The provider took a call of this run.
     _begun: bool = field(default=False, init=False)
@@ -210,17 +166,11 @@ class ContextFile(AbstractCapability[Turn]):
         self._file = WorkFile(self.history.path.parent)
 
     @property
-    def limit(self) -> int:
-        """The most tokens of an edited file. The compaction would cut a larger one."""
-        return 2 * self.target
-
-    @property
     def env(self) -> dict[str, str]:
         """For ``agent-cli context`` in the shell of the agent."""
         return {
             FILE_VAR: str(self._file.path),
             PROMPT_VAR: fingerprint(self.prompt),
-            LIMIT_VAR: str(self.limit),
         }
 
     async def before_model_request(
@@ -232,15 +182,10 @@ class ContextFile(AbstractCapability[Turn]):
             self._edit = await last_write(self._look, list(ctx.messages))
         else:
             await last_write(self._clean)
-        guard: TieredCompaction[Turn] = compaction(self.target)
-        request_context = await guard.before_model_request(ctx, request_context)
         if self._edit is None:
             return request_context
         self._plain = list(request_context.messages)
-        # The guard changes the messages of its context, so the edit has its own.
-        trial = replace(ctx, messages=self._edit)
-        request_context = replace(request_context, messages=list(self._edit))
-        return await guard.before_model_request(trial, request_context)
+        return replace(request_context, messages=list(self._edit))
 
     async def after_model_request(
         self,
@@ -252,6 +197,11 @@ class ContextFile(AbstractCapability[Turn]):
         """The provider took the messages, and no tool of the response runs yet."""
         del request_context
         edit, self._edit = self._edit, None
+        if filtered(response):
+            # It did not take them: the run now fails.
+            if edit is not None:
+                await last_write(self._refuse, "the provider blocked it")
+            return response
         if edit is not None:
             # The response can be there already.
             ends = isinstance(ctx.messages[-1], ModelResponse)
@@ -260,6 +210,8 @@ class ContextFile(AbstractCapability[Turn]):
         if isinstance(sent[-1], ModelResponse):
             sent.pop()
         ctx.deps.taken = sent
+        if ctx.deps.rescue is not None:
+            ctx.deps.rescue.took(sent)
         # The meter of this call had the notes.
         await last_write(self._keep_notes)
         if not self._begun or edit is not None:
@@ -285,13 +237,17 @@ class ContextFile(AbstractCapability[Turn]):
         error: Exception,
     ) -> ModelResponse:
         """The call with an edit failed, so the edit goes. When the provider refused the
-        content, ask again with the old messages."""
-        del ctx, request_context
+        content, ask again with the old messages. Ask one time more after a refusal with
+        an unknown cause."""
+        del request_context
         if self._edit is None:
+            rescue = ctx.deps.rescue
+            if rescue is not None and rescue.repeats(error):
+                log.warning("the same call once more: %s", log_cause(error))
+                raise RetryModelRequest from error
             raise error
         self._edit = None
-        status = error.status_code if isinstance(error, ModelHTTPError) else None
-        if status not in CONTENT_REFUSED:
+        if fault_of(error) is None:
             await last_write(self._refuse, "the model call with it failed")
             raise error
         await last_write(self._refuse, "the provider refused it")
@@ -348,7 +304,7 @@ class ContextFile(AbstractCapability[Turn]):
         changed, version = unstamped(data)
         if version == version_of([line_of(m) for m in changed]):
             return None
-        check(changed, prompt=fingerprint(self.prompt), limit=self.limit)
+        check(changed, prompt=fingerprint(self.prompt))
         need_version(version)
         count = self._copies.get(version)
         if count is None:
@@ -360,7 +316,7 @@ class ContextFile(AbstractCapability[Turn]):
         found = edited(changed, self._lines[:count], messages[:count])
         was, now = size_of(messages[:count]), size_of(found)
         self.notes.append(f"{USED}. About {was} tokens became {now}")
-        return [_unmeasured(m) for m in (*found, *messages[count:])]
+        return [unmeasured(m) for m in (*found, *messages[count:])]
 
     def _refuse(self, why: str) -> None:
         """Keep the file that the program took, and tell the agent."""
@@ -546,14 +502,13 @@ def main(argv: Sequence[str]) -> int:
         parser.error(f"cannot read {file}: {err.strerror}")
     own = found.session is None
     prompt = os.environ.get(PROMPT_VAR) if own else None
-    limit = os.environ.get(LIMIT_VAR) if own else None
     try:
         messages, version = unstamped(data)
         print(f"file: {file}")
         size = size_of(messages)
         print(f"messages: {len(messages)}, about {size} tokens\n")
         print(listing(messages, prompt, found.largest))
-        check(messages, prompt=prompt, limit=int(limit) if limit else None)
+        check(messages, prompt=prompt)
         if prompt:
             need_version(version)
     except BadContextError as err:

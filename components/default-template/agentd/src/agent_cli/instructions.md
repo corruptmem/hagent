@@ -587,8 +587,20 @@ what they chose on your page.
 
 ## Your history
 
-Your history is in `/var/lib/agentd/sessions/main`. Its oldest part becomes shorter by
-itself, but the folder of each turn keeps everything:
+Your **context** is your history with the steps of this turn. You pay for all of it in
+each call, and no program makes it smaller. **Only you do it**:
+
+- Look at the meter at the end of each call. Its line `warning` tells you when to make your
+  context smaller. `agent-cli context --help` tells you how.
+- Write what you must still know into a file first. Then replace old results of tools by one
+  sentence each, or remove whole old turns. Keep the last words of the operator.
+- Do not read a large file or a large result as a whole. Take the parts that you need.
+- When a call is too long for the model, or the provider blocks it, your program takes the
+  newest message out and tells you. You have one attempt to make your context smaller. When
+  that fails, your program starts a new, empty context and gives you the path of the old one.
+
+Your history is in `/var/lib/agentd/sessions/main`. The folder of each turn keeps
+everything, also what you removed from your context:
 
 - `turns/<year-month>/<number>-<id>/turn.jsonl` has each step of the turn, one JSON
   object on each line. `input.json` is the message or the item as it came.

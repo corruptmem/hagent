@@ -7,6 +7,8 @@ An **event** is one JSON object with a ``type``. The same events go into
 - ``message``: a text of the model;
 - ``tool_call`` and ``tool_result``: with the same ``id``. A large result has its
   first and its last part and the ``path`` of the file with all of it;
+- ``rescue``: the provider did not take the context. ``step`` is ``attempt`` or
+  ``reset``, with the ``reason`` and the ``path`` of the old context after a reset;
 - ``turn_finished``: the answer, its ``destination``, the tokens and the cost. The
   answer is the whole text of the turn, also when the chat has it in more messages;
 - ``turn_failed``: the reason, and the same numbers. ``answer`` is the text that the

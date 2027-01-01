@@ -294,6 +294,7 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | `sessions/NAME/context.json` | The history that the next turn gets. See "The context and its cost". |
 | `sessions/NAME/context.edit.json` | The copy that the agent can change while a turn runs. |
 | `sessions/NAME/context.refused.json` | The last bad change of the agent. |
+| `…/context.before-reset.json` | In the folder of a turn: the old context, when the turn started a new one. |
 | `sessions/NAME/turns/YYYY-MM/NNNN-ID/` | One folder for each turn. |
 | `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
 | `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
@@ -324,8 +325,9 @@ messages. The agent pays for all of it in each call.
 
 **The meter.** Each model call of a turn ends with a block `<meter>`. It has the turn,
 the time, the model, the cost of today and of the turn, the size of the messages, the
-context window (the most tokens of a call) and the cached tokens of the last call. A
-value that nobody knows is `unknown`. So is the cost of the turn after a call with no
+context window (the most tokens of a call) and how much of it is used, the cost of the
+messages in the next call, and the cached tokens of the last call. A value that nobody
+knows is `unknown`. So is the cost of the turn after a call with no
 usage. The program makes the block for one call, and no history has it. The quick check
 of a room is no turn, so it has no meter.
 
@@ -347,9 +349,8 @@ The program checks these points:
 - The file parses.
 - Each tool call has its result, and each result has the tool of its call.
 - The prompt of the turn is there, with its `metadata`.
-- The size is at most 2 times the limit of the history.
 - The file does not come from an old copy. The `metadata` of the prompt has a version. A
-  copy is old when an edit or the automatic compaction changed its messages later.
+  copy is old when another edit or a rescue changed its messages later.
 
 A bad change does nothing. The bad file stays as `context.refused.json`, and the meter
 tells the reason. The old messages also stay when the call with a change fails, for
@@ -357,9 +358,8 @@ example because the provider refuses it. A change that no call used before the e
 turn does nothing, and the next turn tells it. The reason stays in `context.notice.json`
 until a model answered a call with it, so it also comes after a restart.
 
-When the provider refuses a later call of a turn, the history keeps the last input that the
-provider took. When the provider refuses this input in the next turn, the program tries
-smaller histories.
+When a later call of a turn fails for good, the history keeps the last input that the
+provider took.
 
 Write a draft beside the file, check it, and then move it over the file with `mv`. A
 command in the background that still writes into the file can lose its change.
@@ -371,13 +371,53 @@ An older agent reads `context.json` too, because it is still one JSON list. A fi
 older agent needs no change. An invocation runs beside the chat with a history of its
 own. It has a meter, but no file.
 
-**The limit of the history.** `AGENTD_HISTORY_TOKENS` sets the size at which the program
-removes old tool results and then the oldest messages. With `auto`, the default, it is
-60,000 tokens, or half of the context window if that is less. A larger window does not
-raise it, because of the cost. After an hour with no call, Anthropic writes the whole
-history to its cache again, for 2 times the input price. At 3 USD for a million tokens,
-that costs 0.36 USD for 60,000 tokens and 1.20 USD for 200,000 tokens. The default
-budget of a day is 0.50 USD.
+**No automatic limit.** Only the agent makes its context smaller. No program removes, cuts
+or sums up a part of it. An old value of `AGENTD_HISTORY_TOKENS` has no effect.
+
+So the history can grow to the context window of the model. The daily budget is the guard
+of the operator. After an hour with no call, Anthropic writes the whole history to its
+cache again, for 2 times the input price. At 3 USD for a million tokens, that costs
+0.24 USD for 40,000 tokens and 1.20 USD for 200,000 tokens. The default budget of a day is
+0.50 USD. The meter shows this cost and warns in steps:
+
+| Step | The meter asks for a smaller context |
+|---|---|
+| 40,000 tokens of messages | when the task ends |
+| 70 % of the window, without the room for the answer | when the task ends |
+| One call with no cache costs 25 % of the budget of a day | now |
+| 100,000 tokens of messages | now |
+| 85 % of the window, without the room for the answer | now |
+
+**The rescue.** A call can fail because of its content. Then each later call would fail
+too. The rescue has two steps (`rescue.py`):
+
+1. **The attempt.** The agent gets its context without the newest message. A short text in
+   the place of a result has its size and the path of the file with all of it. When the call
+   was too long, more of the newest results go out, until about 8,000 tokens are free (at
+   most an eighth of the context). A note tells what happened. The attempt worked when the
+   messages have at most 70 % of the size that did not fit.
+2. **The reset.** When the next such error comes before that, a new, empty context starts in
+   the same session. It has the item of the turn with its text, the cause and the path of the
+   old context. The operator reads one line about it.
+
+| Error | The attempt | The reset |
+|---|---|---|
+| Too long for the model, also HTTP 413 and "request too large" | yes | yes |
+| The history alone costs more than the whole budget of a day | yes | yes |
+| Blocked by the provider: an error, or an answer with no text | yes, with the cause in the note | yes |
+| Another HTTP 400, 413 or 422 | after the same call failed a second time | yes |
+| A spent budget, no credit, 401, 403, 404, 429, 5xx, no network, a model that is gone | no | no |
+
+- **No loss.** `context.json` gets the context of a step only after the provider took a call
+  with it. So a crash, a stop or a wrong setting leaves the old history.
+- **The old context** stays as `context.before-reset.json` in the folder of the turn. All of
+  them stay. They go only with the folder of their turn, at the limit of 1 GiB.
+- **No loop.** A turn has one reset and at most 3 attempts. An item that also fails in the
+  new context ends as failed, with a message to the operator. It does not come back.
+- When no call of the turn worked and the cause is not known, a setting can be the cause. Then
+  the item waits and comes again, as after each other refused call.
+- A model or an effort that the operator chose for one message never causes a reset.
+- An invocation has no saved context, so it has no rescue.
 
 ### The root process agentd
 

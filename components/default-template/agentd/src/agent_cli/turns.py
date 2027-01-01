@@ -34,7 +34,6 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
-from pydantic_ai_harness.compaction import pin
 
 from agent_cli import metadata
 from agent_cli.answer import Answer
@@ -47,13 +46,7 @@ from agent_cli.channel import (
     Item,
 )
 from agent_cli.check import must_read
-from agent_cli.context import (
-    CONTENT_REFUSED,
-    FILE_VAR,
-    ContextFile,
-    compaction,
-    target_tokens,
-)
+from agent_cli.context import FILE_VAR, ContextFile
 from agent_cli.controls import chosen, pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
 from agent_cli.files import attach_file
@@ -65,7 +58,6 @@ from agent_cli.history import (
     after_stop,
     closed,
     open_turn,
-    smaller,
 )
 from agent_cli.journal import log_cause
 from agent_cli.meter import RULE, Meter, Used, context_window
@@ -79,7 +71,6 @@ from agent_cli.models import (
     call_state,
     error_text,
     has_cap,
-    model_key,
     portable,
     run_settings,
 )
@@ -100,6 +91,7 @@ from agent_cli.replies import (
     person_waits,
     place_of,
 )
+from agent_cli.rescue import ALSO_NEW, Rescue, Step, fault_of, filtered, named, too_dear
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
 from agent_cli.spending import MeteredModel, Spending, price_of
@@ -218,13 +210,11 @@ class Basis:
 
 @dataclass(frozen=True, slots=True)
 class ChatRun:
-    """How a turn of the chat ended. ``past`` is the history that the run got.
-    ``lost`` is the text for the operator when it is smaller than the saved
-    one."""
+    """How a turn of the chat ended. ``lost`` is the text for the operator when a new
+    context started and no file tells it yet."""
 
     said: Any
     messages: list[ModelMessage]
-    past: list[ModelMessage]
     lost: str = ""
     error: Exception | None = None
 
@@ -356,12 +346,11 @@ class Turns:
         brief = await asyncio.to_thread(metadata.brief, self._settings.metadata, facts)
         return Basis(facts, brief)
 
-    async def _run(  # noqa: PLR0913 - the parts of one run
+    async def _run(
         self,
         basis: Basis,
         turn: Turn,
-        text: str,
-        history: list[ModelMessage],
+        step: Step,
         *,
         output: Any = str,
         seen: Sequence[ModelMessage] = (),
@@ -369,7 +358,7 @@ class Turns:
         """One run. Raise ``BlockedError`` when no model call works now.
         ``seen`` gets the messages of the run (``capture_run_messages``)."""
         try:
-            done = await self._run_with(basis, turn, text, history, output=output)
+            done = await self._run_with(basis, turn, step, output=output)
         except (NoModelError, ModelHTTPError) as err:
             # After a call that worked, a refused call is the fault of this run:
             # the model takes calls. The run can have paid and used tools, so it
@@ -398,8 +387,7 @@ class Turns:
         self,
         basis: Basis,
         turn: Turn,
-        text: str,
-        history: list[ModelMessage],
+        step: Step,
         *,
         output: Any,
     ) -> tuple[Any, list[ModelMessage]]:
@@ -436,13 +424,12 @@ class Turns:
 
         alone = turn.answer is None
         window = context_window(basis.facts, key, model.context_window)
-        target = self._target(basis, turn, window)
         folder = turn.record.folder.name
         # An invocation runs beside the chat, and no session keeps its messages.
         file = (
             None
             if alone
-            else ContextFile(self._history, folder, text, target, self._notes)
+            else ContextFile(self._history, folder, step.text, self._notes)
         )
         used = turn.record.used
         meter = Meter(
@@ -452,18 +439,19 @@ class Turns:
             window,
             used,
             self._channel.budget,
-            # After the check of a room, or after another try, it is too old.
+            # After the check of a room, or after an earlier run, it is too old.
             first=None if used.requests else basis.facts.get("budget") or {},
             notes=[] if file is None else self._notes,
             mark=cache_mark(model, self._settings, alone=alone),
         )
         async with _in_time(turn):
             result = await self._agent.run(
-                # The compaction keeps a pinned part. Without the pin, a turn
-                # with much tool output drops its own prompt.
-                pin(text).content,
+                # Always a list: an OpenAI request writes a list and a plain text in
+                # two forms, and a provider reads its prompt cache only for the same
+                # form.
+                None if step.goes_on else [step.text],
                 output_type=output,
-                message_history=portable(history, model),
+                message_history=portable(step.history, model),
                 model=self._metered(basis, used, key, model, meter, alone=alone),
                 model_settings=run_settings(
                     key,
@@ -478,7 +466,7 @@ class Turns:
                 capabilities=[
                     # The first one: it sees each result as the model gets it.
                     Recorder[Turn](turn.record, self._session.folder),
-                    compaction(target) if file is None else file,
+                    *([] if file is None else [file]),
                     # With no file, the variable of a parent must not stay.
                     workspace(place, {FILE_VAR: ""} if file is None else file.env),
                 ],
@@ -491,21 +479,6 @@ class Turns:
                 event_stream_handler=None if answer is None else stream,
             )
         return result.output, result.all_messages()
-
-    def _target(self, basis: Basis, turn: Turn, window: int | None) -> int:
-        """The size of the history for the compaction. It cuts the saved history for
-        good. So a small model that the operator chose for one message does not cut more
-        than the default model does. When the history is too long for it, the provider
-        refuses the call."""
-        target = target_tokens(self._settings, window)
-        if not chosen(turn.item):
-            return target
-        try:
-            key = model_key(self._settings, basis.facts)
-        except NoModelError:
-            return max(target, target_tokens(self._settings, None))
-        window = context_window(basis.facts, key, None)
-        return max(target, target_tokens(self._settings, window))
 
     def _metered(  # noqa: PLR0913 - the parts of the model
         self,
@@ -639,8 +612,7 @@ class Turns:
         reply, view = turn.reply, turn.view
         room = turn.item.kind in ROOM_KINDS
         history = await asyncio.to_thread(self._history.load)
-        history = closed(history)
-        turn.past = history
+        turn.past = history = closed(history)
         question = await self._question(turn.item)
         item = await bring_files(turn.item, self._channel, turn.record.folder)
         before = self._briefs.last
@@ -675,35 +647,54 @@ class Turns:
     async def _tries(
         self, basis: Basis, turn: Turn, text: str, history: list[ModelMessage]
     ) -> ChatRun:
-        """Run a turn. When the provider refuses its first call, the saved
-        history can be the cause, and then each later turn would fail too. So
-        try the histories of ``smaller``, at most three. No tool ran before such
-        a try.
-
-        When the operator chose the model or the effort for this message, that is a
-        likely cause too. A choice for one turn never costs history, so there is no
-        other try."""
+        """Run a turn. When the provider does not take its context, go on with the next
+        step of ``Rescue``."""
         output = REPLY_OUTPUT if turn.reply else QUIET_OUTPUT
-        more = [] if chosen(turn.item) else smaller(history)
-        past, turn.lost = history, ""
+        rescue = turn.rescue = Rescue(
+            turn.item,
+            turn.record.folder,
+            self._history,
+            text,
+            # A likely cause too, and a choice for one message never costs history.
+            careful=chosen(turn.item),
+        )
+        step = Step(history, text)
         while True:
+            turn.lost = step.lost
             # One capture holds the messages of one run only.
             with capture_run_messages() as seen:
                 turn.seen = seen
                 try:
                     said, messages = await self._run(
-                        basis, turn, text, past, output=output, seen=seen
+                        basis, turn, step, output=output, seen=seen
                     )
                 except Exception as err:
-                    # ``BlockedError`` with such a status: no call of the run
-                    # worked.
-                    blocked = isinstance(err, BlockedError)
-                    if not (more and blocked and _content_refused(err)):
-                        return ChatRun(None, seen, past, turn.lost, err)
-                    log.warning("try a smaller chat history: %s", log_cause(err))
+                    cause = cause_of(err)
+                    more = await last_write(
+                        partial(
+                            rescue.next,
+                            err,
+                            cause,
+                            seen=seen,
+                            taken=turn.taken,
+                            past=step.history,
+                            text=step.text,
+                            dear=budget_spent(err.__cause__ or err)
+                            and self._too_dear(basis, turn, seen),
+                        )
+                    )
+                    if more is None:
+                        return ChatRun(None, seen, turn.lost, err)
+                    step = more
+                    about = rescue.about(step, cause)
+                    log.warning("a rescue of the context: %s", about["step"])
+                    turn.record.add("rescue", **about)
                 else:
-                    return ChatRun(said, messages, past, turn.lost)
-            past, turn.lost = more.pop(0)
+                    return ChatRun(said, messages, turn.lost)
+
+    def _too_dear(self, basis: Basis, turn: Turn, seen: Sequence[ModelMessage]) -> bool:
+        key, _ = pick(self._settings, basis.facts, turn.item)
+        return too_dear(basis.facts, key, seen, self._settings.cache)
 
     async def _failed(
         self,
@@ -727,11 +718,18 @@ class Turns:
         if not run.messages and isinstance(err, ChannelError):
             # Nothing happened yet, and the item comes back.
             raise err
-        if not turn.reply and isinstance(err, BlockedError) and unused:
+        rescue = turn.rescue
+        assert rescue is not None  # noqa: S101 - each turn of the chat has one
+        # No other attempt can work.
+        over = rescue.over
+        if not turn.reply and isinstance(err, BlockedError) and unused and not over:
             # The same, and the item waits for its model.
             raise err
-        failure = _failure(err)
-        refused = _content_refused(err)
+        # Nobody waits for a quiet item, so the text tells which one it is.
+        failure = _failure(err, "this" if turn.reply else named(turn.item))
+        if over and rescue.reset:
+            failure = f"{failure} {ALSO_NEW}"
+        refused = over or fault_of(err, run.messages) is not None
         if refused and chosen(turn.item):
             failure = f"{failure} {HISTORY_STAYS if unused else WORK_STAYS}"
         kept, lost, ending = run.messages, run.lost, failure
@@ -740,17 +738,20 @@ class Turns:
             if refused:
                 text = NO_PROMPT.format(kind=turn.item.kind, id=turn.item.id)
             kept, lost = [*history, _asked(text)], ""
-        elif refused:
-            # The provider took this input. When it refuses it later, the next turn
-            # tries the histories of ``smaller``.
-            kept = list(turn.taken) or [*run.past, _asked(text)]
+        elif refused or rescue.open:
+            # The provider took this input.
+            kept = list(turn.taken) or [*history, _asked(text)]
+            lost = "" if rescue.open else lost
             ending = f"{failure} {NO_OUTPUTS}"
         messages = after_failure(kept, ending)
-        if not turn.reply or isinstance(err, ChannelError):
+        if (not turn.reply and not over) or isinstance(err, ChannelError):
             # The item comes again, and the next attempt knows what this one did.
             await self._save(turn.record, messages, lost)
             raise err
         log.warning("the turn of %s failed: %s", turn.item.id, log_cause(err))
+        if not turn.reply:
+            # Nobody waits, but the item does not come back, so the operator must know.
+            answer = turn.answer = self._at("operator", turn.item)
         done = Ending(True, failure, cause_of(err), messages, lost)
         await self._finish(answer, turn, done)
 
@@ -869,6 +870,9 @@ class Turns:
                 return None
             if turn.kept is not None:
                 return turn.kept
+            if turn.rescue is not None and turn.rescue.open:
+                # No provider took the context of the run that stopped.
+                return turn.taken or [*turn.past, _asked(turn.text)]
             return turn.seen if turn.called else [*turn.past, _asked(turn.text)]
         if sent is None or sent.session != self._session.name or sent.place == CALLER:
             return None
@@ -1164,8 +1168,7 @@ class Turns:
             value, history = await self._run(
                 await self._basis(),
                 turn,
-                text,
-                history,
+                Step(history, text),
                 output=output,
             )
             try:
@@ -1185,15 +1188,8 @@ class Turns:
                 return
 
 
-def _failure(err: BaseException) -> str:
-    return f"I could not finish this. Cause: {cause_of(err)}."
-
-
-def _content_refused(err: Exception) -> bool:
-    """True when the content of the call can be the cause of ``err``."""
-    if isinstance(err, BlockedError):
-        return err.status in CONTENT_REFUSED
-    return isinstance(err, ModelHTTPError) and err.status_code in CONTENT_REFUSED
+def _failure(err: BaseException, what: str = "this") -> str:
+    return f"I could not finish {what}. Cause: {cause_of(err)}."
 
 
 def _is_response(message: ModelMessage) -> TypeIs[ModelResponse]:
@@ -1213,6 +1209,7 @@ def _unused(turn: Turn, seen: Sequence[ModelMessage]) -> bool:
     return (
         not seen
         or not seen[-1].parts
+        or (isinstance(seen[-1], ModelResponse) and filtered(seen[-1]))
         or any(isinstance(p, UserPromptPart) for p in seen[-1].parts)
     )
 

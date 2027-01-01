@@ -20,7 +20,6 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    TextContent,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -46,23 +45,13 @@ FIRST = "first_turn"
 MAX_ENDED = 500
 # The open room items that the agent remembers.
 MAX_OPEN = 20
-# What the operator reads when the provider refused the saved history or the file
-# does not parse, from the smallest loss to the largest one.
-NO_REASONING = (
-    "The model provider refused my saved chat history. I removed my earlier"
-    " reasoning from it. The messages are still there."
-)
-ONLY_NEWEST = (
-    "The model provider refused my saved chat history. I kept only its newest"
-    " messages, with no reasoning, so I lost the older ones."
-)
+# What the operator reads when the file does not parse.
 NO_HISTORY = (
     "I could not use my saved chat history. I started a new one, so I lost the"
     " context of the earlier chat."
 )
 # In the history in place of a text that nobody got.
 NOT_SENT = "[This text was not sent.]"
-LOSSES = (NO_REASONING, ONLY_NEWEST, NO_HISTORY)
 
 
 @contextlib.contextmanager
@@ -141,8 +130,8 @@ def not_open(message: ModelMessage) -> ModelMessage:
 
 
 class History:
-    """The model messages of a session, in one file of its folder. A run compacts
-    them, so the file holds what the next run needs, not the whole past. While a turn
+    """The model messages of a session, in one file of its folder: all of them, until
+    the model makes them shorter or a new context starts (``rescue``). While a turn
     runs, the file has the messages of its last model call (``show``)."""
 
     def __init__(self, folder: Path) -> None:
@@ -215,14 +204,12 @@ class History:
             self._unwritten = ""
 
     def save(self, messages: Sequence[ModelMessage], lost: str = "") -> None:
-        """Save ``messages`` with no pinned prompt: only the prompt of the
-        current turn must survive the compaction. The files that the model saw
-        and the instructions go too: each run sends its own instructions.
+        """Save ``messages`` with no instructions, because each run sends its own, and
+        without the files that the model saw.
 
-        With ``lost``, the messages replace a history that the provider refused.
-        The old file stays as ``context.bad``. A full disk changes nothing. After a
-        stop at any step, the old or the new history is there, and no loss is
-        without its note."""
+        With ``lost``, the messages are a new context (``rescue``), and the operator
+        must read this text. A full disk changes nothing. After a stop at any step, the
+        old or the new history is there, and no loss is without its note."""
         if messages and _only_reasoning(messages[-1]):
             messages = messages[:-1]
         self._replace([line_of(m) for m in saved_form(messages)], lost)
@@ -230,12 +217,16 @@ class History:
     def _replace(self, lines: Sequence[bytes], lost: str) -> None:
         with replacing(self._path, dump(lines)):
             self._write_loss()
-            if lost:
-                self._keep()
-                # The operator did not read the old note yet: the larger loss
-                # stays.
-                if self.lost not in LOSSES[LOSSES.index(lost) :]:
-                    write_file(self._note, lost.encode())
+            old = self.lost
+            if lost and lost not in old:
+                # The operator did not read the old note yet, so it stays.
+                both = f"{old}\n\n{lost}" if old else lost
+                write_file(self._note, both.encode())
+
+    def keep_as(self, path: Path) -> None:
+        """Keep the present file also as ``path``. A hard link needs no space, and each
+        later write makes a new file."""
+        path.hardlink_to(self._path)
 
     def show(
         self,
@@ -256,9 +247,8 @@ class History:
         self._replace(lines, lost)
 
     def _keep(self) -> None:
-        """Keep the history file also as ``context.bad``, but never in place of a
-        larger one: after two losses, the first file holds the old talk. A
-        hard link needs no space."""
+        """Keep a history file that does not parse as ``context.bad``, but never in
+        place of a larger one: after two losses, the first file holds the old talk."""
         bad = self._path.with_suffix(".bad")
         if not self._path.exists():
             return
@@ -271,27 +261,14 @@ class History:
 
 
 def saved_form(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
-    """``messages`` with no instructions, no pin and no file content."""
+    """``messages`` with no instructions and no file content."""
     return [without_files(_plain(not_open(m))) for m in messages]
 
 
 def _plain(message: ModelMessage) -> ModelMessage:
-    """``message`` with no instructions and no pin (``Turns`` pins a prompt as one
-    ``TextContent``). The prompt stays a list: an OpenAI request writes a list
-    and a plain text in two forms, and a provider reads its prompt cache only
-    for the same form."""
     if not isinstance(message, ModelRequest):
         return message
-    parts = [
-        replace(part, content=[part.content[0].content])
-        if isinstance(part, UserPromptPart)
-        and not isinstance(part.content, str)
-        and len(part.content) == 1
-        and isinstance(part.content[0], TextContent)
-        else part
-        for part in message.parts
-    ]
-    return replace(message, parts=parts, instructions=None)
+    return replace(message, instructions=None)
 
 
 def _only_reasoning(message: ModelMessage) -> bool:
@@ -319,39 +296,6 @@ def without_reasoning(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
         for m in messages
         if not _only_reasoning(m)
     ]
-
-
-def _newest_half(messages: list[ModelMessage]) -> list[ModelMessage]:
-    """The newest turns of ``messages``, at most half of the text. The last turn
-    stays also when it is larger. Empty when there is only one turn. The cut is
-    at the start of a turn, so no tool output loses its call."""
-    starts = [
-        i
-        for i, m in enumerate(messages)
-        if i
-        and isinstance(m, ModelRequest)
-        and all(isinstance(p, UserPromptPart) for p in m.parts)
-    ]
-    sizes = [len(str(m.parts)) for m in messages]
-    half = sum(sizes) / 2
-    cut = next((i for i in starts if sum(sizes[i:]) <= half), None)
-    if cut is None:
-        cut = starts[-1] if starts else len(messages)
-    return messages[cut:]
-
-
-def smaller(history: list[ModelMessage]) -> list[tuple[list[ModelMessage], str]]:
-    """The histories to try after the provider refused ``history``, each with
-    the text for the operator. The first one has the same messages. So one
-    wrong refusal of a history with no reasoning loses nothing."""
-    if not history:
-        return []
-    plain = without_reasoning(history)
-    thinks = any(isinstance(p, ThinkingPart) for m in history for p in m.parts)
-    tries = [(plain, NO_REASONING if thinks else "")]
-    if newest := _newest_half(plain):
-        tries.append((newest, ONLY_NEWEST))
-    return [*tries, ([], NO_HISTORY)]
 
 
 def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:

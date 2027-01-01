@@ -83,6 +83,14 @@ class Price:
                 rates = tier
         return rates.most(usage)
 
+    def unread(self, tokens: int) -> float:
+        """The cost of an input of ``tokens`` that no prompt cache has: the higher price
+        of a plain input and of one that the provider writes to its cache."""
+        plain = RequestUsage(input_tokens=tokens)
+        return max(
+            self.cost(plain), self.cost(replace(plain, cache_write_tokens=tokens))
+        )
+
     def most(self, usage: RequestUsage) -> float:
         """The cost with the highest rates."""
         fresh = usage.input_tokens - usage.cache_read_tokens - usage.cache_write_tokens
@@ -335,9 +343,8 @@ class MeteredModel(WrapperModel):
         """The most that a call can cost. Its size is not known yet, so the highest
         price counts."""
         tokens = _request_size(messages, parameters) // LEAST_BYTES
-        own = self.wrapped.settings or {}
-        output = (settings or {}).get("max_tokens") or own.get("max_tokens")
-        usage = RequestUsage(input_tokens=tokens, output_tokens=output or MOST_OUTPUT)
+        output = self._output(settings) or MOST_OUTPUT
+        usage = RequestUsage(input_tokens=tokens, output_tokens=output)
         # The input can also be a write of the prompt cache, and that costs more.
         written = replace(usage, cache_write_tokens=tokens)
         cost = self._price.most if isinstance(self._price, Price) else self._cost
@@ -412,8 +419,17 @@ class MeteredModel(WrapperModel):
         if self._meter is not None and response is not None and response.parts:
             self._meter.answered()
 
-    async def _metered(self, messages: list[ModelMessage]) -> list[ModelMessage]:
-        return messages if self._meter is None else await self._meter.add(messages)
+    async def _metered(
+        self, messages: list[ModelMessage], settings: ModelSettings | None
+    ) -> list[ModelMessage]:
+        if self._meter is None:
+            return messages
+        return await self._meter.add(messages, self._cost, self._output(settings) or 0)
+
+    def _output(self, settings: ModelSettings | None) -> int | None:
+        """The output limit of a call, or ``None`` when it has none."""
+        own = self.wrapped.settings or {}
+        return (settings or {}).get("max_tokens") or own.get("max_tokens")
 
     async def request(
         self,
@@ -421,7 +437,7 @@ class MeteredModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        messages = await self._metered(messages)
+        messages = await self._metered(messages, model_settings)
         async with self._counted(
             messages, model_settings, model_request_parameters
         ) as call:
@@ -439,7 +455,7 @@ class MeteredModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
-        messages = await self._metered(messages)
+        messages = await self._metered(messages, model_settings)
         async with self._counted(
             messages, model_settings, model_request_parameters
         ) as call:

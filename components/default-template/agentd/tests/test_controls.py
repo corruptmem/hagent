@@ -269,23 +269,3 @@ async def test_a_choice_that_the_provider_refuses_keeps_the_whole_history(
     model = await _do(settings, fake, script, item)
     assert "Old question 0" in str(model.seen[0])
     assert fake.posted()[-1]["text"] == "Hello."
-
-
-async def test_a_small_model_for_one_message_cuts_no_history(
-    settings: Settings,
-) -> None:
-    """The compaction of a model with a small window must not cut the saved chat."""
-    old = _saved(settings, turns=12, size=8000)
-    fake = FakeChannel()
-    fake.facts |= _facts(
-        _row(LUNA, context_window=400_000), _row(TERRA, context_window=8000)
-    )
-    item = fake.put("message", {"text": "Hi", "options": {MODEL: TERRA}})
-    model = await _do(settings, fake, lambda *_: "Hello.", item)
-    assert model.keys == [TERRA]
-    assert History(main_folder(settings)).load()[: len(old)] == old
-    # As the default, the small model gets a chat that fits.
-    fake.facts |= _facts(_row(TERRA, context_window=8000))
-    item = fake.put("message", {"text": "More"})
-    model = await _do(settings, fake, lambda *_: "Hello.", item)
-    assert "Old question 0" not in str(model.seen[0])

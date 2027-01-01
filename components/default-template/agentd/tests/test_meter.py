@@ -45,6 +45,9 @@ def _meter(**budget: Any) -> Meter:
     return Meter("12", START, "openai/x", None, used, lambda: budget)
 
 
+PRICE = Price(1, 0.1, 1.25, 10)
+
+
 def _text(messages: list[ModelMessage]) -> str:
     part = messages[-1].parts[-1]
     assert isinstance(part, UserPromptPart)
@@ -65,7 +68,7 @@ async def test_the_meter_has_each_value() -> None:
         ModelRequest(parts=[UserPromptPart("More")], instructions="x" * 9000),
     ]
     before = list(messages)
-    sent = await meter.add(messages)
+    sent = await meter.add(messages, PRICE.cost, 100_000)
     # The messages of the run do not change.
     assert messages == before
     assert sent[:2] == before[:2]
@@ -73,13 +76,47 @@ async def test_the_meter_has_each_value() -> None:
     found = _fields(_text(sent))
     assert found["cost today"] == "0.1234 of 0.5000 USD"
     assert found["cost of this turn"] == "0.0100 USD"
-    assert found["context window"] == "400000 tokens"
+    # The input of the last call and the new message, of the 300000 tokens that the
+    # answer leaves free.
+    assert found["context window"] == "400000 tokens, about 10 % used"
     assert found["last call"] == "30000 tokens of input, 28000 of them cached"
     assert 100 <= int(found["messages"].split()[1]) < 200
+    size = int(found["messages"].split()[1])
+    assert found["cost of the messages in each call"] == (
+        f"{size * 1e-7:.4f} USD from the cache, {size * 1.25e-6:.4f} USD without it"
+    )
     assert found["context edit"] == "used"
+    assert "warning" not in found
     # A note goes when a model answered.
     meter.answered()
-    assert "context edit" not in _text(await meter.add(messages))
+    assert "context edit" not in _text(await meter.add(messages, PRICE.cost))
+
+
+@pytest.mark.parametrize(
+    ("tokens", "window", "daily", "text"),
+    [
+        (39_000, 1_000_000, 9, None),
+        (41_000, 1_000_000, 9, "more than 40000 tokens of messages. Make your context"),
+        (7100, 10_000, 9, "71 % of the context window is full"),
+        (8600, 10_000, 9, "the context window is almost full (86 %)"),
+        (101_000, 1_000_000, 9, "more than 100000 tokens of messages"),
+        (21_000, 1_000_000, 0.1, "one call without the cache costs 26 % of your"),
+    ],
+)
+async def test_the_meter_warns_in_steps(
+    monkeypatch: pytest.MonkeyPatch,
+    tokens: int,
+    window: int,
+    daily: float,
+    text: str | None,
+) -> None:
+    """AC 7."""
+    monkeypatch.setattr(meters, "size_of", lambda _: tokens)
+    meter = _meter(daily_usd=daily)
+    meter.window = window
+    found = _fields(_text(await meter.add([], PRICE.cost))).get("warning")
+    assert (found or "").startswith(text or "")
+    assert (found is None) is (text is None)
 
 
 @pytest.mark.parametrize("slow", [True, False])
@@ -100,7 +137,7 @@ async def test_an_app_that_does_not_answer_gives_no_cost(
     meter.budget = budget
     try:
         async with asyncio.timeout(30):
-            found = _fields(_text(await meter.add([])))
+            found = _fields(_text(await meter.add([], PRICE.cost)))
     finally:
         go.set()
     assert found["cost today"] == "unknown of unknown USD"
@@ -160,7 +197,7 @@ async def test_a_call_with_no_usage_makes_the_last_call_and_the_cost_unknown() -
             ModelResponse(parts=[TextPart("ok")], usage=known),
         ]
         model._count(messages, _Call(response=reply, whole=True), 1)
-        found = _fields(_text(await meter.add(messages)))
+        found = _fields(_text(await meter.add(messages, PRICE.cost)))
         assert found["last call"].startswith(last)
     assert found["cost of this turn"] == "unknown USD"
     assert used.cost_usd is not None

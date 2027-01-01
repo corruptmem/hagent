@@ -54,29 +54,6 @@ OPTIONS: tuple[dict[str, Any], ...] = (
         "default": None,
     },
     {
-        "key": "AGENTD_HISTORY_TOKENS",
-        "type": "choice",
-        "label": "Length of the chat history",
-        "help": "How much of the chat each model call gets. The agent shortens the"
-        " oldest part past it.",
-        "default": "auto",
-        "choices": [
-            {
-                "value": "auto",
-                "label": "Automatic",
-                "hint": "60,000 tokens, or half of what the model can read if that"
-                " is less",
-            },
-            {"value": "30000", "label": "Short", "hint": "30,000 tokens, cheaper"},
-            {"value": "60000", "label": "Normal", "hint": "60,000 tokens"},
-            {
-                "value": "120000",
-                "label": "Long",
-                "hint": "120,000 tokens, for long work. Each call can cost more",
-            },
-        ],
-    },
-    {
         "key": "AGENTD_MAX_TOKENS",
         "type": "number",
         "label": "Longest answer",
