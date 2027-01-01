@@ -73,7 +73,7 @@ export function PanelChart({
   targetLabel,
   points,
 }: {
-  kind: "bar" | "line" | "area";
+  kind: "bar" | "line" | "area" | "step";
   axis?: [string, string, string];
   title?: string | undefined;
   seriesLabel?: string | undefined;
@@ -87,6 +87,7 @@ export function PanelChart({
     selected !== null && selected < points.length ? selected : null;
 
   const bars = kind === "bar";
+  const steps = kind === "step";
   const segments = contiguousSegments(points);
   const validPoints = segments.flat();
   const [box, width] = useContainerWidth(validPoints.length === 0);
@@ -95,7 +96,11 @@ export function PanelChart({
     return (
       <div ref={box} className="a2ui-chart a2ui-chart-empty">
         {title ? <p className="a2ui-chart-title">{title}</p> : null}
-        <p className="a2ui-muted">No chart data.</p>
+        <p className="a2ui-muted">
+          {axis && points.length
+            ? "This entity has no numeric history."
+            : "No chart data."}
+        </p>
       </div>
     );
   }
@@ -107,7 +112,7 @@ export function PanelChart({
 
   const values = validPoints.map((p) => p.value);
   if (hasTarget) values.push(target);
-  if (bars) values.push(0);
+  if (bars || kind === "area") values.push(0);
   let v0 = Math.min(...values);
   let v1 = Math.max(...values);
   if (v0 === v1) {
@@ -133,14 +138,20 @@ export function PanelChart({
 
   const baseY = y(Math.max(v0, Math.min(v1, 0))).toFixed(1);
   const segmentPaths = segments.map((seg) => {
-    const line = seg
-      .map(
-        (p, idx) =>
-          `${idx === 0 ? "M" : "L"}${x(p.index).toFixed(1)},${y(p.value).toFixed(1)}`,
+    let line = seg
+      .map((p, idx) =>
+        steps && idx > 0
+          ? `H${x(p.index).toFixed(1)}V${y(p.value).toFixed(1)}`
+          : `${idx === 0 ? "M" : "L"}${x(p.index).toFixed(1)},${y(p.value).toFixed(1)}`,
       )
       .join("");
     const first = seg[0];
     const last = seg[seg.length - 1];
+    if (steps && last) {
+      const until =
+        last.index + 1 < points.length ? x(last.index + 1) : PAD.left + plotW;
+      line += `H${until.toFixed(1)}`;
+    }
     const area =
       seg.length > 1 && first && last
         ? `${line}L${x(last.index).toFixed(1)},${baseY}L${x(first.index).toFixed(1)},${baseY}Z`
@@ -165,7 +176,8 @@ export function PanelChart({
     const at = ((clientX - rect.left) * width) / rect.width;
     let nearest = 0;
     for (let i = 1; i < points.length; i++) {
-      if (Math.abs(x(i) - at) < Math.abs(x(nearest) - at)) nearest = i;
+      if (steps ? x(i) <= at : Math.abs(x(i) - at) < Math.abs(x(nearest) - at))
+        nearest = i;
     }
     return nearest;
   };
@@ -182,7 +194,10 @@ export function PanelChart({
     <div className="a2ui-chart">
       <div className="a2ui-chart-head">
         {title ? <p className="a2ui-chart-title">{title}</p> : null}
-        <p className="a2ui-chart-readout num" aria-live="polite">
+        <p
+          className="a2ui-chart-readout num"
+          aria-live={axis ? undefined : "polite"}
+        >
           {readoutText}
         </p>
       </div>
@@ -306,7 +321,7 @@ export function PanelChart({
           ) : null}
           {!bars &&
             segmentPaths.map(({ seg, line }, i) =>
-              seg.length > 1 ? (
+              steps || seg.length > 1 ? (
                 <path
                   key={`l${String(i)}`}
                   className="a2ui-chart-line"

@@ -2277,9 +2277,11 @@ The catalog has no `@checks`. Use no secret data in a panel.
 
 For a live value, give `EntityState` a literal `entityId`. For a graph, give
 `EntityHistory` the same field and an integer `hours` from 1 to 168.
-Up to 24 hours the graph shows state changes. For longer periods it shows
-hourly means from the HA recorder. The recorder stores past readings.
-The graph uses the time zone of the home.
+Use graphs for numeric entities only. Up to 24 hours a step shows the
+state until the next change. Longer periods use hourly statistics from
+the HA recorder. The recorder stores past readings. The graph names the
+measure and uses the time zone of the home. A missing reading breaks the
+line. Each page can show six history graphs at a time.
 
 The app reads the entity for a visible component of an open panel.
 It checks the current read scope of the agent before each delivery.

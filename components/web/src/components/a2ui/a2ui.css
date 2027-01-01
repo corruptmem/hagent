@@ -317,6 +317,10 @@
   min-width: 0;
 }
 
+.a2ui-history {
+  min-height: 250px;
+}
+
 .a2ui-chart {
   width: 100%;
   max-width: 100%;

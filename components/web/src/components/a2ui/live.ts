@@ -13,6 +13,9 @@ interface Reading {
   state?: string;
   loading?: boolean;
   unavailable?: boolean;
+  limit?: boolean;
+  fragmented?: boolean;
+  measure?: "mean" | "state" | "sum" | "change";
   points?: [number, string | number | null][];
   zone?: string;
   end?: number;
@@ -23,6 +26,10 @@ type Listener = (value: Result) => void;
 const chats = new Map<string, Subscription>();
 const LIMIT = 24;
 
+function keyOf({ message, revision, component }: Ref) {
+  return JSON.stringify({ message, revision, component });
+}
+
 // All panels of one chat use the same socket. Only component references
 // cross it from the browser. Values never enter the A2UI model or a cache.
 class Subscription {
@@ -31,6 +38,8 @@ class Subscription {
   private scheduled = false;
   private timer?: ReturnType<typeof setTimeout> | undefined;
   private selection = "";
+  private selected = new Set<string>();
+  private scroll?: ReturnType<typeof setTimeout> | undefined;
   private subscribers = new Set<Listener>();
 
   constructor(private readonly agent: string) {}
@@ -40,6 +49,7 @@ class Subscription {
     this.schedule();
     return () => {
       this.visible.delete(listener);
+      this.subscribers.delete(listener);
       this.schedule();
     };
   }
@@ -49,14 +59,19 @@ class Subscription {
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      this.update();
+      if (this.socket && this.visible.size) {
+        this.scroll ??= setTimeout(() => {
+          this.scroll = undefined;
+          this.update();
+        }, 200);
+      } else this.update();
     });
   }
 
   private update() {
     const unique = new Set<string>();
     for (const [listener, ref] of this.visible) {
-      const key = JSON.stringify(ref);
+      const key = keyOf(ref);
       if (unique.size < LIMIT || unique.has(key)) unique.add(key);
       else listener("limit");
     }
@@ -74,6 +89,7 @@ class Subscription {
       );
     this.subscribers = new Set(this.visible.keys());
     if (unchanged) return;
+    this.selected = unique;
     this.selection = next;
     if (this.socket) {
       if (this.socket.readyState === WebSocket.OPEN) this.socket.send(next);
@@ -104,19 +120,23 @@ class Subscription {
       arm();
       if (!event.data) return;
       const frame = JSON.parse(event.data) as { refs: Ref[]; values: Result[] };
-      if (JSON.stringify(frame.refs) !== this.selection) return;
+
       const byId = new Map(
-        frame.refs.map((ref, i) => [JSON.stringify(ref), frame.values[i]]),
+        frame.refs.map((ref, i) => [keyOf(ref), frame.values[i]]),
       );
       for (const [listener, ref] of this.visible) {
-        const key = JSON.stringify(ref);
-        listener(byId.has(key) ? byId.get(key) : "limit");
+        const key = keyOf(ref);
+        if (!this.selected.has(key) || !byId.has(key)) continue;
+        const value = byId.get(key);
+        listener(value && value !== "limit" && value.limit ? "limit" : value);
       }
     };
     socket.onclose = lost;
   }
 
   private disconnect() {
+    clearTimeout(this.scroll);
+    this.scroll = undefined;
     clearTimeout(this.timer);
     const socket = this.socket;
     this.socket = undefined;

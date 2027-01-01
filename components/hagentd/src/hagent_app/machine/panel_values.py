@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
+import math
 import sqlite3
 import time
+from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -26,9 +29,16 @@ if TYPE_CHECKING:
     from hagent_app.storage import Database
     from hagent_app.tools.registry import HARegistry
 
+_LOG = logging.getLogger(__name__)
 MAX_VISIBLE = 24
+MAX_GRAPHS = 6
+SOCKETS = 16
+AGENT_SOCKETS = 6
+PAGE_READS = 12
+AGENT_READS = 24
 DAY = 24
 POINTS = 192
+HEARTBEAT = 5.0
 REFRESH = 60
 CACHE_SIZE = 128
 type Value = dict[str, Any]
@@ -76,22 +86,104 @@ def _sources(
     return [posts.get(r.message, {}).get((r.revision, r.component)) for r in refs]
 
 
-def _samples(rows: list[Value], start: datetime, end: datetime) -> list[list[Any]]:
-    """Keep the last change in each time bucket. Preserve missing readings."""
-    seconds = start.timestamp()
-    span = (end - start).total_seconds()
-    buckets: dict[int, list[Any]] = {}
-    for i, row in enumerate(rows):
+def _numeric(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except TypeError, ValueError, OverflowError:
+        return False
+
+
+def _samples(
+    rows: list[Value], start: datetime, end: datetime
+) -> list[list[Any]] | None:
+    """Keep both sides of every gap, then extrema and the last state per bucket."""
+    first, last = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+    points: list[list[Any]] = []
+    keep = {0}
+    for row in rows:
         try:
-            at = max(seconds, datetime.fromisoformat(row["last_changed"]).timestamp())
+            at = int(datetime.fromisoformat(row["last_changed"]).timestamp() * 1000)
         except KeyError, TypeError, ValueError, OverflowError:
             continue
-        if at <= seconds + span:
-            index = (
-                i if len(rows) <= POINTS else int((at - seconds) * (POINTS - 1) / span)
-            )
-            buckets[index] = [int(at * 1000), row.get("state")]
-    return [buckets[i] for i in sorted(buckets)]
+        if at > last:
+            continue
+        raw = row.get("state")
+        value = raw if _numeric(raw) else None
+        if points and (value is None) != (points[-1][1] is None):
+            keep.add(len(points))
+        points.append([max(first, at), value])
+    if len(points) <= POINTS:
+        return points
+    # Never join separate runs when even the gap boundaries exceed the budget.
+    count = (POINTS - len(keep)) // 3
+    if count < 1:
+        return None
+    buckets: dict[int, list[int]] = {}
+    for i, (stamp, reading) in enumerate(points):
+        if reading is not None:
+            bucket = min(count - 1, (stamp - first) * count // (last - first))
+            buckets.setdefault(bucket, []).append(i)
+
+    def number(i: int) -> float:
+        return float(points[i][1])
+
+    for indices in buckets.values():
+        keep.update((min(indices, key=number), max(indices, key=number), indices[-1]))
+    return [points[i] for i in sorted(keep)]
+
+
+def _hourly(rows: list[Value]) -> Value:
+    """Use a single measure throughout. HA omits hours without statistics."""
+    measure = next(
+        (
+            key
+            for key in ("mean", "state", "change", "sum")
+            if any(_numeric(row.get(key)) for row in rows)
+        ),
+        "mean",
+    )
+    points: list[list[Any]] = []
+    hour = 3600000
+    for row in rows:
+        stamp = row.get("start")
+        if not isinstance(stamp, int | float) or not math.isfinite(stamp):
+            continue
+        if points and stamp - points[-1][0] > hour:
+            points.append([points[-1][0] + hour, None])
+        raw = row.get(measure)
+        points.append([stamp, raw if _numeric(raw) else None])
+        if len(points) > POINTS:
+            return {"unavailable": True}
+    return {"measure": measure, "points": points}
+
+
+@dataclass
+class History:
+    readers: dict[asyncio.Event, deque[float]] = field(default_factory=dict)
+    task: asyncio.Task[None] | None = None
+    expires: float = 0
+    data: Value = field(default_factory=lambda: {"loading": True})
+
+
+@dataclass
+class Budget:
+    slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    calls: deque[float] = field(default_factory=deque)
+
+
+@dataclass
+class Selection:
+    calls: deque[float]
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    subscribed: dict[Key, History] = field(default_factory=dict)
+    deadlines: list[float] = field(default_factory=list)
+    previous: dict[int, Value | None] = field(default_factory=dict)
+    next_state: float = 0
+    next_graph: float = 0
+
+    def release(self) -> None:
+        for history in self.subscribed.values():
+            history.readers.pop(self.wake, None)
 
 
 async def _wait(
@@ -99,12 +191,18 @@ async def _wait(
 ) -> None:
     """Let the browser detect a silent connection even with a constant state."""
     while not wake.is_set() and not ws.closed:
-        delay = 5.0 if deadline is None else min(5.0, deadline - time.monotonic())
+        delay = (
+            HEARTBEAT
+            if deadline is None
+            else min(HEARTBEAT, deadline - time.monotonic())
+        )
         if delay <= 0:
             return
         try:
             await asyncio.wait_for(wake.wait(), delay)
         except TimeoutError:
+            if delay < HEARTBEAT:
+                return
             await ws.send_str("")
 
 
@@ -124,12 +222,28 @@ class PanelValues:
         self.states = states
         self.events = events
         self.registry = registry
-        self.cache: dict[Key, tuple[float, Value]] = {}
+        self.cache: dict[Key, History] = {}
+        self.sockets: Counter[str] = Counter()
+        self.budgets: dict[str, Budget] = {}
         self.slots = asyncio.Semaphore(4)
 
     async def serve(
         self, request: web.Request, agent: str, secrets: Callable[[], list[str]]
     ) -> web.WebSocketResponse:
+        if self.sockets.total() >= SOCKETS or self.sockets[agent] >= AGENT_SOCKETS:
+            raise web.HTTPTooManyRequests()
+        self.sockets[agent] += 1
+        try:
+            return await self._socket(request, agent, secrets)
+        finally:
+            self.sockets[agent] -= 1
+            if not self.sockets[agent]:
+                del self.sockets[agent]
+
+    async def _socket(
+        self, request: web.Request, agent: str, secrets: Callable[[], list[str]]
+    ) -> web.WebSocketResponse:
+        calls: deque[float] = deque()
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8192)
         await ws.prepare(request)
         sender: asyncio.Task[None] | None = None
@@ -146,7 +260,9 @@ class PanelValues:
                         break
                     if sender is not None:
                         sender.cancel()
-                    sender = group.create_task(self._send(ws, agent, refs, secrets))
+                    sender = group.create_task(
+                        self._send(ws, agent, refs, secrets, calls)
+                    )
                 if sender is not None:
                     sender.cancel()
         finally:
@@ -159,8 +275,10 @@ class PanelValues:
         agent: str,
         refs: list[Reference],
         secrets: Callable[[], list[str]],
+        calls: deque[float],
     ) -> None:
-        wake = asyncio.Event()
+        page = Selection(calls)
+        wake = page.wake
         entities: set[str] = set()
         reload = True
         sources: list[Source | None] = []
@@ -189,44 +307,66 @@ class PanelValues:
             stack.callback(self.states.watch(entities, wake))
             if self.registry:
                 stack.callback(self.registry.watch(wake))
-            async with asyncio.TaskGroup() as tasks:
-                pending: dict[Key, asyncio.Task[None]] = {}
-                previous = ""
-                while not ws.closed:
-                    wake.clear()
-                    if reload:
-                        reload = False
-                        sources = await self.db.run(lambda c: _sources(c, agent, refs))
-                        entities.clear()
-                        entities.update(s.entity for s in sources if s)
-                    try:
-                        scoped = await self.gateway.scoped(agent)
-                    except HAFailure:
-                        scoped = None
-                    if reload:
-                        continue
-                    # No await from the final scope and state check to send_str.
-                    histories: dict[Key, float] = {}
-                    data = [self._value(scoped, s, histories) for s in sources]
-                    needed = {k for k, expiry in histories.items() if not expiry}
-                    expires = [expiry for expiry in histories.values() if expiry]
-                    for key in pending.keys() - needed:
-                        pending.pop(key).cancel()
-                    for key in needed:
-                        if key not in pending or pending[key].done():
-                            pending[key] = tasks.create_task(self._load(key, wake))
-                    text = dumps_clean(
-                        {"refs": [r.model_dump() for r in refs], "values": data},
-                        secrets(),
-                    )
-                    if text != previous:
-                        await ws.send_str(text)
-                        previous = text
-                    # No state polling. Only an expired history needs another read.
-                    await _wait(ws, wake, min(expires, default=None))
+            stack.callback(page.release)
+            while not ws.closed:
+                wake.clear()
+                if reload:
+                    reload = False
+                    sources = await self.db.run(lambda c: _sources(c, agent, refs))
+                    entities.clear()
+                    entities.update(s.entity for s in sources if s)
+                try:
+                    scoped = await self.gateway.scoped(agent)
+                except HAFailure:
+                    scoped = None
+                if reload:
+                    continue
+                # No await from the final scope and state check to send_str.
+                changes = self._changes(page, scoped, sources)
+                if changes:
+                    frame = {
+                        "refs": [refs[i].model_dump() for i in changes],
+                        "values": list(changes.values()),
+                    }
+                    await ws.send_str(dumps_clean(frame, secrets()))
+                await _wait(ws, wake, min(page.deadlines, default=None))
+
+    def _changes(
+        self, page: Selection, scoped: Scoped | None, sources: list[Source | None]
+    ) -> dict[int, Value | None]:
+        now = time.monotonic()
+        old, page.subscribed = page.subscribed, {}
+        page.deadlines.clear()
+        changes: dict[int, Value | None] = {}
+        graphs = 0
+        state_after, graph_after = page.next_state, page.next_graph
+        for i, source in enumerate(sources):
+            graph = bool(source and source.hours)
+            graphs += int(graph)
+            data = self._value(scoped, source, page, graphs)
+            if i in page.previous and data == page.previous[i]:
+                continue
+            if data is not None:
+                after = graph_after if graph else state_after
+                if now < after:
+                    page.deadlines.append(after)
+                    continue
+                if not graph:
+                    page.next_state = now + 0.3
+                elif not data.get("loading") and not data.get("limit"):
+                    page.next_graph = now + 3
+            changes[i] = data
+        for key in old.keys() - page.subscribed.keys():
+            old[key].readers.pop(page.wake, None)
+        page.previous.update(changes)
+        return changes
 
     def _value(
-        self, scoped: Scoped | None, source: Source | None, histories: dict[Key, float]
+        self,
+        scoped: Scoped | None,
+        source: Source | None,
+        page: Selection,
+        graphs: int,
     ) -> Value | None:
         if (
             not source
@@ -255,32 +395,88 @@ class PanelValues:
             "unit": unit if isinstance(unit, str) else "",
         }
         if not hours:
-            return {**value, "state": state.state}
+            value["state"] = state.state
+            if attrs.get("device_class") != "timestamp":
+                return value
+            # A timestamp needs only the home zone, shared across the link.
+            entity = ""
+        elif graphs > MAX_GRAPHS:
+            return {"limit": True}
         key = (scoped.agent.id, scoped.agent.version, scoped.basis.link, entity, hours)
-        cached = self.cache.get(key)
-        histories[key] = cached[0] if cached and cached[0] > time.monotonic() else 0
-        # Keep the dated plot in place during its scheduled refresh.
-        if cached and cached[0] + REFRESH > time.monotonic():
-            return {**value, **cached[1]}
-        return {**value, "loading": True}
+        return self._cached(key, page, value)
 
-    async def _load(self, key: Key, wake: asyncio.Event) -> None:
-        async with self.slots:
-            cached = self.cache.get(key)
-            if not cached or cached[0] <= time.monotonic():
+    def _cached(self, key: Key, page: Selection, value: Value) -> Value:
+        hours = key[-1]
+        if key not in self.cache:
+            if len(self.cache) >= CACHE_SIZE:
+                idle = next(
+                    (k for k, v in self.cache.items() if not v.readers and not v.task),
+                    None,
+                )
+                if idle is None:
+                    page.deadlines.append(time.monotonic() + REFRESH)
+                    return {"limit": True}
+                del self.cache[idle]
+            self.cache[key] = History()
+        history = self.cache[key]
+        page.subscribed[key] = history
+        history.readers[page.wake] = page.calls
+        if history.expires > time.monotonic():
+            if hours or history.data.get("loading"):
+                page.deadlines.append(history.expires)
+        elif not history.task:
+            history.task = asyncio.create_task(self._load(key, history, value))
+        if not hours:
+            return {**value, "zone": history.data.get("zone", "UTC")}
+        return {**value, **history.data}
+
+    async def close(self) -> None:
+        tasks = [h.task for h in self.cache.values() if h.task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _load(self, key: Key, history: History, metadata: Value) -> None:
+        """One queued read per key. Scroll and multiple pages share the result."""
+        agent, _, _, _, hours = key
+        budget = self.budgets.setdefault(agent, Budget())
+        try:
+            async with budget.slots, self.slots:
+                if not history.readers:
+                    return
+                now = time.monotonic()
+                page = next(iter(history.readers.values()))
+                for calls, limit in ((page, PAGE_READS), (budget.calls, AGENT_READS)):
+                    while calls and calls[0] + REFRESH <= now:
+                        calls.popleft()
+                    if len(calls) >= limit:
+                        # Retry on the next free place, never on a state event.
+                        history.expires = calls[0] + REFRESH
+                        return
+                page.append(now)
+                budget.calls.append(now)
                 try:
                     async with asyncio.timeout(20):
                         data = await self._history(key)
+                        # Keep the unit that belongs to the plotted readings.
+                        history.data = {**metadata, **data} if hours else data
                 except HAFailure, TimeoutError:
-                    data = {"unavailable": True}
-                if len(self.cache) >= CACHE_SIZE:
-                    self.cache.pop(next(iter(self.cache)))
-                self.cache[key] = (time.monotonic() + REFRESH, data)
-        wake.set()
+                    history.data = {"unavailable": True}
+                except Exception as error:
+                    # A failed background job must not start a retry loop.
+                    _LOG.warning("Panel read failed (%s)", type(error).__name__)
+                    history.data = {"unavailable": True}
+                history.expires = time.monotonic() + (300 if hours >= DAY else REFRESH)
+        finally:
+            history.task = None
+            for wake in history.readers:
+                wake.set()
 
     async def _history(self, key: Key) -> Value:
         agent, _, _, entity, hours = key
-        self.gateway.count(agent)
+        zone = (await self.gateway.config()).get("time_zone") or "UTC"
+        if not hours:
+            return {"zone": zone}
         end = datetime.now(UTC)
         start = end - timedelta(hours=hours)
         if hours <= DAY:
@@ -289,12 +485,16 @@ class PanelValues:
                 start.isoformat(),
                 end.isoformat(),
                 [entity],
-                {"no_attributes": True},
+                {"no_attributes": True, "significant_changes_only": False},
+                panel=True,
             )
             rows = (await make()).data
             points = await asyncio.to_thread(
                 _samples, rows[0] if rows else [], start, end
             )
+            if points is None:
+                return {"fragmented": True}
+            data: Value = {"points": points}
         else:
             make = await self.gateway.statistics(
                 agent,
@@ -304,12 +504,7 @@ class PanelValues:
                     "start_time": start.isoformat(),
                     "end_time": end.isoformat(),
                 },
+                panel=True,
             )
-            rows = (await make()).data.get(entity, [])
-            points = [
-                [row["start"], row.get("mean")]
-                for row in rows[:POINTS]
-                if "start" in row
-            ]
-        zone = (await self.gateway.config()).get("time_zone") or "UTC"
-        return {"points": points, "zone": zone, "end": int(end.timestamp() * 1000)}
+            data = _hourly((await make()).data.get(entity, []))
+        return {**data, "zone": zone, "end": int(end.timestamp() * 1000)}

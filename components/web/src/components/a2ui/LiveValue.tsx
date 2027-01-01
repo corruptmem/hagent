@@ -4,6 +4,36 @@ import { PanelChart } from "./LineChart";
 import { observeValue, type Address, type Result } from "./live";
 import { parseChartValue } from "./safety";
 
+function homeZone(name: string) {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      timeZone: name,
+    }).resolvedOptions().timeZone;
+  } catch {
+    return "UTC";
+  }
+}
+
+function timeFormat(zone: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: zone,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "shortOffset",
+  });
+}
+
+function stateText(state: string, zone?: string) {
+  if (!zone) return visible(state);
+  const time = Date.parse(state);
+  return Number.isFinite(time)
+    ? timeFormat(homeZone(zone)).format(time)
+    : visible(state);
+}
+
 export function LiveValue({
   address,
   id,
@@ -25,7 +55,10 @@ export function LiveValue({
   const current =
     address && (reading?.address === address ? reading.value : undefined);
   return (
-    <div className={hours ? "a2ui-chart-wrap" : "a2ui-metric"} ref={ref}>
+    <div
+      className={hours ? "a2ui-chart-wrap a2ui-history" : "a2ui-metric"}
+      ref={ref}
+    >
       {!current || current === "limit" ? (
         <span className="a2ui-muted">
           {current === "limit"
@@ -41,7 +74,8 @@ export function LiveValue({
           <span className="a2ui-metric-label">{visible(current.name)}</span>
           <div className="a2ui-live">
             <span className="a2ui-metric-value num">
-              {visible(current.state ?? "")} {visible(current.unit)}
+              {stateText(current.state ?? "", current.zone)}{" "}
+              {visible(current.unit)}
             </span>
             <span className="a2ui-live-label">Live</span>
           </div>
@@ -58,8 +92,10 @@ function History({
   value: Exclude<Result, null | undefined | string>;
   hours: number;
 }) {
-  const { points, end, zone } = value;
-  if (!points || !end || !zone)
+  const { points, end } = value;
+  if (value.fragmented)
+    return <p className="a2ui-muted">Too many gaps. Try a shorter period.</p>;
+  if (!points || !end || !value.zone)
     return (
       <p className="a2ui-muted">
         {value.loading ? "Loading history…" : "History unavailable"}
@@ -67,14 +103,8 @@ function History({
     );
   const span = hours * 3600000;
   const start = end - span;
-  const format = new Intl.DateTimeFormat(undefined, {
-    timeZone: zone,
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const zone = homeZone(value.zone);
+  const format = timeFormat(zone);
   const axis = new Intl.DateTimeFormat(
     undefined,
     hours > 24
@@ -88,9 +118,9 @@ function History({
   );
   return (
     <PanelChart
-      kind="area"
+      kind={hours > 24 ? "line" : "step"}
       title={visible(value.name)}
-      seriesLabel={`Last ${String(hours)} h${hours > 24 ? " · hourly mean" : ""} · ${visible(zone)}`}
+      seriesLabel={`Last ${String(hours)} h${hours > 24 ? ` · hourly ${value.measure ?? "mean"}` : ""} · ${visible(zone)}`}
       unit={visible(value.unit)}
       axis={[
         axis.format(start),

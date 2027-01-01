@@ -218,12 +218,33 @@ it("shares one stream while visible and drops a withdrawn reading", async () => 
       refs,
       values: [
         reading,
-        { ...reading, end: 1000, zone: "UTC", points: [[1000, 21.4]] },
+        {
+          ...reading,
+          end: 86400000,
+          zone: "Unknown/Zone",
+          points: [
+            [0, 21.4],
+            [3600000, null],
+            [7200000, 20],
+            [80000000, 25],
+          ],
+        },
       ],
     });
   });
-  expect(screen.getByRole("table")).toBeInTheDocument();
-  expect(screen.getAllByText(/21.4/).length).toBeGreaterThan(1);
+  const chart = screen.getByRole("slider");
+  const lines = chart.querySelectorAll(".a2ui-chart-line");
+  expect(lines).toHaveLength(2);
+  expect(lines[0]?.getAttribute("d")).toMatch(/^M[^H]+H[\d.]+$/);
+  expect(lines[1]?.getAttribute("d")).toMatch(/H[\d.]+V[\d.]+H[\d.]+$/);
+  act(() => {
+    socket.emit({
+      refs: refs.slice(0, 1),
+      values: [{ ...reading, state: "22" }],
+    });
+  });
+  expect(screen.getByRole("table")).toHaveTextContent("21.4");
+  expect(screen.getByText(/22 °C/)).toBeInTheDocument();
   act(() => {
     socket.emit({ refs, values: [null, null] });
   });

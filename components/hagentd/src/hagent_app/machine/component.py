@@ -881,6 +881,8 @@ class MachineComponent:
         if self._harness is not None:
             await self._harness.close()
             self._harness = None
+        if self.panel_values is not None:
+            await self.panel_values.close()
         if self.radio_streams is not None:
             await self.radio_streams.stop()
         if self.channel is not None:

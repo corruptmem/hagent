@@ -63,8 +63,9 @@ an array of numbers or objects with `label` and `value`. Use `null` for a gap.
 For a snapshot, put the number in text. For a value that must stay current,
 use `{"id":"now","component":"EntityState","entityId":"sensor.temperature"}`.
 For its last day add `{"id":"day","component":"EntityHistory","entityId":"sensor.temperature","hours":24}`.
-Use the actual entity ID in your read scope. Above 24 hours the graph shows
-hourly means, up to 168 hours. Keep the summary useful without a live number.
+Use an entity ID in your read scope. Graph numeric entities only. Up to six
+graphs can show at once. Above 24 hours the graph shows hourly statistics,
+up to 168 hours. Keep the summary useful without a live number.
 
 ## What does not work in this version
 
