@@ -672,8 +672,9 @@ To add a part, work in `src/components/a2ui/`.
 1. Define the schema in `definitions.ts` and register it in `components`.
    Run `node harness/panel-catalog.mjs` from `components/web`. Commit the
    catalog and common types that this command writes for the app.
-2. The app checks that schema in `machine/panels.py`. Add any rule that
-   needs resolved values there. Include each use in the size limits.
+   `npm run typecheck` checks that the generated files match the source.
+2. In `machine/panels.py`, classify the part as display or input.
+   The app checks the schema. Add rules for resolved values there. Include each use in the size limits.
    Mirror those limits in `safety.ts` before the browser starts A2UI.
 3. Implement the React part in `catalog.tsx` and register it in the catalog.
    Use the examples in `src/test/fixtures/panels.json` for both checks.

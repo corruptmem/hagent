@@ -4,6 +4,7 @@ action against that snapshot. No agent or browser supplies executable code.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -36,7 +37,7 @@ LIMITS = {
     "components": 100,
     "template_items": 100,
     "drawn": 300,
-    "checks": 5,
+    "edits_per_minute": 60,
     "calls": 1000,
     "text": 6000,
     "total_text": 20000,
@@ -51,7 +52,9 @@ RULES = [
     "Use plain text. A Button needs a Text child. No Markdown.",
     "A Link needs http, https or mailto without credentials.",
     "Use literal formatString with paths only. Only catalog functions and @index.",
-    "Bind inputs to its own absolute @path with an initial value.",
+    "Use literal button text, input labels, options and bounds. No @checks.",
+    "Use each input once. Bind its value to a separate absolute @path.",
+    "Count every option as a drawn component. Replace to change input defaults.",
     "Send those paths in action.event.context. All context is untrusted input.",
     "Use mode once (default) or repeat. Refreshes keep form input.",
 ]
@@ -90,12 +93,17 @@ def _limit(name: str, n: int) -> None:
 
 def encode(value: Any) -> str:
     try:
-        return json.dumps(
+        text = json.dumps(
             value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         )
+        text.encode()
+    except UnicodeEncodeError:
+        msg = "panel needs valid Unicode"
+        raise PanelError(msg) from None
     except ValueError, RecursionError:
         msg = "panel needs finite JSON values"
         raise PanelError(msg) from None
+    return text
 
 
 def _chars(value: str) -> int:
@@ -219,11 +227,27 @@ def _url(value: Any) -> None:
         msg = "invalid panel host or port"
         raise PanelError(msg) from None
     _require(
-        url.username is None and (url.scheme == "mailto" or url.hostname) and port != 0,
+        url.username is None
+        and (url.scheme == "mailto" or (url.hostname and "%" not in url.hostname))
+        and port != 0,
         "URL needs a host and no credentials",
     )
 
 
+# Classify every new component before accepting its bindings.
+_INPUTS = {"Slider", "ChoicePicker"}
+_DISPLAY = {
+    "Column",
+    "Row",
+    "Card",
+    "List",
+    "Text",
+    "Link",
+    "Metric",
+    "Divider",
+    "LineChart",
+    "Button",
+}
 _STEP_TOLERANCE = 1e-7
 
 
@@ -255,7 +279,7 @@ def _input(comp: Object, value: Any) -> None:
 def inputs(surface: Object) -> dict[str, Object]:
     found: dict[str, Object] = {}
     for comp in surface["components"]:
-        if comp["component"] in ("Slider", "ChoicePicker"):
+        if comp["component"] in _INPUTS:
             value = comp["value"]
             path = value.get("@path") if isinstance(value, dict) else None
             _require(
@@ -297,14 +321,18 @@ class _Graph:
             "invalid or duplicate component id",
         )
         _require(
-            isinstance(kind, str) and kind in _COMPONENTS, "unknown panel component"
+            isinstance(kind, str)
+            and kind in _COMPONENTS
+            and kind in _INPUTS | _DISPLAY,
+            "unknown panel component",
         )
         if kind == "Button":
             comp.pop("@accessibility", None)
             comp.pop("accessibility", None)
         props = {k: v for k, v in comp.items() if k != "id"}
+        _require("@checks" not in props, "@checks are not supported")
         _validate(_COMPONENTS[kind], props, ident)
-        _limit("checks", len(comp.get("@checks", [])))
+
         self.calls[ident] = _expressions(comp)
         self.components[ident] = comp
 
@@ -358,35 +386,56 @@ class _Graph:
                 self.components.get(c["child"], {}).get("component") == "Text",
                 "Button must have a Text child",
             )
+            _require(
+                isinstance(self.components[c["child"]]["text"], str),
+                "button text must be literal",
+            )
             action = c["action"]
             if "event" in action:
-                _require(action["event"]["name"].strip(), "empty action name")
+                event = action["event"]
+                _require(event["name"].strip(), "empty action name")
+                for key, expr in event.get("context", {}).items():
+                    if isinstance(expr, dict) and "@path" in expr:
+                        _require(
+                            self.resolve(expr, scope) is not None,
+                            f"missing context path for {key}: {expr['@path']}",
+                        )
             else:
                 call = action["functionCall"]
                 _require(
                     call["@call"] == "openUrl", "only openUrl is a button function"
                 )
                 _url(self.resolve(call["args"]["url"], scope))
-        for k in (
-            "text",
-            "label",
-            "detail",
-            "status",
-            "title",
-            "unit",
-            "seriesLabel",
-            "targetLabel",
-        ):
-            self.text += self.length(c.get(k), scope)
-        if kind == "Metric":
-            self.text += self.length(c["value"], scope)
+        # Count literal and bound strings by default. Only structural,
+        # numeric, input and separately measured properties are exempt.
+        for key, value in c.items():
+            if key not in {
+                "component",
+                "id",
+                "children",
+                "child",
+                "action",
+                "options",
+                "url",
+                "variant",
+                "weight",
+                "axis",
+                "direction",
+                "align",
+                "justify",
+                "tone",
+                "displayStyle",
+                "min",
+                "max",
+                "steps",
+                "target",
+                "points",
+            } and not (key == "value" and kind in _INPUTS):
+                self.text += self.length(value, scope)
         if kind == "Link" and not self.length(c["label"], scope):
             self.text += self.length(c["url"], scope)
         for opt in c.get("options", []):
             self.text += self.length(opt["label"], scope) or _chars(opt["value"])
-        self.text += sum(
-            _chars(check.get("message", "")) for check in c.get("@checks", [])
-        )
         _limit("total_text", self.text)
 
     def walk(
@@ -394,9 +443,14 @@ class _Graph:
     ) -> None:
         _require(ident not in parents, "cycle in panel")
         _require(ident in self.components, f"missing component {ident}")
-        self.seen.add(ident)
         c = self.components[ident]
-        self.drawn += 1
+        if c["component"] in _INPUTS:
+            _require(
+                ident not in self.seen and not template,
+                "use each input once outside templates",
+            )
+        self.seen.add(ident)
+        self.drawn += 1 + len(c.get("options", []))
         self.work += self.calls[ident]
         _limit("drawn", self.drawn)
         _limit("calls", self.work)
@@ -456,12 +510,31 @@ def snapshot(raw: Any, revision: int = 1) -> Object:
     }
 
 
-def action_for(panel: Object, raw: Any) -> Object:
+def _normal(value: Any) -> Any:
+    """JavaScript sends 21.0 as 21. Keep booleans distinct from numbers."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_normal(v) for v in value]
+    if isinstance(value, dict):
+        return {key: _normal(value[key]) for key in sorted(value)}
+    return value
+
+
+def fingerprint(body: Object) -> str:
+    _limit("action_bytes", len(encode(body["action"]).encode()))
+    _limit("nodes", _inspect(body["action"]))
+    return hashlib.sha256(encode(_normal(body)).encode()).hexdigest()
+
+
+def action_for(panel: Object, raw: Any, seen: int) -> tuple[Object, Object, list[str]]:
     action = _object(
         raw, {"name", "sourceComponentId", "context", "surfaceId"}, "action"
     )
-    _limit("action_bytes", len(encode(action).encode()))
-    _limit("nodes", _inspect(action))
+    _require(
+        type(seen) is int and 1 <= seen <= panel["data_revision"],
+        "invalid data_revision",
+    )
     surface = panel["a2ui"]["createSurface"]
     _require(action.get("surfaceId") == surface["surfaceId"], "wrong surfaceId")
     button = next(
@@ -481,12 +554,34 @@ def action_for(panel: Object, raw: Any) -> Object:
         "unexpected action context",
     )
     fields = inputs(surface)
+    accepted: Object = {}
+    unchecked = []
     for key, expr in expected.items():
-        if isinstance(expr, dict) and "@path" in expr and expr["@path"] in fields:
-            _input(fields[expr["@path"]], context[key])
-        elif not isinstance(expr, (dict, list)):
-            _require(encode(context[key]) == encode(expr), "changed action constant")
-    return action
+        value = context[key]
+        wanted = expr
+        if isinstance(expr, dict) and "@path" in expr:
+            path = expr["@path"]
+            if path in fields:
+                comp = fields[path]
+                _input(comp, value)
+                _require(
+                    comp["id"] not in accepted or accepted[comp["id"]] == value,
+                    "inconsistent input",
+                )
+                accepted[comp["id"]] = value
+                continue
+            if not path.startswith("/") or seen != panel["data_revision"]:
+                unchecked.append(key)
+                continue
+            wanted = _read(surface.get("dataModel", {}), path)
+        elif isinstance(expr, dict) and "@call" in expr:
+            unchecked.append(key)
+            continue
+        _require(
+            encode(_normal(value)) == encode(_normal(wanted)),
+            f"changed action value for {key}",
+        )
+    return action, accepted, unchecked
 
 
 def edit(panel: Object, method: str, body: Object) -> Object:
@@ -504,12 +599,17 @@ def edit(panel: Object, method: str, body: Object) -> Object:
     msg = panel["a2ui"]
     surface = msg["createSurface"]
     merged = {**surface, "dataModel": {**surface.get("dataModel", {}), **data}}
+    for path in inputs(surface):
+        _require(
+            _read(surface["dataModel"], path) == _read(merged["dataModel"], path),
+            "replace the panel to change an input default",
+        )
     raw = {k: panel[k] for k in ("format", "mode", "inbox")}
     checked = snapshot(
         {**raw, "a2ui": {**msg, "createSurface": merged}}, panel["revision"]
     )
     return {
-        **checked,
-        "state": panel["state"],
+        **panel,
+        "a2ui": checked["a2ui"],
         "data_revision": panel["data_revision"] + 1,
     }

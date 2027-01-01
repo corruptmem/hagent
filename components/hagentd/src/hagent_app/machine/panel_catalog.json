@@ -215,13 +215,6 @@
         "component": {
           "const": "Button"
         },
-        "@checks": {
-          "type": "array",
-          "items": {
-            "$ref": "common_types.json#/$defs/CheckRule",
-            "description": "A single validation check rule applied to an input component. The condition function or path evaluates to a structured validation result object or a boolean (which is coerced to a validation result object)."
-          }
-        },
         "child": {
           "$ref": "common_types.json#/$defs/ComponentId",
           "description": "The unique identifier for a component, used for both definitions and references within the same surface."
@@ -257,16 +250,8 @@
         "component": {
           "const": "ChoicePicker"
         },
-        "@checks": {
-          "type": "array",
-          "items": {
-            "$ref": "common_types.json#/$defs/CheckRule",
-            "description": "A single validation check rule applied to an input component. The condition function or path evaluates to a structured validation result object or a boolean (which is coerced to a validation result object)."
-          }
-        },
         "label": {
-          "$ref": "common_types.json#/$defs/DynamicString",
-          "description": "Represents a string"
+          "type": "string"
         },
         "variant": {
           "type": "string",
@@ -281,8 +266,7 @@
             "type": "object",
             "properties": {
               "label": {
-                "$ref": "common_types.json#/$defs/DynamicString",
-                "description": "Represents a string"
+                "type": "string"
               },
               "value": {
                 "type": "string"
@@ -318,48 +302,40 @@
     },
     "Slider": {
       "type": "object",
-      "allOf": [
-        {
-          "$ref": "common_types.json#/$defs/Checkable"
+      "properties": {
+        "component": {
+          "const": "Slider"
         },
-        {
-          "type": "object",
-          "properties": {
-            "component": {
-              "const": "Slider"
-            },
-            "label": {
-              "$ref": "common_types.json#/$defs/DynamicString",
-              "description": "The label for the slider."
-            },
-            "min": {
-              "type": "number",
-              "description": "The minimum value of the slider.",
-              "default": 0
-            },
-            "max": {
-              "type": "number",
-              "description": "The maximum value of the slider."
-            },
-            "value": {
-              "$ref": "common_types.json#/$defs/DynamicNumber",
-              "description": "The current value of the slider."
-            },
-            "steps": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The number of discrete divisions in the slider range. If specified, the slider will snap to discrete values."
-            },
-            "weight": {
-              "$ref": "#/$defs/Weight"
-            }
-          },
-          "required": [
-            "component",
-            "value",
-            "max"
-          ]
+        "label": {
+          "type": "string"
+        },
+        "min": {
+          "type": "number",
+          "default": 0,
+          "description": "The minimum value of the slider."
+        },
+        "max": {
+          "type": "number",
+          "description": "The maximum value of the slider."
+        },
+        "value": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "The current value of the slider."
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The number of discrete divisions in the slider range. If specified, the slider will snap to discrete values."
+        },
+        "weight": {
+          "type": "number",
+          "description": "The relative weight of this component within a Row or Column. This is similar to the CSS 'flex-grow' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column."
         }
+      },
+      "required": [
+        "component",
+        "max",
+        "value"
       ]
     },
     "Metric": {
@@ -445,166 +421,6 @@
     }
   },
   "functions": {
-    "required": {
-      "type": "object",
-      "description": "Checks that the value is not null, undefined, or empty.",
-      "returnType": "validationResult",
-      "properties": {
-        "@call": {
-          "const": "required"
-        },
-        "args": {
-          "type": "object",
-          "properties": {
-            "value": {
-              "description": "The value to check."
-            }
-          },
-          "required": [
-            "value"
-          ],
-          "unevaluatedProperties": false
-        }
-      },
-      "required": [
-        "@call",
-        "args"
-      ]
-    },
-    "length": {
-      "type": "object",
-      "description": "Checks string or array length constraints.",
-      "returnType": "validationResult",
-      "properties": {
-        "@call": {
-          "const": "length"
-        },
-        "args": {
-          "type": "object",
-          "properties": {
-            "value": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "array"
-                },
-                {
-                  "$ref": "common_types.json#/$defs/DataBinding"
-                },
-                {
-                  "$ref": "common_types.json#/$defs/FunctionCall"
-                }
-              ],
-              "description": "The string or array whose length to check."
-            },
-            "min": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "The minimum allowed length."
-            },
-            "max": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "The maximum allowed length."
-            }
-          },
-          "required": [
-            "value"
-          ],
-          "unevaluatedProperties": false,
-          "anyOf": [
-            {
-              "required": [
-                "min"
-              ]
-            },
-            {
-              "required": [
-                "max"
-              ]
-            }
-          ]
-        }
-      },
-      "required": [
-        "@call",
-        "args"
-      ]
-    },
-    "numeric": {
-      "type": "object",
-      "description": "Checks numeric range constraints.",
-      "returnType": "validationResult",
-      "properties": {
-        "@call": {
-          "const": "numeric"
-        },
-        "args": {
-          "type": "object",
-          "properties": {
-            "value": {
-              "$ref": "common_types.json#/$defs/DynamicNumber"
-            },
-            "min": {
-              "type": "number",
-              "description": "The minimum allowed value."
-            },
-            "max": {
-              "type": "number",
-              "description": "The maximum allowed value."
-            }
-          },
-          "required": [
-            "value"
-          ],
-          "unevaluatedProperties": false,
-          "anyOf": [
-            {
-              "required": [
-                "min"
-              ]
-            },
-            {
-              "required": [
-                "max"
-              ]
-            }
-          ]
-        }
-      },
-      "required": [
-        "@call",
-        "args"
-      ]
-    },
-    "email": {
-      "type": "object",
-      "description": "Checks that the value is a valid email address.",
-      "returnType": "validationResult",
-      "properties": {
-        "@call": {
-          "const": "email"
-        },
-        "args": {
-          "type": "object",
-          "properties": {
-            "value": {
-              "$ref": "common_types.json#/$defs/DynamicString"
-            }
-          },
-          "required": [
-            "value"
-          ],
-          "unevaluatedProperties": false
-        }
-      },
-      "required": [
-        "@call",
-        "args"
-      ]
-    },
     "formatString": {
       "type": "object",
       "description": "Performs string interpolation of data model values and other functions in the catalog functions list and returns the resulting string. The value string can contain interpolated expressions in the `${expression}` format. Supported expression types include: JSON Pointer paths to the data model (e.g., `${/absolute/path}` or `${relative/path}`), and renderer-side function calls (e.g., `${now()}`). Function arguments must be named (e.g., `${formatDate(value:${/currentDate}, format:'MM-dd')}`). To include a literal `${` sequence, escape it as `\\${`.",
@@ -831,10 +647,6 @@
     }
   },
   "$defs": {
-    "Weight": {
-      "type": "number",
-      "description": "The relative weight of this component within a Row or Column. This is similar to the CSS 'flex-grow' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column."
-    },
     "anyComponent": {
       "oneOf": [
         {
@@ -880,18 +692,6 @@
     },
     "anyFunction": {
       "oneOf": [
-        {
-          "$ref": "#/functions/required"
-        },
-        {
-          "$ref": "#/functions/length"
-        },
-        {
-          "$ref": "#/functions/numeric"
-        },
-        {
-          "$ref": "#/functions/email"
-        },
         {
           "$ref": "#/functions/formatString"
         },

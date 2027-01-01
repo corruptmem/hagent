@@ -17,7 +17,22 @@ class PanelErrorBoundary extends Component<
   }
 
   render() {
-    if (this.state.failed) return null;
+    if (this.state.failed)
+      return (
+        <p role="alert">
+          This page cannot load the panel. Save any draft before you{" "}
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              window.location.reload();
+            }}
+          >
+            reload the page
+          </button>
+          .
+        </p>
+      );
     return this.props.children;
   }
 }

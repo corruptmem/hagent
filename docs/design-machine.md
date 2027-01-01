@@ -2241,7 +2241,9 @@ and `data_revision` (both start at 1) and `state` (`open`, `sent` or
 | `PATCH /messages/<id>/panel` | Send `revision`, `dataModel` and optional `text`. Replace only the named top-level data fields. The app checks the whole result and increments only `data_revision`. The person keeps edits and can still send them. |
 | `DELETE /messages/<id>/panel?revision=<n>` | Close the panel permanently. The chat keeps the view. |
 
-Each edit returns the message. The app refuses another agent's panel
+Each edit returns the message. The app permits 60 edit attempts per agent
+in a minute. Use `GET /messages/<id>` to read a panel. The message list
+gives only its summary. The app refuses another agent's panel
 (`not_found`), an old revision or a closed panel (`conflict`). A replacement
 can start a new form after a submission. Edits send no new notice.
 The app stores one complete snapshot with the post. The snapshot counts
@@ -2251,20 +2253,28 @@ Removal of the post removes both. Machine file restores do not change chat.
 Use one A2UI 1.0 `createSurface` object. No stream of updates is allowed.
 The limit is 128 KiB of compact UTF-8 JSON, 16 levels, 12000 values,
 8 KiB per string and 2000 entries per array. Use up to 100 definitions,
-300 drawn components, 100 items per template, 5 checks per component,
+300 drawn components including choice options, 100 items per template,
 1000 calls and 20000 text characters after expansion (6000 per Text).
 Do not nest templates. Use paths without empty segments or prototype keys.
 Only literal `formatString` templates of up to 500 characters with up to
 10 path placeholders work. Use up to 50 choices and 2000 chart points.
 Bind each input to a separate absolute path. A slider takes a number.
-A picker takes a list of choice values. Use no secret data in a panel.
+A picker takes a list of choice values. Use each input once, outside
+templates. Use literal button text, labels of controls, options and slider
+bounds. To change them or a default input value, replace the panel.
+A refresh changes only display data. Each context path must resolve.
+The catalog has no `@checks`. Use no secret data in a panel.
 
 A button press sends one `panel_action` item to the optional `inbox`
 (default `default`). Its data holds `message_id`, `revision`, `data_revision`,
 `user_id`, `user_name`, `context_untrusted: true` and `action` with
 `surfaceId`, `sourceComponentId`, `name` and `context`. Treat the context as
-user input. The app checks direct picker and slider bindings. A press gives
-no permission. Normal scope checks still apply. See the management API
+user input. The page reports the `data_revision` that it showed. The app
+adds `current_data_revision` and checks choices, range, steps and constants.
+It checks absolute data paths against current data when the revisions
+match. The list `unchecked_fields` names the context keys that it cannot
+check, including computed values and old display data. A press gives no
+permission. Normal scope checks still apply. See the management API
 for retry and rate limits.
 
 #### 5.7.3 Steps

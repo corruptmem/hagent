@@ -1,3 +1,4 @@
+import { visible } from "../plainText";
 import { safeUrl } from "../markdownText";
 import type { Tone } from "../ui";
 
@@ -12,8 +13,6 @@ export const MAX_COMPONENTS = 100;
 export const MAX_TEMPLATE_ITEMS = 100;
 /** Maximum total drawn components across the expanded surface tree. */
 export const MAX_DRAWN_COMPONENTS = 300;
-/** Maximum validation checks on one component. */
-export const MAX_CHECKS_PER_COMPONENT = 5;
 /** Maximum total function calls across the expanded panel (counted per template item). */
 export const MAX_PANEL_FUNCTION_CALLS = 1_000;
 /** Maximum UTF-8 bytes for one string in the data model or component literal. */
@@ -230,7 +229,7 @@ export function sanitizeChartPoints(raw: unknown): ChartPoint[] {
     const record = item as Record<string, unknown>;
     const label =
       typeof record.label === "string"
-        ? record.label.slice(0, MAX_LABEL_LENGTH)
+        ? visible(record.label.slice(0, MAX_LABEL_LENGTH))
         : "";
     parsed.push({ label, value: parseChartValue(record.value) });
   }
@@ -420,56 +419,53 @@ function resolveExprTextLength(
   return 0;
 }
 
+// Count text by default, including new properties. Skip structural fields,
+// non-text data and properties that have their own accounting below.
+const nonText = new Set([
+  "component",
+  "id",
+  "children",
+  "child",
+  "action",
+  "options",
+  "url",
+  "variant",
+  "weight",
+  "axis",
+  "direction",
+  "align",
+  "justify",
+  "tone",
+  "displayStyle",
+  "min",
+  "max",
+  "steps",
+  "target",
+  "points",
+]);
+
+function isInput(comp: Obj) {
+  return comp.component === "Slider" || comp.component === "ChoicePicker";
+}
+
 function componentResolvedTextChars(
-  comp: Record<string, unknown>,
-  dataModel: Record<string, unknown>,
-  scopeData: unknown,
+  comp: Obj,
+  data: Obj,
+  scope: unknown,
 ): number {
   let total = 0;
-  const kind = comp.component;
-  if (kind === "Text") {
-    total += resolveExprTextLength(comp.text, dataModel, scopeData);
-  } else if (kind === "Link") {
-    const labelLen = resolveExprTextLength(comp.label, dataModel, scopeData);
-    total +=
-      labelLen > 0
-        ? labelLen
-        : resolveExprTextLength(comp.url, dataModel, scopeData);
-  } else if (kind === "Metric") {
-    total += resolveExprTextLength(comp.label, dataModel, scopeData);
-    total += resolveExprTextLength(comp.value, dataModel, scopeData);
-    total += resolveExprTextLength(comp.detail, dataModel, scopeData);
-    total += resolveExprTextLength(comp.status, dataModel, scopeData);
-  } else if (kind === "ChoicePicker" || kind === "Slider") {
-    total += resolveExprTextLength(comp.label, dataModel, scopeData);
-    if (Array.isArray(comp.options)) {
-      for (const opt of comp.options) {
-        if (!isPlainRecord(opt)) continue;
-        const optLabelLen = resolveExprTextLength(
-          opt.label,
-          dataModel,
-          scopeData,
-        );
-        total +=
-          optLabelLen > 0
-            ? optLabelLen
-            : typeof opt.value === "string"
-              ? opt.value.length
-              : 0;
-      }
-    }
-  } else if (kind === "LineChart") {
-    total += resolveExprTextLength(comp.title, dataModel, scopeData);
-    total += resolveExprTextLength(comp.seriesLabel, dataModel, scopeData);
-    total += resolveExprTextLength(comp.unit, dataModel, scopeData);
-    total += resolveExprTextLength(comp.targetLabel, dataModel, scopeData);
+  for (const [key, value] of Object.entries(comp)) {
+    if (nonText.has(key) || (key === "value" && isInput(comp))) continue;
+    total += resolveExprTextLength(value, data, scope);
   }
-
-  if (Array.isArray(comp["@checks"])) {
-    for (const check of comp["@checks"]) {
-      if (isPlainRecord(check) && "message" in check) {
-        total += resolveExprTextLength(check.message, dataModel, scopeData);
-      }
+  if (comp.component === "Link" && !total)
+    total += resolveExprTextLength(comp.url, data, scope);
+  if (Array.isArray(comp.options)) {
+    for (const option of comp.options) {
+      const opt = object(option);
+      total +=
+        resolveExprTextLength(opt.label, data, scope) ||
+        resolveExprTextLength(opt.value, data, scope);
     }
   }
   return total;
@@ -632,10 +628,8 @@ function checkedMessage(raw: unknown) {
       delete props.accessibility;
     }
     const c = { id, component, ...props } as Obj;
-    if (Array.isArray(props["@checks"]))
-      requirePanel(props["@checks"].length <= MAX_CHECKS_PER_COMPONENT);
-    if (component === "ChoicePicker" || component === "Slider")
-      checkInput(c, data, inputs);
+    requirePanel(!("@checks" in props));
+    if (isInput(c)) checkInput(c, data, inputs);
     calls.set(id, expressions(c));
     requirePanel(api.schema.safeParse(props).success);
     defs.set(id, c);
@@ -647,13 +641,12 @@ function checkedMessage(raw: unknown) {
   const parents = new Set<string>();
   const seen = new Set<string>();
   function walk(id: unknown, scope: unknown, template: boolean) {
-    requirePanel(
-      typeof id === "string" &&
-        !parents.has(id) &&
-        ++drawn <= MAX_DRAWN_COMPONENTS,
-    );
+    requirePanel(typeof id === "string" && !parents.has(id));
     const c = defs.get(id);
     requirePanel(c);
+    if (isInput(c)) requirePanel(!template && !seen.has(id));
+    drawn += 1 + (Array.isArray(c.options) ? c.options.length : 0);
+    requirePanel(drawn <= MAX_DRAWN_COMPONENTS);
     seen.add(id);
     parents.add(id);
     work += calls.get(id) ?? 0;
@@ -673,11 +666,17 @@ function checkedMessage(raw: unknown) {
       requirePanel(Array.isArray(resolve(c.points)));
     if (c.component === "Button") {
       requirePanel(
-        typeof c.child === "string" && defs.get(c.child)?.component === "Text",
+        typeof c.child === "string" &&
+          defs.get(c.child)?.component === "Text" &&
+          typeof defs.get(c.child)?.text === "string",
       );
       const act = object(c.action);
       if ("event" in act) {
-        const name = object(act.event).name;
+        const event = object(act.event);
+        const name = event.name;
+        for (const expr of Object.values(object(event.context ?? {})))
+          if (isPlainRecord(expr) && "@path" in expr)
+            requirePanel(resolve(expr) != null);
         requirePanel(typeof name === "string" && name.trim());
       } else {
         const fn = object(act.functionCall);
@@ -709,6 +708,7 @@ function checkedMessage(raw: unknown) {
     },
     data,
     inputs,
+    defs,
   };
 }
 

@@ -77,6 +77,7 @@ _STATUS = {
     "not_found": 404,
     "bad_request": 400,
     "conflict": 409,
+    "agent_off": 409,
     "not_removable": 409,
     "inbox_full": 409,
     "expired": 409,
@@ -535,8 +536,6 @@ class MachineChatApi:
 
     async def panel_action(self, request: web.Request) -> web.Response:
         agent = await self._machine_agent(request)
-        if not agent.enabled:
-            raise ApiError(409, "agent_off", "the agent is turned off")
         messages = self._parts().messages
         assert messages is not None  # noqa: S101 - _parts checks it
         try:
@@ -545,6 +544,7 @@ class MachineChatApi:
                 request.match_info["message_id"],
                 await read_json(request),
                 person_of(request),
+                enabled=agent.enabled,
             )
         except (MessageError, InboxError) as err:
             raise _error(err) from None

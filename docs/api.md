@@ -1537,20 +1537,29 @@ panel. The view remains available when the agent is off.
 `POST api/agents/{id}/machine/messages/{message_id}/panel-action`
 
 ```json
-{"revision":1,"key":"click_17","action":{"surfaceId":"walk",
+{"revision":1,"data_revision":1,"key":"click_17","action":{"surfaceId":"walk",
  "sourceComponentId":"send","name":"choose","context":{"route":["park"]}}}
 ```
 
 Each person who can write in this chat can press a button. The app takes
 the identity from the session. With login off the identity fields are null.
 A press never approves a request. Only the button and event of this
-message and revision can send an item. A data refresh keeps this revision.
+message and revision can send an item. Send the `data_revision` that the
+page shows. A press still works after a data refresh. The inbox item gives
+both this number and `current_data_revision` at the time of the press.
 
 Use a fresh `key` (1 to 64 ASCII letters, digits, underscores or hyphens)
-per press. Repeat the key after a lost response. The app returns 202 with
+per press. After a lost response repeat the entire original body, even if
+the panel data has changed. A different body or person with the same key
+gets 409. A retry can get the receipt even after the agent turns off.
+The app returns 202 with
 `{"item_id":"inbox-1234"}` also on a retry by the same person. The item and
 the receipt commit together. A receipt lasts as long as the post.
-The default mode `once` accepts one press and shows `sent` after a reload.
+The default mode `once` accepts one press. The panel then has state `sent`.
+Its `submission` gives `user_id`, `user_name` and `values` to all readers of
+the chat. The keys of `values` are the IDs of inputs that the app checked
+in the accepted press. Show only these values in the receipt. An input
+that was absent from the action has no recorded value.
 Mode `repeat` stays open until the agent closes or replaces the panel.
 There is no time expiry.
 

@@ -6,7 +6,7 @@ CREATE TABLE panel_actions (
     agent_id TEXT NOT NULL,
     key TEXT NOT NULL,
     user_id TEXT,
-    revision INTEGER NOT NULL,
+    digest TEXT NOT NULL,
     item_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY(post,key)

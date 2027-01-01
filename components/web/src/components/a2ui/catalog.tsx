@@ -22,7 +22,8 @@ import {
 } from "./definitions";
 import { createContext, use } from "react";
 
-import { StatusChip } from "../ui";
+import { visible } from "../plainText";
+import { Icon, StatusChip } from "../ui";
 import { PanelLineChart } from "./LineChart";
 import {
   MAX_LABEL_LENGTH,
@@ -35,12 +36,14 @@ import {
 export interface PanelRuntimeState {
   onLink: (url: string) => void;
   actionBusy: boolean;
+  sending: boolean;
   insideButton: boolean;
 }
 
 export const PanelRuntimeContext = createContext<PanelRuntimeState>({
   onLink: () => undefined,
   actionBusy: false,
+  sending: false,
   insideButton: false,
 });
 
@@ -64,9 +67,9 @@ const ALIGN_MAP: Record<string, string> = {
 function asText(value: unknown, maxLen?: number): string {
   const text = typeof value === "string" ? value : "";
   if (maxLen !== undefined && text.length > maxLen) {
-    return `${text.slice(0, maxLen).replace(/[\ud800-\udbff]$/, "")}…`;
+    return visible(`${text.slice(0, maxLen).replace(/[\ud800-\udbff]$/, "")}…`);
   }
-  return text;
+  return visible(text);
 }
 
 function asOptText(value: unknown, maxLen?: number): string | undefined {
@@ -247,7 +250,7 @@ const LinkImpl = createComponentImplementation(
   ({ props, accessibilityRef }) => {
     const runtime = use(PanelRuntimeContext);
     const label = asText(props.label, MAX_LABEL_LENGTH);
-    const url = asText(props.url, MAX_RESOLVED_TEXT_CHARS);
+    const url = typeof props.url === "string" ? props.url : "";
     return (
       <button
         ref={accessibilityRef}
@@ -258,7 +261,7 @@ const LinkImpl = createComponentImplementation(
           runtime.onLink(url);
         }}
       >
-        {label || url}
+        {label || visible(url)}
       </button>
     );
   },
@@ -279,7 +282,7 @@ const ButtonImpl = createComponentImplementation(
   ({ props, buildChild }) => {
     const runtime = use(PanelRuntimeContext);
     const variant = props.variant ?? "default";
-    const disabled = props.isValid === false || runtime.actionBusy;
+    const disabled = runtime.actionBusy;
     const cls =
       variant === "primary"
         ? "primary a2ui-button"
@@ -297,8 +300,9 @@ const ButtonImpl = createComponentImplementation(
         type="button"
         className={cls}
         style={flexWeight(props.weight)}
-        disabled={disabled}
-        aria-busy={runtime.actionBusy || undefined}
+        disabled={disabled && !runtime.sending}
+        aria-disabled={disabled}
+        aria-busy={runtime.sending || undefined}
         onClick={() => {
           if (disabled) return;
           userGestureDepth += 1;
@@ -319,7 +323,7 @@ const ButtonImpl = createComponentImplementation(
 
 const ChoicePickerImpl = createComponentImplementation(
   ChoicePickerApi,
-  ({ props, accessibilityRef, validationErrorsRef }) => {
+  ({ props, accessibilityRef }) => {
     const runtime = use(PanelRuntimeContext);
     const selected = asStringList(props.value);
     const label = asOptText(props.label, MAX_LABEL_LENGTH);
@@ -351,23 +355,19 @@ const ChoicePickerImpl = createComponentImplementation(
               <button
                 key={opt.value}
                 type="button"
-                className={active ? "a2ui-chip a2ui-chip-active" : "a2ui-chip"}
+                className="a2ui-chip"
                 aria-pressed={active}
                 disabled={runtime.actionBusy}
                 onClick={() => {
                   toggle(opt.value);
                 }}
               >
-                {optLabel ?? opt.value}
+                {active ? <Icon name="check" /> : null}
+                {optLabel ?? visible(opt.value)}
               </button>
             );
           })}
         </div>
-        {props.validationErrors?.length ? (
-          <p ref={validationErrorsRef} className="a2ui-error" role="alert">
-            {props.validationErrors.join(" ")}
-          </p>
-        ) : null}
       </div>
     );
   },

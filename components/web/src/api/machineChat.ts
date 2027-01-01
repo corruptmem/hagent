@@ -209,6 +209,11 @@ export interface ChatPanel {
   data_revision: number;
   state: "open" | "sent" | "closed";
   a2ui: unknown;
+  submission?: {
+    user_id: string | null;
+    user_name: string | null;
+    values: Record<string, number | string[]>;
+  };
 }
 
 export interface PanelAction {
@@ -839,7 +844,12 @@ export const machineChatApi = {
   panelAction: (
     agentId: string,
     messageId: string,
-    body: { action: PanelAction; key: string; revision: number },
+    body: {
+      action: PanelAction;
+      key: string;
+      revision: number;
+      data_revision: number;
+    },
   ) =>
     request<{ item_id: string }>(
       "POST",

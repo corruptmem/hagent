@@ -36,6 +36,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -195,7 +196,9 @@ def _answer_json(stored: str | None) -> dict[str, Any] | None:
     return {**answer, **stored_fields(answer)}
 
 
-def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+def message_json(
+    conn: sqlite3.Connection, row: sqlite3.Row, *, include_panel: bool = True
+) -> dict[str, Any]:
     """The message object of section 5.7.1."""
     ident = post_id(row["id"])
     choices = None if row["choices"] is None else json.loads(row["choices"])
@@ -215,7 +218,11 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "id": ident,
         "role": "app" if card else "agent",
         **card,
-        **({"panel": json.loads(row["panel"])} if row["panel"] else {}),
+        **(
+            {"panel": json.loads(row["panel"])}
+            if include_panel and row["panel"]
+            else {}
+        ),
         "kind": row["kind"],
         "text": row["text"],
         "state": row["state"],
@@ -386,7 +393,7 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
         if r["source"] == "post":
             row = _row(conn, agent_id, r["ref"])
             if row is not None:
-                entry = message_json(conn, row)
+                entry = message_json(conn, row, include_panel=not for_agent)
                 if not for_agent:
                     # The people and the services of HA: not for the agent.
                     entry["notice_to"] = _notice_to(row["notice_to"])
@@ -671,6 +678,7 @@ class Messages:
         # The people that an agent can name.
         self.people = people
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self._panel_edits: dict[str, deque[datetime]] = {}
         # The last change event of each draft: at most one each second.
         self._draft_events: dict[str, float] = {}
         self._draft_timers: dict[str, asyncio.TimerHandle] = {}
@@ -1130,6 +1138,14 @@ class Messages:
         if not isinstance(body, dict):
             msg = "expected a panel edit"
             raise _bad(msg)
+        # Bound validation work as well as successful chat changes.
+        now = self.now()
+        times = self._panel_edits.setdefault(agent_id, deque())
+        while times and times[0] <= now - timedelta(minutes=1):
+            times.popleft()
+        if len(times) >= panels.LIMITS["edits_per_minute"]:
+            raise MessageError("rate_limited", "too many panel edits")
+        times.append(now)
         previous = await self.get(agent_id, ident)
         panel = previous.get("panel")
         if not panel:
@@ -1165,11 +1181,22 @@ class Messages:
         return message
 
     async def panel_action(
-        self, agent_id: str, ident: str, body: Any, person: Person | None
+        self,
+        agent_id: str,
+        ident: str,
+        body: Any,
+        person: Person | None,
+        *,
+        enabled: bool,
     ) -> str:
         """One transaction for the receipt, the item and the state in chat."""
-        if not isinstance(body, dict) or set(body) != {"key", "revision", "action"}:
-            msg = "send key, revision and action"
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"key", "revision", "data_revision", "action"}
+            or type(body["revision"]) is not int
+            or type(body["data_revision"]) is not int
+        ):
+            msg = "send key, revision, data_revision and action"
             raise _bad(msg)
         key = body["key"]
         if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key):
@@ -1181,18 +1208,18 @@ class Messages:
         def run(conn: sqlite3.Connection) -> tuple[str, str | None]:
             with transaction(conn):
                 row = _panel_row(conn, agent_id, ident)
+                digest = panels.fingerprint(body)
                 old = conn.execute(
-                    "SELECT item_id,user_id,revision FROM panel_actions"
+                    "SELECT item_id,user_id,digest FROM panel_actions"
                     " WHERE post=? AND key=?",
                     (row["id"], key),
                 ).fetchone()
                 if old:
-                    if (
-                        old["user_id"] != who["user_id"]
-                        or old["revision"] != body["revision"]
-                    ):
+                    if old["user_id"] != who["user_id"] or old["digest"] != digest:
                         raise MessageError("conflict", "action key in use")
                     return old["item_id"], None
+                if not enabled:
+                    raise MessageError("agent_off", "the agent is turned off")
                 panel = json.loads(row["panel"])
                 _check_revision(panel, body["revision"])
                 if panel["state"] != "open":
@@ -1204,12 +1231,16 @@ class Messages:
                 ).fetchone()
                 if count[0] >= panels.LIMITS["actions_per_minute"]:
                     raise MessageError("rate_limited", "too many panel actions")
-                action = panels.action_for(panel, body["action"])
+                action, values, unchecked = panels.action_for(
+                    panel, body["action"], body["data_revision"]
+                )
                 data = {
                     **who,
                     "message_id": ident,
                     "revision": panel["revision"],
-                    "data_revision": panel["data_revision"],
+                    "data_revision": body["data_revision"],
+                    "current_data_revision": panel["data_revision"],
+                    "unchecked_fields": unchecked,
                     "action": action,
                     "context_untrusted": True,
                 }
@@ -1231,13 +1262,14 @@ class Messages:
                         agent_id,
                         key,
                         who["user_id"],
-                        panel["revision"],
+                        digest,
                         item.id,
                         iso(now),
                     ),
                 )
                 if panel["mode"] == "once":
                     panel["state"] = "sent"
+                    panel["submission"] = {**who, "values": values}
                     _save_panel(
                         conn, agent_id, row["id"], row["text"], panels.encode(panel)
                     )

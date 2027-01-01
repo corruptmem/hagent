@@ -225,6 +225,7 @@
 
 .a2ui-chip {
   display: inline-flex;
+  gap: var(--hg-space-1);
   align-items: center;
   justify-content: center;
   max-width: 100%;
@@ -251,10 +252,14 @@
   background: var(--hg-button-fill-hover);
 }
 
-.a2ui-chip-active {
-  border-color: var(--hg-color-primary);
-  background: var(--hg-color-primary-tint);
-  color: var(--hg-color-primary-text);
+.a2ui-chip[aria-pressed="true"] {
+  border-color: var(--hg-color-primary-fill);
+  background: var(--hg-color-primary-fill);
+  color: var(--hg-color-on-primary);
+}
+
+.a2ui-chip[aria-pressed="true"]:hover {
+  background: var(--hg-color-primary-fill-hover);
 }
 
 /* Metric tile: matches dl.figures > div on a card surface. */
@@ -269,6 +274,11 @@
   background: var(--hg-tile-fill);
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.a2ui-row .a2ui-metric {
+  flex: 1;
+  min-width: min(100%, 8.5rem);
 }
 
 .a2ui-metric-label {
@@ -488,10 +498,6 @@
 
   .a2ui-card {
     padding: var(--hg-space-3);
-  }
-
-  .a2ui-row {
-    flex-direction: column;
   }
 
   .a2ui-row .a2ui-button,

@@ -1,6 +1,6 @@
 import { Catalog } from "@a2ui/web_core";
 import {
-  SliderApi,
+  SliderApi as BaseSlider,
   CommonSchemas,
   FormatCurrencyImplementation,
   FormatDateImplementation,
@@ -9,12 +9,19 @@ import {
   IndexImplementation,
   OpenUrlApi,
   PluralizeImplementation,
-  V10_VALIDATION_FUNCTION_IMPLEMENTATIONS,
 } from "@a2ui/web_core/v1_0";
 import { z } from "zod";
 
 export const HAGENT_CATALOG_ID = "https://hagent.local/catalogs/chat/v1.json";
-export { SliderApi };
+export const SliderApi = {
+  name: BaseSlider.name,
+  schema: BaseSlider.schema
+    .omit({ "@checks": true })
+    .extend({
+      label: z.string().optional(),
+    })
+    .strict(),
+};
 
 export const CardApi = {
   name: "Card",
@@ -121,7 +128,6 @@ export const ButtonApi = {
   allowedChildren: ["Text"],
   schema: z
     .object({
-      "@checks": z.array(CommonSchemas.CheckRule).optional(),
       child: CommonSchemas.Child,
       variant: z.enum(["default", "primary", "borderless"]).optional(),
       action: CommonSchemas.Action,
@@ -134,12 +140,11 @@ export const ChoicePickerApi = {
   name: "ChoicePicker",
   schema: z
     .object({
-      "@checks": z.array(CommonSchemas.CheckRule).optional(),
-      label: CommonSchemas.DynamicString.optional(),
+      label: z.string().optional(),
       variant: z.enum(["multipleSelection", "mutuallyExclusive"]).optional(),
       options: z.array(
         z.object({
-          label: CommonSchemas.DynamicString,
+          label: z.string(),
           value: z.string(),
         }),
       ),
@@ -182,9 +187,6 @@ export const LineChartApi = {
 };
 
 export const functions = [
-  ...V10_VALIDATION_FUNCTION_IMPLEMENTATIONS.filter(
-    (fn) => fn.name !== "regex",
-  ),
   FormatStringImplementation,
   FormatNumberImplementation,
   FormatCurrencyImplementation,

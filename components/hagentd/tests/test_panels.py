@@ -23,7 +23,7 @@ ACTION = {
     "name": "choose",
     "context": {"route": ["lake"], "minutes": 30},
 }
-SEND = {"key": "same", "revision": 1, "action": ACTION}
+SEND = {"key": "same", "data_revision": 1, "revision": 1, "action": ACTION}
 
 
 def test_panel_limits_count_the_expansion() -> None:
@@ -54,6 +54,39 @@ def test_panel_limits_count_the_expansion() -> None:
         )
 
 
+def test_controls_have_fixed_meanings_and_context_paths_exist() -> None:
+    raw = deepcopy(FORM)
+    root, _, picker, _, button, label = raw["a2ui"]["createSurface"]["components"]
+    for field, key in ((picker["options"][0], "label"), (label, "text")):
+        original = field[key]
+        field[key] = {"@path": "/title"}
+        with pytest.raises(panels.PanelError):
+            panels.snapshot(raw)
+        field[key] = original
+    root["children"].append("route")
+    with pytest.raises(panels.PanelError, match="once"):
+        panels.snapshot(raw)
+    root["children"].pop()
+    button["@checks"] = []
+    with pytest.raises(panels.PanelError, match="@checks"):
+        panels.snapshot(raw)
+    del button["@checks"]
+    context = button["action"]["event"]["context"]
+    context["note"] = {"@path": "/absent"}
+    with pytest.raises(panels.PanelError, match="missing context path"):
+        panels.snapshot(raw)
+    context["note"] = [21.0]
+    panel = panels.snapshot(raw)
+    action: panels.Object = {
+        **ACTION,
+        "context": {"route": ["lake"], "minutes": 30, "note": [21]},
+    }
+    panels.action_for(panel, action, 1)
+    action["context"]["note"] = [True]
+    with pytest.raises(panels.PanelError, match="changed action"):
+        panels.action_for(panel, action, 1)
+
+
 async def test_actions_check_the_stored_controls_and_retry_once(env: Env) -> None:
     agent = await env.machine_agent()
     post = await env.post(
@@ -63,6 +96,13 @@ async def test_actions_check_the_stored_controls_and_retry_once(env: Env) -> Non
     assert env.notifier.notices[0].title == "Pick a walk"
     ident = post["id"]
     url = f"/api/agents/{agent.id}/machine/messages/{ident}/panel-action"
+    status, _ = await env.call(
+        agent.id,
+        "PATCH",
+        f"/messages/{ident}/panel",
+        {"revision": 1, "dataModel": {"title": "New heading"}},
+    )
+    assert status == 200
     async with _ui(env.ctx.config, env.ctx, _chat_routes(env)) as ui:
         for context in (
             {"route": ["other"], "minutes": 30},
@@ -72,7 +112,17 @@ async def test_actions_check_the_stored_controls_and_retry_once(env: Env) -> Non
             assert (await ui.send(BOB, "POST", url, bad))[0] == 400
         receipt = await ui.ok(BOB, "POST", url, SEND)
         assert receipt == await ui.ok(BOB, "POST", url, SEND)
+        changed = {**ACTION, "context": {"route": ["park"], "minutes": 20}}
+        assert (await ui.send(BOB, "POST", url, {**SEND, "action": changed}))[0] == 409
         assert (await ui.send(BOB, "POST", url, {**SEND, "key": "new"}))[0] == 409
+    _, found = await env.call(agent.id, "GET", f"/messages/{ident}")
+    assert found["panel"]["submission"] == {
+        "user_id": "bob",
+        "user_name": "Bob",
+        "values": {"route": ["lake"], "time": 30},
+    }
+    _, listing = await env.call(agent.id, "GET", "/messages")
+    assert "panel" not in listing["messages"][0]
     (item,) = await env.read(agent.id, inbox="walks")
     assert item["id"] == receipt["item_id"] and item["kind"] == "panel_action"
     assert item["data"] == {
@@ -81,12 +131,17 @@ async def test_actions_check_the_stored_controls_and_retry_once(env: Env) -> Non
         "message_id": ident,
         "revision": 1,
         "data_revision": 1,
+        "current_data_revision": 2,
+        "unchecked_fields": [],
         "action": ACTION,
         "context_untrusted": True,
     }
 
 
-async def test_panel_scope_and_revisions(env: Env) -> None:
+async def test_panel_scope_and_revisions(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(panels.LIMITS, "edits_per_minute", 3)
     agent, other = await env.machine_agent(), await env.machine_agent()
     ident = (await env.post(agent.id, {"text": "Walk", "panel": FORM}))["id"]
     path = f"/messages/{ident}/panel"
@@ -109,3 +164,4 @@ async def test_panel_scope_and_revisions(env: Env) -> None:
     assert (await env.call(agent.id, "DELETE", path + "?revision=2"))[0] == 200
     assert (await env.api.post(url, json={**SEND, "revision": 2})).status == 409
     assert len(await env.read(agent.id, inbox="walks")) == 2
+    assert (await env.call(agent.id, "PUT", path, replacement))[0] == 429
