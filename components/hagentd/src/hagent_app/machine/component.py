@@ -2308,25 +2308,39 @@ class MachineComponent:
             return self._default_budget()
         return daily
 
+    async def sync_definition_files(self, agent_id: str) -> None:
+        """Publish the files before the management save returns."""
+        async with self._agent_lock(agent_id):
+            try:
+                await self._write_metadata(agent_id)
+            except Exception as err:
+                _LOG.exception("cannot write the metadata files of agent %s", agent_id)
+                raise ApiError(
+                    503,
+                    "metadata_unavailable",
+                    "The definition was saved. The machine files still need an update.",
+                ) from err
+
     async def _refresh_metadata(self, agent_id: str) -> None:
-        """Make the files of ``/hagent/run`` match the agent (section 3.6). The
-        caller holds the lock of the agent. An error keeps the old files,
-        and the next check tries again: the machine runs in any case. The files
-        are on the host, so Incus does not protect the ones of another install:
-        look at the machine first."""
-        if self._metadata is None or self._reader is None:
-            return
+        """An error keeps the old files. The next check tries again."""
         try:
-            agent = await self._reader.get(agent_id)
-            if agent is None or not MACHINE.owns(agent.definition):
-                return
-            await self._machines().check_own(agent_id)
-            folder = self._machines().prepare_metadata(agent_id)
-            await self._metadata.refresh(agent, folder)
+            await self._write_metadata(agent_id)
         except MachineError as err:
             _LOG.debug("no metadata files for agent %s: %s", agent_id, err)
         except Exception:
             _LOG.exception("cannot write the metadata files of agent %s", agent_id)
+
+    async def _write_metadata(self, agent_id: str) -> None:
+        """Update /hagent/run under the agent lock. Check the machine first
+        because the host can also have files of another install."""
+        if self._metadata is None or self._reader is None:
+            return
+        agent = await self._reader.get(agent_id)
+        if agent is None or not MACHINE.owns(agent.definition):
+            return
+        await self._machines().check_own(agent_id)
+        folder = self._machines().prepare_metadata(agent_id)
+        await self._metadata.refresh(agent, folder)
 
     async def _mount_metadata(self, agent_id: str) -> None:
         try:

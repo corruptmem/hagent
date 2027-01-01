@@ -4,7 +4,7 @@
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentImage, ImageManifest } from "../../api/machineNew";
 import type { Agent, MachineTemplate } from "../../api/types";
 import { AGENT_SKILLS, TEMPLATE_TEXT as TEXT } from "../../help";
@@ -110,7 +110,46 @@ describe("the skills of the template", () => {
   });
 });
 
+function holdSave() {
+  let release = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 describe("the settings of the template", () => {
+  it("shows a pick while it saves and restores the saved value on error", async () => {
+    const { now, saved } = app();
+    const fetch = globalThis.fetch;
+    let pending = holdSave();
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT") await pending.promise;
+        return fetch(input, init);
+      },
+    );
+    const panel = await open("settings", "Settings");
+    const effort = await panel.findByLabelText("Effort");
+    await userEvent.selectOptions(effort, "medium");
+    expect(effort).toHaveValue("medium");
+    expect(effort).toBeDisabled();
+    expect(saved()).toEqual([]);
+    pending.release();
+    expect(await panel.findByText("Saved")).toHaveAttribute("role", "status");
+    expect(saved()).toEqual([{ skills: {}, settings: { EFFORT: "medium" } }]);
+    expect(effort).toBeEnabled();
+
+    now.refuse = "the app is in maintenance";
+    pending = holdSave();
+    await userEvent.selectOptions(effort, "high");
+    expect(effort).toHaveValue("high");
+    pending.release();
+    await panel.findByText(/the app is in maintenance/);
+    expect(effort).toHaveValue("medium");
+  });
+
   it("save a number with its button, and refuse one past the limits", async () => {
     const { saved } = app();
     const panel = await open("settings", "Settings");

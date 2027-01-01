@@ -82,11 +82,13 @@ export function SettingRow({
   note,
   busy = false,
   children,
+  status,
 }: {
   setting: TemplateSetting;
   /** What the chosen value means, or the limits of the value. */
   note?: string | null;
   busy?: boolean;
+  status?: string;
   children: (ids: { id: string; "aria-describedby": string }) => ReactNode;
 }) {
   const id = useId();
@@ -111,6 +113,11 @@ export function SettingRow({
       <p id={`${id}-note`} className="template-setting-help">
         {note ?? ""}
       </p>
+      {status === undefined ? null : (
+        <p className="meta template-setting-status" role="status">
+          {status}
+        </p>
+      )}
     </li>
   );
 }

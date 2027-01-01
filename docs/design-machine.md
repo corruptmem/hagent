@@ -566,8 +566,8 @@ that it does not know. A later task can add fields.
 ```
 
 - The file holds only what the operator chose. For an entry that is missing, the
-  default of the manifest applies. The same is true when the file is missing, for
-  example with an older app.
+  default of the manifest applies. When the default agent cannot read the file, it
+  keeps the last settings it read. It uses the defaults if it has no settings yet.
 - The app leaves out a choice that the manifest of the image does not have or does not
   take. With no manifest, both objects are empty.
 - These skills are in the image. They are not in `skills/` and not in `skills.json`.
@@ -6081,11 +6081,11 @@ address also permits a private address (section 10.2).
   partially approved harness request gives a `request_decision` item in
   its place (section 5.10).
 - **Change of the template choices alone (TASK-297).** A change of `machine.template`
-  makes a version of the machine, but it puts no wake. The app writes the new
-  `template.json` at once (section 3.6). The program of the agent looks at this file by
-  itself: the default agent reads the skills at each run and the settings between two
-  turns. A wake cost a model call for each switch. When another field changed too, the
-  wake names both fields.
+  makes a version of the machine and puts no wake. The app publishes the new
+  `template.json` before the management save returns (section 3.6). The default agent
+  reads the skills at each run. It reads the settings at the start of each turn and
+  keeps those values for the turn. When another field changes too, the wake names
+  both fields.
 - **Change of the budget alone (TASK-210.23).** It makes no version of the
   machine and puts no wake. A version protects the files of the machine from a
   change of the work, and a budget changes no work. A wake costs a model call,
@@ -8029,7 +8029,8 @@ The panel shows two groups (TASK-297.1):
   skill, switches it on or off, and removes it. The rules below are for this group.
 
 The **Settings panel** (`/settings`) shows a control for each setting of the manifest. A
-switch and a list save at once. A text and a number have a Save button. An empty field
+switch and a list save at once and show the new value while the save runs. The panel
+shows when the save finishes. A text and a number have a Save button. An empty field
 takes the choice away, so the default applies. A save makes its change on the newest
 definition, so it keeps the changes of another person.
 

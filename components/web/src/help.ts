@@ -837,7 +837,7 @@ export const TEMPLATE_TEXT = {
     "These skills are part of the machine image. The agent does not load a skill that is off. Its files stay in the machine, so this is no hard limit.",
   settings: "Settings of the template",
   from: (name: string) =>
-    `${name} offers these settings. The agent uses a new value after its present turn. The machine does not restart.`,
+    `${name} offers these settings. Changes apply from the next message.`,
   noSettings: "The machine image of this agent offers no settings.",
   default: "default",
   agentChooses: "Automatic",

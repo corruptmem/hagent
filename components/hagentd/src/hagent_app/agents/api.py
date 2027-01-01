@@ -163,6 +163,7 @@ class AgentsApi:
         # parts, by kind (TASK-261.2): a machine agent gets its image.
         self.creators: dict[str, CreateAgent] = {}
         self.copiers: dict[str, CopyAgent] = {}
+        self.definition_sync: dict[str, Callable[[str], Awaitable[None]]] = {}
 
     def routes(self) -> list[web.RouteDef]:
         """The route table. ``HttpServer.add_routes`` takes it."""
@@ -313,7 +314,7 @@ class AgentsApi:
             _optional_int(body, "base_version"),
             person=person_of(request),
         )
-        return json_response(agent_json(agent))
+        return await self._saved(agent)
 
     async def index(self, _request: web.Request) -> web.Response:
         """GET /api/agents. ``unsupported`` lists the stored agents that the app
@@ -363,7 +364,7 @@ class AgentsApi:
             _optional_int(body, "base_version"),
             person=person_of(request),
         )
-        return json_response(agent_json(agent))
+        return await self._saved(agent)
 
     async def set_enabled(self, request: web.Request) -> web.Response:
         """PUT /api/agents/{id}/enabled."""
@@ -424,6 +425,12 @@ class AgentsApi:
             _optional_int(body, "base_version"),
             person=person_of(request),
         )
+        return await self._saved(agent)
+
+    async def _saved(self, agent: Agent) -> web.Response:
+        sync = self.definition_sync.get(agent.definition.kind)
+        if sync is not None:
+            await sync(agent.id)
         return json_response(agent_json(agent))
 
 

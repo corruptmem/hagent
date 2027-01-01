@@ -307,6 +307,7 @@ def check_settings(
         or ModelSettings()
     )
     if isinstance(model, AnthropicModel):
+        found["max_tokens"] = settings.max_tokens
         found["cache"] = False
     return found
 
@@ -392,8 +393,8 @@ def run_settings(  # noqa: PLR0913 - the facts of one run
     history, and no later run reads its prompt. So its cache is only for its own
     calls, and it gets the short lifetime with the cheaper write."""
     found = effort_settings(key, model, effort, settings, capped=capped)
-    if alone and isinstance(model, AnthropicModel) and settings.cache != "off":
-        return merge_model_settings(found, ModelSettings(cache=_fixed_part("5m")))
+    if isinstance(model, AnthropicModel):
+        return merge_model_settings(found, _anthropic_settings(settings, alone=alone))
     return found
 
 
@@ -401,6 +402,14 @@ def _fixed_part(lifetime: Literal["5m", "1h"]) -> CacheConfig:
     """The cache of the tools and the instructions. The mark of the messages comes from
     ``cache_mark``: the last block of a call is the meter, and no later call has it."""
     return CacheConfig(retention=lifetime, messages=False)
+
+
+def _anthropic_settings(settings: Settings, *, alone: bool = False) -> ModelSettings:
+    cache = settings.cache
+    return ModelSettings(
+        max_tokens=settings.max_tokens,
+        cache=False if cache == "off" else _fixed_part("5m" if alone else cache),
+    )
 
 
 def cache_mark(model: Model, settings: Settings, *, alone: bool) -> CachePoint | None:
@@ -535,10 +544,7 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
             ),
             # The marks of the prompt cache after the tools and after the
             # instructions. ``cache_mark`` gives the third one.
-            settings=ModelSettings(
-                max_tokens=settings.max_tokens,
-                cache=False if settings.cache == "off" else _fixed_part(settings.cache),
-            ),
+            settings=_anthropic_settings(settings),
         )
     openai = key.startswith(OPENAI)
     provider = (OpenAIProvider if openai else OpenRouterProvider)(

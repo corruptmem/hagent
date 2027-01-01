@@ -3857,8 +3857,7 @@ main.main-chat .chat-thread {
   }
 
   button.ghost.icon-only,
-  a.ghost.icon-only,
-  .composer-send {
+  a.ghost.icon-only {
     width: 44px;
     min-width: 44px;
     height: 44px;
@@ -3970,6 +3969,7 @@ main.main-chat .chat-thread {
 }
 
 .composer-row {
+  --hg-composer-control-height: 32px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3977,41 +3977,35 @@ main.main-chat .chat-thread {
 }
 
 .composer-slash {
-  width: 32px !important;
-  min-height: 32px !important;
   font-family: var(--hg-font-family-code);
   font-size: 15px !important;
 }
 
 .composer-send {
-  width: 32px;
-  min-width: 32px;
-  min-height: 32px;
   border-radius: 8px;
 }
 
-/* Touch targets of 44 px on a phone. A transparent border grows the tap
- * area of a small pill or a round button; the visible shape stays. */
-@media (max-width: 720px) {
-  /* The Send button keeps its 32 px circle (a background or a glow would
-   * fill a transparent border). An absolute ::after box gives the 44 px
-   * tap area. Its centre is as far from the right edge of the composer
-   * as the centre of "/" is from the left edge (TASK-162 review). */
-  .composer .composer-send {
-    position: relative;
-    width: 32px;
-    min-width: 32px;
-    height: 32px;
-    min-height: 32px;
-    margin: 0 6px 0 4px;
-    padding: 0;
-  }
+.composer-row
+  :is(
+    .ghost.composer-slash,
+    .ghost.composer-attach,
+    .composer-send,
+    .machine-option,
+    .machine-budget
+  ) {
+  height: var(--hg-composer-control-height);
+  min-height: var(--hg-composer-control-height);
+}
 
-  .composer .composer-send::after {
-    position: absolute;
-    inset: -7px;
-    content: "";
-  }
+.composer-row
+  > :is(
+    button.ghost.composer-slash,
+    button.ghost.composer-attach,
+    .composer-send
+  ) {
+  width: var(--hg-composer-control-height);
+  min-width: var(--hg-composer-control-height);
+  padding: 0;
 }
 
 /* The pinned bar on a phone: the head with the pin steps on the first
@@ -5689,20 +5683,11 @@ button.pinned-label:hover {
   background: var(--hg-button-fill-hover);
 }
 
-.composer-row > :is(.composer-slash, .composer-attach) {
-  width: 30px !important;
-  min-height: 30px !important;
-}
-
 @media (max-width: 720px) {
   .composer-row {
+    --hg-composer-control-height: 44px;
     gap: 6px;
     padding-inline: 8px;
-  }
-
-  .composer-row > :is(.composer-slash, .composer-attach) {
-    width: 44px !important;
-    min-height: 44px !important;
   }
 
   /* The name of the agent needs the room of the top bar. */
@@ -5745,8 +5730,6 @@ button.composer-send:disabled {
 .machine-option {
   width: auto;
   max-width: 140px;
-  min-height: 28px;
-  height: 28px;
   padding: 0 10px;
   border-radius: 6px;
   font-size: 12px;
@@ -8552,8 +8535,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     padding-right: 52px;
   }
 
-  .machine-option,
-  button.machine-budget,
   .agent-card-actions button,
   .agent-card-choice,
   .agent-card :is(input[type="text"], select) {

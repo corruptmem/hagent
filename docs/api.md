@@ -1029,6 +1029,9 @@ Body: `{"definition": <definition>, "base_version": <integer>}`.
 - If the definition is equal to the current definition, the app adds no
   version and returns the agent.
 - Otherwise the app adds a version and returns the agent.
+- For a machine agent, the app updates the definition files before it returns.
+  If it cannot update them, it returns 503 `metadata_unavailable`. The saved
+  definition stays in the database.
 
 ### Turn an agent on or off
 

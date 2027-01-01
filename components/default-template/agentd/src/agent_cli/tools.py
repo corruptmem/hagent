@@ -56,6 +56,7 @@ from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
 from agent_cli.rescue import Rescue, filtered
 from agent_cli.rooms import TALK_MESSAGES, RoomView, is_agent
+from agent_cli.settings import Settings
 from agent_cli.trace import traceparent
 from agent_cli.waits import one_cancel
 
@@ -84,6 +85,7 @@ class Turn:
     channel: Channel
     item: Item
     record: Record
+    settings: Settings
     answer: Answer | None = None
     reply: bool = False
     called: bool = False

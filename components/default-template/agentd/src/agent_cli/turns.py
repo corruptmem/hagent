@@ -61,7 +61,7 @@ from agent_cli.history import (
     open_turn,
 )
 from agent_cli.journal import log_cause
-from agent_cli.meter import RULE, Meter, Used, context_window
+from agent_cli.meter import RULE, Meter, context_window
 from agent_cli.models import (
     BlockedError,
     CallState,
@@ -339,8 +339,10 @@ class Turns:
         *,
         front: Front | None = None,
         default_reply: Reply | None = None,
+        refresh_settings: Callable[[], Settings] | None = None,
     ) -> None:
         self._settings = settings
+        self._refresh_settings = refresh_settings or (lambda: settings)
         self._channel = channel
         self._models = models
         self._agent = build_agent()
@@ -375,7 +377,8 @@ class Turns:
     async def state(self) -> CallState:
         """What decides now if a model call can work."""
         facts = await asyncio.to_thread(self._channel.facts)
-        return call_state(self._settings, facts)
+        settings = await asyncio.to_thread(self._refresh_settings)
+        return call_state(settings, facts)
 
     async def _basis(self) -> Basis:
         """Read again for each run: the operator can change it at any time."""
@@ -408,7 +411,7 @@ class Turns:
                 raise
             # The state from before the run: a change during the run then
             # counts as a change.
-            state = call_state(self._settings, basis.facts)
+            state = call_state(turn.settings, basis.facts)
             status = err.status_code if isinstance(err, ModelHTTPError) else None
             raise BlockedError(
                 cause_of(err),
@@ -431,7 +434,7 @@ class Turns:
         *,
         output: Any,
     ) -> tuple[Any, list[ModelMessage]]:
-        key, effort = pick(self._settings, basis.facts, turn.item)
+        key, effort = pick(turn.settings, basis.facts, turn.item)
         model = self._models(key)
         skills = (
             await asyncio.to_thread(
@@ -482,7 +485,7 @@ class Turns:
             # After the check of a room, or after an earlier run, it is too old.
             first=None if used.requests else basis.facts.get("budget") or {},
             notes=[] if file is None else self._notes,
-            mark=cache_mark(model, self._settings, alone=alone),
+            mark=cache_mark(model, turn.settings, alone=alone),
         )
         async with _in_time(turn):
             result = await self._agent.run(
@@ -492,12 +495,12 @@ class Turns:
                 None if step.goes_on else [step.text],
                 output_type=output,
                 message_history=portable(step.history, model),
-                model=self._metered(basis, used, key, model, meter, alone=alone),
+                model=self._metered(basis, turn, key, model, meter, alone=alone),
                 model_settings=run_settings(
                     key,
                     model,
                     effort,
-                    self._settings,
+                    turn.settings,
                     alone=alone,
                     capped=has_cap(basis.facts, key),
                 ),
@@ -523,7 +526,7 @@ class Turns:
     def _metered(  # noqa: PLR0913 - the parts of the model
         self,
         basis: Basis,
-        used: Used,
+        turn: Turn,
         key: str,
         model: Model,
         meter: Meter | None = None,
@@ -531,17 +534,17 @@ class Turns:
         alone: bool = False,
     ) -> Model:
         # An invocation has only the short entries of the prompt cache.
-        cache = self._settings.cache
+        cache = turn.settings.cache
         if alone and cache == "1h":
             cache = "5m"
         price = price_of(basis.facts, key, cache)
-        most = self._settings.max_requests
+        most = turn.settings.max_requests
         return MeteredModel(
             model,
             key,
             price,
             self._spending,
-            used,
+            turn.record.used,
             max_requests=most,
             hour=cache == "1h",
             meter=meter,
@@ -568,7 +571,7 @@ class Turns:
                 raise asyncio.CancelledError
             record = turn.record
             turn.steps = self._main
-            turn.ends_in(self._settings.turn_seconds)
+            turn.ends_in(turn.settings.turn_seconds)
             try:
                 basis = await self._basis()
                 if item.kind in ROOM_KINDS and not await self._wakes(turn, basis):
@@ -616,13 +619,14 @@ class Turns:
         """A turn with its folder, from its start to its end. Each good end of the block
         has a record of the result (``delivery``). An end that sent nothing gets it
         here."""
+        settings = await asyncio.to_thread(self._refresh_settings)
         # A parked item can have the data of a merged one.
         data = {**item.raw, "attempt": item.attempt, "data": item.data}
         folder = await asyncio.to_thread(self._session.begin, data)
         record = Record(folder, self._front, destination=place)
         path = str(folder.path / "input.json") if folder.path else None
         record.add("turn_started", item=item.id, kind=item.kind, input=path)
-        turn = Turn(self._channel, item, record, answer, reply=reply)
+        turn = Turn(self._channel, item, record, settings, answer, reply=reply)
         try:
             yield turn
             if record.sent is None:
@@ -1167,9 +1171,9 @@ class Turns:
         try:
             async with _in_time(turn):
                 return await must_read(
-                    self._settings,
+                    turn.settings,
                     self._models,
-                    metered=partial(self._metered, basis, turn.record.used),
+                    metered=partial(self._metered, basis, turn),
                     facts=basis.facts,
                     brief=basis.brief,
                     view=view,
@@ -1205,7 +1209,7 @@ class Turns:
         if as_json:
             schema = json.dumps(item.data["result_schema"], ensure_ascii=False)
             text += f"\n\nAnswer only with a JSON value for this JSON schema:\n{schema}"
-        own = self._settings.invocation_seconds or math.inf
+        own = turn.settings.invocation_seconds or math.inf
         turn.ends_in(min(_seconds_left(item.deadline), own))
         history: list[ModelMessage] = []
         for left in reversed(range(RESULT_TRIES)):

@@ -269,7 +269,9 @@ async def _chosen(api: Api, name: str = "Planner") -> str:
     return str(found["id"])
 
 
-async def test_the_machine_gets_the_choices_and_each_later_change(api: Api) -> None:
+async def test_the_machine_gets_the_choices_and_each_later_change(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """AC 2 and AC 3."""
     api.files.publish("v1.0.0", _bytes())
     agent_id = await _chosen(api)
@@ -290,8 +292,16 @@ async def test_the_machine_gets_the_choices_and_each_later_change(api: Api) -> N
         "skills": {"systemd-services": False, "unknown": True},
         "settings": {"STEPS": 5, "EFFORT": "huge"},
     }
-    await service.update(agent_id, AgentDefinition.from_json(json.dumps(data)))
-    await wait_until(lambda: _file(api, agent_id)["definition_version"] == 2)
+
+    async def skip_background_change(*_: Any) -> None:
+        pass
+
+    monkeypatch.setattr(api.env.router, "_harness_changed", skip_background_change)
+    async with api.session.put(
+        f"/api/agents/{agent_id}",
+        json={"definition": data, "base_version": agent.version},
+    ) as saved:
+        assert saved.status == 200, await saved.text()
     assert _file(api, agent_id) == {
         "definition_version": 2,
         "skills": {"systemd-services": False},

@@ -19,8 +19,9 @@ import asyncio
 import json
 import logging
 import re
+import sys
 from collections import deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 from agent_cli.channel import Channel, ChannelError, Item, one_line
@@ -32,7 +33,11 @@ from agent_cli.models import (
     model_key,
     reasoning_effort,
 )
+from agent_cli.options import FILE
 from agent_cli.settings import Settings
+
+if sys.platform == "linux":
+    from asyncinotify import Inotify, Mask
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +80,14 @@ def _callable(row: Mapping[str, Any]) -> bool:
 def _name(key: str) -> str:
     """The short name of a model: the provider is in the hint."""
     return one_line(key.rsplit("/", 1)[-1] or key, MAX_LABEL)
+
+
+def _default_label(name: str) -> str:
+    return (
+        f"Default ({one_line(name, MAX_LABEL - len('Default ()'))})"
+        if name
+        else "Default"
+    )
 
 
 def _hint(key: str, row: Mapping[str, Any] | None, *, first: str = "") -> str:
@@ -157,7 +170,7 @@ def _model_option(
     choices = [
         {
             "value": DEFAULT,
-            "label": _name(present) if present else "Default",
+            "label": _default_label(_name(present)),
             "hint": _hint(present, by_key.get(present), first=first),
         }
     ]
@@ -186,7 +199,7 @@ def _effort_option(
         return None
     most = max(EFFORTS.index(c) if c in EFFORTS else len(EFFORTS) - 1 for c in caps)
     present = reasoning_effort(settings, facts)
-    first = {"value": DEFAULT, "label": present.capitalize() if present else "Default"}
+    first = {"value": DEFAULT, "label": _default_label(present or "")}
     first["hint"] = "Default" if present else "The model decides"
     choices = [first]
     choices += [{"value": e, "label": e.capitalize()} for e in EFFORTS[: most + 1]]
@@ -272,9 +285,17 @@ def pick(
 class Controls:
     """Keeps the declaration in the app up to date, beside the turns."""
 
-    def __init__(self, channel: Channel, settings: Settings) -> None:
+    def __init__(
+        self,
+        channel: Channel,
+        settings: Settings,
+        *,
+        refresh_settings: Callable[[], Settings] | None = None,
+    ) -> None:
         self._channel = channel
-        self._settings = settings
+        self._folder = settings.metadata
+        self._settings = refresh_settings or (lambda: settings)
+        self._watch_settings = refresh_settings is not None
         self._look = asyncio.Event()
         # The declarations that the app refused, as JSON. The same one never goes again.
         self._refused: deque[str] = deque(maxlen=10)
@@ -286,6 +307,30 @@ class Controls:
     async def run(self) -> None:
         """Run until the task is cancelled. A failure never stops the agent: an older
         app has smaller limits, and the message box then has no such control."""
+        async with asyncio.TaskGroup() as group:
+            if self._watch_settings:
+                group.create_task(self._watch())
+            await self._upkeep()
+
+    async def _watch(self) -> None:
+        """The app replaces the .data link in the mounted directory."""
+        if sys.platform != "linux":
+            return
+        try:
+            with Inotify() as watch:
+                watch.add_watch(self._folder, Mask.MOVED_TO | Mask.CLOSE_WRITE)
+                before = await asyncio.to_thread(self._settings)
+                self.look()
+                async for event in watch:
+                    if event.name is None or event.name.name in {".data", FILE}:
+                        now = await asyncio.to_thread(self._settings)
+                        if now != before:
+                            before = now
+                            self.look()
+        except OSError as err:
+            log.info("cannot watch the message settings: %s", log_cause(err))
+
+    async def _upkeep(self) -> None:
         while True:
             self._look.clear()
             try:
@@ -305,9 +350,10 @@ class Controls:
         if "allowed_models" not in facts:
             # An older app.
             return
+        settings = self._settings()
         for _ in range(MOST_TRIES):
             now, version = self._channel.options()
-            full = declaration(self._settings, facts, now)
+            full = declaration(settings, facts, now)
             # An older app refuses the list of models. It takes the effort alone.
             small = [o for o in full if o.get("key") != MODEL]
             wanted = next((w for w in (full, small) if not self._bad(w)), None)
