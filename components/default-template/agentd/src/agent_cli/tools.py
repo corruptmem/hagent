@@ -98,6 +98,9 @@ class Turn:
     deadline: float | None = None
     # The IDs of the messages that the commands of this attempt posted.
     receipts: set[str] = field(default_factory=set)
+    # The IDs of the texts that the chat had at the start of a repeated attempt.
+    # None: nobody knows them.
+    old: frozenset[str] | None = None
 
     def ends_in(self, seconds: float) -> None:
         """Set the time limit. The reader of stdout has the same one."""
@@ -153,8 +156,9 @@ class Turn:
         item, so ``started_by`` of a message in the chat names the item.
 
         The app does not know the attempt. It also does not know which session wrote a
-        message of a room. There, only a receipt counts. A command that hides it does
-        not count, so the turn then asks."""
+        message of a room. There, a message counts only with a receipt, and only when
+        it is newer than the start of the attempt: a command can also print an old ID.
+        In all other cases, the turn asks."""
         item = self.item
         try:
             if item.kind in ROOM_KINDS:
@@ -167,13 +171,25 @@ class Turn:
             return any(
                 m.raw.get("started_by") == item.id
                 and m.state == "final"
-                and (item.attempt == 1 or m.id in self.receipts)
+                and (
+                    item.attempt == 1
+                    or (self.old is not None and m.id in self.receipts - self.old)
+                )
                 for m in self.channel.texts_after(item.id)
             )
         except ChannelError as err:
             # A message too many is better than a lost one.
             log.info("cannot read what this turn posted: %s", log_cause(err))
             return False
+
+    def look_back(self) -> None:
+        """Learn which texts an earlier attempt of the item left in the chat."""
+        if self.item.attempt == 1 or self.item.kind in ROOM_KINDS:
+            return
+        try:
+            self.old = frozenset(m.id for m in self.channel.texts_after(self.item.id))
+        except ChannelError as err:
+            log.info("cannot read what the chat had before: %s", log_cause(err))
 
     @property
     def quiet(self) -> bool:

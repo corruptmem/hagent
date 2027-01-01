@@ -561,6 +561,7 @@ class Turns:
                 if item.kind in ROOM_KINDS and not await self._wakes(turn, basis):
                     record.empty = True
                     return
+                await asyncio.to_thread(turn.look_back)
                 await self._chat(turn, answer, basis)
             except Exception as err:
                 # An item comes back. Nothing brings a prompt back.

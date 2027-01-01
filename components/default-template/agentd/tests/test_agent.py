@@ -2390,8 +2390,11 @@ async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
         item = fake.mention(BOILER, "Is it warm?")
     else:
         item = fake.put("event", {"name": "job", "text": "It is done."})
+    before = ""
     if place == "again":
         fake.items[item]["attempt"] = 1
+        if not posts:
+            before = other.post("News.", started_by=item).id
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if len(messages) > 1:
@@ -2400,10 +2403,11 @@ async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
             other.room_post("room-1", "News.")
             made = str(fake.rooms["room-1"][-1]["id"])
         else:
-            mine = posts or place == "again"
-            made = other.post("News.", started_by=item if mine else old).id
-        # hagent-cli prints the ID of its post.
-        does = f"echo id: {made} #" if posts else "false &&"
+            made = before or other.post("News.", started_by=item if posts else old).id
+        # hagent-cli prints the ID of its post. A command can also print an old one.
+        does = f"echo id: {made}" + (" #" if posts else "; false &&")
+        if place == "room" and not posts:
+            does = "false &&"
         return {"shell": {"command": f"{does} hagent-cli message post 'News.'"}}
 
     model = await _do(settings, fake, script, item)

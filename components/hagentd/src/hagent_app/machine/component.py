@@ -122,6 +122,7 @@ from hagent_app.machine.limit_facts import (
 from hagent_app.machine.limit_grants import MachineView, for_incus
 from hagent_app.machine.limits import LimitCheck, effective, in_incus
 from hagent_app.machine.limits import Limits as MachineLimits
+from hagent_app.machine.live_texts import text_for_reader
 from hagent_app.machine.messages import MessageError, Messages, PinHooks
 from hagent_app.machine.metadata import Metadata, egress_facts
 from hagent_app.machine.mirror import Mirror
@@ -1233,7 +1234,10 @@ class MachineComponent:
                 raise ApiError(
                     400, "bad_request", "in_reply_to is not a message of the agent"
                 ) from None
-            text = str(found.get("text") or "")
+            # The chat shows the quote, and a cut secret does not match any more.
+            text = text_for_reader(
+                str(found.get("text") or ""), found["state"], self._known_secrets()
+            )
             caller["reply_to"] = {
                 "message_id": found["id"],
                 "title": found.get("title"),

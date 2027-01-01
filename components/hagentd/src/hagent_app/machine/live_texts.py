@@ -57,6 +57,14 @@ def shown_text(text: str, secrets: Iterable[str], *, ended: bool = False) -> str
     return text[: len(text) - most]
 
 
+def text_for_reader(text: str, state: object, secrets: Iterable[str]) -> str:
+    """The stored text of a message as a person gets it. The end of a draft, and of a
+    draft that the app closed (``cut``), can be the start of a secret."""
+    if state in {"draft", "cut"}:
+        return shown_text(text, secrets, ended=state == "cut")
+    return scrub(text, _forms(tuple(secrets)))
+
+
 @lru_cache(maxsize=4)
 def _forms(secrets: tuple[str, ...]) -> list[str]:
     """Each event needs them, and they change only with a setting."""
@@ -121,9 +129,7 @@ class LiveTexts:
         if live is not None:
             entry["text"], entry["live"] = live.shown, live.shown_rev
         else:
-            entry["text"] = shown_text(
-                entry["text"], self._secrets(), ended=state == "cut"
-            )
+            entry["text"] = text_for_reader(entry["text"], state, self._secrets())
 
     def put(self, agent_id: str, ident: str, text: str) -> Live:
         """The database has ``text`` for the draft."""
