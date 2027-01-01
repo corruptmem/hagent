@@ -449,7 +449,7 @@ them: the channel checks each call against the definition.
 | `brief.md` | The brief: the operator instructions, with no change. The file is empty when the agent has no brief. | `operator_instructions` |
 | `skills/<name>/` | One directory for each attached skill: `SKILL.md` and the other files of the skill (Agent Skills format). | `skills` and the skill library of the app |
 | `skills.json` | One entry for each attached skill that is on, also for a skill that the app left out. | as `skills/` |
-| `permissions.json` | The HA scope, the peer agents, the egress hosts and the provider tools. | `tools.ha`, `inputs`, `peers`, `machine.egress`, `machine.provider_tools` |
+| `permissions.json` | The HA scope, the peer agents, the egress hosts and the provider tools. | `tools.ha`, `inputs`, `peers`, `machine.egress`, `machine.egress_standard` with the setting `machine.egress_standard_hosts`, `machine.provider_tools` |
 | `subscriptions.json` | The triggers of the app that wake the agent. | The trigger table |
 | `outputs.json` | The HA entities that the agent writes, and its managed outputs, inputs and devices. | `tools.ha.control.entities` and the output tables |
 | `budget.json` | The daily budget. | `budget.daily_usd`, else the default of the machine harness settings |
@@ -508,8 +508,10 @@ that it does not know. A later task can add fields.
   the scope as entity IDs. These IDs change when HA changes, so they are not in
   the file.
 - `name` of a peer is `null` when the agent does not exist.
-- `egress.allow` is the egress allowlist of the definition (section 10). It is
-  empty when the machine can reach no host.
+- `egress.allow` has each host that the machine can reach (section 10): the open
+  entries of the definition, and the standard list when its switch is on. It is
+  empty when the machine can reach no host. The file follows a change of the
+  standard list.
 
 `subscriptions.json`:
 
@@ -3125,6 +3127,7 @@ read.
 | `on_failure.*` | The router: the result of an invocation that the machine cannot take (section 7.1). |
 | `machine.notify_critical` | The pin notifier: a critical notice goes out as critical only when it is true (section 5.7.5). TASK-210.16 adds the field. |
 | `machine.egress` | The egress proxy, `GET /self` and `permissions.json` (section 10). The definition view does not show it: the permissions panel edits it (TASK-210.28, section 18.14). |
+| `machine.egress_standard` | The same readers. The switch for the standard list (section 10.1, TASK-321). |
 | `machine.egress_ends` | The same readers. The ends of the entries (section 10.1, TASK-293.16). |
 | `machine.provider_tools` | The model relay (section 5.1), `GET /self` and `permissions.json`. The definition view does not show it: the permissions panel edits it (TASK-293.5). |
 | `machine.template` | `template.json` (section 3.6). The definition view does not show it: the skills panel and the settings panel edit it (TASK-297.1). |
@@ -3152,7 +3155,8 @@ template wake nobody. The harness also reads `result.type`. Each
 `invocation` item carries it as `result_type`, so a change of it needs no
 wake. A change of `machine.egress` wakes the agent: it can then use the host.
 The wake names this field as `machine.egress`. The same is true for
-`machine.provider_tools`.
+`machine.egress_standard` and `machine.provider_tools`. A change of the setting with
+the standard list wakes nobody: the definition stays the same.
 
 The operator instructions have their own control. The machine harness
 does not take `scheduling`, `tool_results` or `models.cache_lifetime`:
@@ -5393,7 +5397,7 @@ answer of a port ends early, the app closes the connection of the client.
 
 **The network of the browser** (decision of the second review of TASK-210.6).
 The machine has no network interface. By default the egress proxy lets a new
-agent reach only the two Python Package Index (PyPI) hosts (section 10.1).
+agent reach only the hosts of the standard list (section 10.1).
 A page of a `ui` port runs in the browser of the operator, at an
 address that the Ingress guard allows. Without a limit, one click on a `ui`
 link would give the machine the network of that browser: it could send data
@@ -5616,14 +5620,43 @@ TASK-210.39 built this section
 
 ### 10.1 The allowlist
 
-The list is the definition field `machine.egress`. For a new agent,
-the list contains `pypi.org:443` and `files.pythonhosted.org:443`. An empty
-list gives access to no host. Only a person changes it.
+A machine reaches the hosts of two lists:
+
+- The **own list** is the definition field `machine.egress`. It is empty for a new
+  agent. Only its entries that have not ended count.
+- The **standard list** (TASK-321) is one list for all agents, with the hosts of
+  common package managers and code hosts. It counts only while the switch
+  `machine.egress_standard` of the agent is on.
+
+With an empty own list and the switch off, the machine reaches no host. Only a person
+changes a list or the switch.
 
 - No channel route writes it. An agent can ask for hosts with a harness request
   of the kind `egress` (section 5.10). The list changes only when a person
   approves the request.
 - `agent.toml` of a repository has no such field.
+- `reachable` in `common/egress_hosts.py` is the one rule that joins the two lists. The
+  egress proxy, the model relay (section 5.1), the requests of the kind `egress`,
+  `GET /self` and `permissions.json` use it.
+
+**The standard list** (TASK-321).
+
+- The app has a built-in list (`STANDARD_HOSTS`). A later version can change it. The
+  setting `machine.egress_standard_hosts` (Settings, Machine agents, Network) replaces
+  it with the list of the operator. An empty list is permitted.
+- The definition refers to the list and never holds a copy of it. So a change of the list
+  reaches each agent with the switch on. It makes no version and no wake.
+- A new agent has the switch on. A body of the create that states `machine.egress` or the
+  switch stays as it is. A copy has the switch of its source. An agent from before TASK-321
+  has the switch off and keeps its own list.
+- The list takes names only, no IP address. So it cannot open a device of the home or a
+  refused network. The protected ports and the checks of section 10.2 apply to it too.
+- When the app cannot read the stored value, the standard list opens no host. The own
+  list still works.
+- **Each host is also a way out for data.** An agent can send data to `github.com`,
+  `registry.npmjs.org` and other hosts of the list, for example with a push or a
+  published package. The proxy does not see the content. Turn the switch off for an agent
+  that reads private data and needs no packages.
 
 An entry is `host:port` or `*.domain:port`. A save writes each entry in one form.
 
@@ -5645,6 +5678,8 @@ end stays open.
 
 - The operator gives the end: in the Permissions panel, or with the approval of a request
   (1 hour, 1 day or always).
+- The end closes only the own entry. A host that the standard list of the agent also
+  covers stays open.
 - After the end, the proxy refuses the host and closes its open connections. The app
   compares the end with its clock, so the end also holds after a restart and for the time
   when the app was off.
@@ -5878,8 +5913,9 @@ The operator sees the records in the /report panel (`GET
 - A change during a connect has effect too: the proxy reads the list again before
   it uses the connection.
 - A change of the refused networks of the setting (section 10.2) applies the same
-  way to the open connections of each agent (`Egress.refuse_again`). It makes no
-  version and no wake: the definition does not change.
+  way to the open connections of each agent (`Egress.check_again`). So does a
+  change of the standard list (section 10.1). These changes make no version and no wake:
+  the definition does not change.
 - A change of the list makes a version of the machine and a wake (section 11), as
   the other fields that the agent sees. The agent can change its files for the
   new host. For an approved request, the `request_decision` item comes in place
@@ -5893,7 +5929,7 @@ A record of the web requests with the result `not_listed` and a host has the
 action "Allow". A confirmation shows the entry, always `host:port` and never
 `*.domain`. The UI adds it to `machine.egress` with the normal save of the
 definition. A record has no action when it has no host, when it has another
-result, or when the list already covers the host. For an IP address, the
+result, or when the own list or the standard list already covers the host. For an IP address, the
 confirmation says that it can be a device of the home: an entry with an
 address also permits a private address (section 10.2).
 
@@ -8106,6 +8142,8 @@ definitions, for this panel only.
   applies it at once, `/hagent/permissions.json` shows it, and a
   `definition_changed` wake follows (section 3.6). A call outside the new
   scope never reaches HA (`test_machine_permissions.py`).
+- The network part has one switch for the standard list (section 10.1), a fold with its
+  hosts and a link to the setting. Each own host has its own row.
 - A host change reaches the egress proxy at once. The proxy closes the open
   connections to a removed host (section 10.6, `test_machine_egress.py`).
 

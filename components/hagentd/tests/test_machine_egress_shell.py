@@ -15,17 +15,18 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 import pytest
 from hagent_app.agents import Agent, AgentDefinition, AgentSwitch
 from hagent_app.agents.models import Amendment, ResetKeep
 from hagent_app.http.server import HttpServer
+from hagent_app.machine.component import STANDARD_HOSTS
 from helpers.agents import definition
 from helpers.other_kind import other_kind
 from helpers.wait import WAIT_SECONDS, wait_until
-from test_machine_harness import Env, _get, _status, env
+from test_machine_harness import Env, _get, _self, _status, env
 
 __all__ = ["env"]
 
@@ -108,7 +109,8 @@ async def test_the_channel_cannot_change_the_list(env: Env) -> None:
     agent = await _machine(env)
     sock = _folder(env, agent) / "hagent.sock"
     hosts = {"egress": {"allow": ["a.example:443"]}}
-    body = {**hosts, "machine": {"egress": ["a.example:443"]}}
+    fields = {"egress": ["a.example:443"], "egress_standard": True}
+    body = {**hosts, **fields, "machine": fields}
     async with aiohttp.ClientSession(
         connector=aiohttp.UnixConnector(path=str(sock))
     ) as session:
@@ -127,6 +129,50 @@ async def test_the_channel_cannot_change_the_list(env: Env) -> None:
             assert 400 <= got.status < 500
     now = await env.h.agents.get(agent.id)
     assert (now.version, now.definition.machine.egress) == (agent.version, ())
+    assert not now.definition.machine.egress_standard
+
+
+def _waiting(env: Env) -> int:
+    return [t.get_name() for t in env.machine._after].count("metadata")
+
+
+async def test_a_changed_standard_list_reaches_a_running_machine(env: Env) -> None:
+    """TASK-321: ``GET /self``, ``permissions.json`` and the provider tools follow
+    the setting, with no new version and no wake of the agent."""
+    env.standard[:] = ["a.example:443", "b.example:443"]
+    end = {"b.example:443": "2999-01-01T00:00:00+00:00"}
+    fields = {"egress": list(end), "egress_ends": end, "egress_standard": True}
+    agent = await env.h.agent(kind="machine", machine=fields)
+    await wait_until(lambda: _status(env, agent.id) == "Running")
+    await _idle(env)
+    permissions = env.root / "run" / f"hagent-{agent.id}" / "permissions.json"
+
+    async def shown() -> dict[str, Any]:
+        found = (await _self(_folder(env, agent) / "hagent.sock"))["egress"]
+        assert json.loads(permissions.read_text())["egress"] == found
+        access = await env.machine._provider_access(agent.id)
+        assert sorted(map(str, access.egress)) == sorted(found["allow"])
+        return cast("dict[str, Any]", found)
+
+    # The standard list has no end, so the end of the own entry says nothing.
+    assert await shown() == {"allow": ["b.example:443", "a.example:443"]}
+    env.standard[:] = ["c.example:443"]
+    env.machine.settings_changed({STANDARD_HOSTS})
+    await asyncio.gather(*env.machine._after)
+    assert await shown() == {"allow": ["b.example:443", "c.example:443"], "ends": end}
+    # A busy machine gets the newest list when its step ends.
+    async with env.machine._agent_lock(agent.id):
+        for hosts in (["d.example:443"], ["e.example:443"]):
+            env.standard[:] = hosts
+            env.machine.settings_changed({STANDARD_HOSTS})
+            await wait_until(lambda: _waiting(env) > 0)
+    await asyncio.gather(*env.machine._after)
+    assert (await shown())["allow"] == ["b.example:443", "e.example:443"]
+    assert (await env.h.agents.get(agent.id)).version == 1
+    wakes = await env.h.db.run(
+        lambda c: c.execute("SELECT COUNT(*) FROM machine_inbox").fetchone()[0]
+    )
+    assert wakes == 0
 
 
 async def test_a_change_works_with_no_restart(env: Env) -> None:

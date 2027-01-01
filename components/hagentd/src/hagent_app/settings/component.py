@@ -29,7 +29,12 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from hagent_app.common.egress_hosts import HostError, IPNetwork, parse_network
+from hagent_app.common.egress_hosts import (
+    STANDARD_HOSTS,
+    HostError,
+    IPNetwork,
+    parse_network,
+)
 from hagent_app.harness.descriptor import (
     BUDGET_SETTINGS,
     DESCRIPTORS,
@@ -175,6 +180,11 @@ class SettingsComponent:
         """The harness settings of the harness of ``agent_id``
         (``kind_of``)."""
         return self.harness(self.kind_of(agent_id))
+
+    @property
+    def loaded(self) -> bool:
+        """The stored values are in memory."""
+        return self._service is not None
 
     def stored(self, name: str) -> Any:
         """The stored value of a setting (scoped or general), or ``None``,
@@ -368,6 +378,15 @@ class HarnessSettings:
                 )
             self._networks_key, self._networks = (listed, key), tuple(found)
         return self._networks
+
+    def egress_standard_hosts(self) -> tuple[str, ...]:
+        """The ``egress_standard_hosts`` setting (TASK-321): the stored list, else
+        the built-in one. Before the settings load, it is empty: the list opens hosts,
+        so it fails closed. ``readable`` checked the stored value."""
+        if not self._component.loaded:
+            return ()
+        stored = self.stored("egress_standard_hosts")
+        return STANDARD_HOSTS if stored is None else tuple(stored)
 
     def trace_limits(self) -> dict[str, int]:
         """The ``trace_limits`` setting (TASK-210.18): each field of the

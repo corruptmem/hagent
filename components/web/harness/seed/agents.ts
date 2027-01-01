@@ -198,7 +198,8 @@ const seeds: AgentSeed[] = [
       name: HOUSE_WATCH,
       machine: {
         notify_critical: true,
-        egress: ["api.example.org:443", "github.com:443", "pypi.org:443"],
+        egress: ["api.example.org:443"],
+        egress_standard: true,
       },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",

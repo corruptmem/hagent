@@ -21,11 +21,13 @@ import {
   NEW_AGENT_TEXT,
   NEW_MACHINE_FIELD_LABELS,
   NEW_MACHINE_TEXT as TEXT,
+  STANDARD_HOSTS_TEXT,
   TEMPLATE_TEXT,
 } from "../../help";
 import { BriefGuide } from "../BriefGuide";
 import { NewAgentForm } from "../NewAgentForm";
 import type { NewAgentProps } from "../registry";
+import { StandardHosts } from "./StandardHosts";
 import { PickControl, SettingRow, TemplateSkills } from "./TemplateOptions";
 import {
   NO_CHOICES,
@@ -84,7 +86,7 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
   } | null>(null);
   const [customLimits, setCustomLimits] = useState(false);
   const [limits, setLimits] = useState<LimitDraft | null>(null);
-  const [pypi, setPypi] = useState(true);
+  const [standard, setStandard] = useState(true);
   const briefId = useId();
 
   const defaultImage = info.data?.image ?? "";
@@ -144,7 +146,7 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
       machine: {
         ...d.machine,
         ...(custom ? { limits: custom } : {}),
-        ...(pypi ? {} : { egress: [] }),
+        egress_standard: standard,
         ...(manifest
           ? { template: onlyChosen(manifest, templateDraft.choices) }
           : {}),
@@ -260,14 +262,15 @@ export default function NewMachineAgent({ kind }: NewAgentProps) {
         <label className="new-machine-check">
           <input
             type="checkbox"
-            checked={pypi}
+            checked={standard}
             onChange={(e) => {
-              setPypi(e.target.checked);
+              setStandard(e.target.checked);
             }}
           />
-          {TEXT.pypi}
+          {STANDARD_HOSTS_TEXT.allow}
         </label>
-        <p className="new-machine-note">{TEXT.pypiNote}</p>
+        <p className="new-machine-note">{STANDARD_HOSTS_TEXT.note}</p>
+        <StandardHosts />
       </div>
 
       {manifest ? (

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from hagent_app.common.egress_hosts import PYPI_HOSTS
 from hagent_app.harness.descriptor import (
     DESCRIPTORS,
     Feature,
@@ -115,6 +114,7 @@ MACHINE = HarnessDescriptor(
             "operator_instructions",
             "machine.egress",
             "machine.egress_ends",
+            "machine.egress_standard",
             "machine.notify_critical",
             "machine.limits",
             "machine.effort_caps",
@@ -145,6 +145,8 @@ MACHINE = HarnessDescriptor(
         "trace_limits",
         "record_retention",
         "egress_refused_networks",
+        # TASK-321: the developer hosts that an agent can use with one switch.
+        "egress_standard_hosts",
         # TASK-264.2: the image of a new machine agent.
         "default_image",
     ),
@@ -152,7 +154,6 @@ MACHINE = HarnessDescriptor(
         "library_skills_default": (),
         "default_image": DEFAULT_IMAGE_URL,
     },
-    new_agent_egress=PYPI_HOSTS,
     # The Code tab shows the machine of the agent: the versions,
     # the revert and /mnt/broken (TASK-210.7).
     tabs=("machine",),

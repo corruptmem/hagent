@@ -236,8 +236,8 @@ class AgentsApi:
         default harness): the defaults and the default agent budget of the
         settings of its harness."""
         data = default_definition_data(kind)
-        if hosts := DESCRIPTORS.get(data["kind"]).new_agent_egress:
-            data["machine"]["egress"] = list(hosts)
+        if DESCRIPTORS.get(data["kind"]).takes("machine.egress_standard"):
+            data["machine"]["egress_standard"] = True
         if self._default_budget is not None:
             with contextlib.suppress(RuntimeError):
                 data["budget"]["daily_usd"] = self._default_budget(data["kind"])

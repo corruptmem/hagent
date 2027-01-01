@@ -332,10 +332,11 @@ the app has, or ask the operator.
 - The machine has no network interface except `lo`.
 - Web requests go through the egress proxy at `http://127.0.0.1:3128`.
   The proxy allows only the hosts of the egress allowlist. Only the
-  operator changes the allowlist. By default it holds the hosts of PyPI
-  (`pypi.org` and `files.pythonhosted.org`), so `uv` and `pip` can install
-  packages. `apt` needs `deb.debian.org:80`. Request each other host that you
-  need with `hagent-cli request create-egress`. The operator can allow a host for a
+  operator changes the allowlist. `egress.allow` of `hagent-cli self get` shows it.
+- A new agent usually has the standard list of developer sites: the package hosts of
+  Python, npm, `apt` (ports 80 and 443), cargo and NuGet, and GitHub. So look at
+  `egress.allow` first. Request a host only when it is not there, with
+  `hagent-cli request create-egress`. The operator can allow a host for a
   limited time: `egress.ends` of `hagent-cli self get` gives the end. After the end, ask again.
 - `/hagent/run/env` holds the base URLs and dummy keys for the stock
   OpenAI and Anthropic SDKs and the HA libraries. Each systemd service and

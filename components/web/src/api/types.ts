@@ -306,6 +306,9 @@ export interface AgentDefinition {
     /** The end of each host that ends by itself (TASK-293.16). The app refuses
      * the host after it. The app leaves the field out when it is empty. */
     egress_ends?: Record<string, string>;
+    /** The switch for the standard list of developer hosts, which is a setting
+     * (TASK-321). The app leaves the field out when it is off. */
+    egress_standard?: boolean;
     /** The tools of the model provider that the programs of the machine can
      * use (TASK-293.5). The app leaves the field out when it is empty. */
     provider_tools?: ProviderTool[];
@@ -895,6 +898,9 @@ export interface SettingValues {
   /** The networks that the egress proxy also refuses for each machine agent,
    * in CIDR form (TASK-210.40). An older app has no field. */
   egress_refused_networks?: string[] | null;
+  /** The standard list of developer hosts (TASK-321). Null: the built-in list.
+   * An older app has no field. */
+  egress_standard_hosts?: string[] | null;
   /** The address of the image of a new machine agent (TASK-264.2). An older
    * app has no field. */
   default_image?: string | null;

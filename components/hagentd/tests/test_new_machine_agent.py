@@ -21,7 +21,6 @@ from hagent_app.agents.definition import fill_new_agent
 from hagent_app.agents.models import DefinitionInvalidError
 from hagent_app.agents.service import AgentService
 from hagent_app.agents.store import parse_definition
-from hagent_app.common.egress_hosts import PYPI_HOSTS
 from hagent_app.http.server import HttpServer
 from hagent_app.machine.lifecycle import machine_name
 from helpers.agents import definition
@@ -181,12 +180,26 @@ async def test_the_budget_is_checked_at_each_save(api: Api) -> None:
 # -------------------------------------------------- the egress and the log
 
 
-def test_only_a_new_agent_gets_the_hosts_of_pypi() -> None:
+def test_only_a_new_agent_gets_the_standard_list() -> None:
+    """TASK-321: as a switch, never as a copy of the hosts."""
     raw = _machine_definition()
-    assert fill_new_agent(raw)["machine"]["egress"] == list(PYPI_HOSTS)
-    removed = {**raw, "machine": {"egress": []}}
-    assert fill_new_agent(removed) == removed
-    kept = fill_new_agent({**raw, "machine": {"notify_critical": True}})["machine"]
-    assert kept == {"notify_critical": True, "egress": list(PYPI_HOSTS)}
-    # A stored definition with no field, from an older app, gets no host.
-    assert parse_definition(AgentDefinition(**raw).to_json()).machine.egress == ()
+    filled = fill_new_agent({**raw, "machine": {"notify_critical": True}})["machine"]
+    assert filled == {"notify_critical": True, "egress_standard": True}
+    choices: list[dict[str, Any]] = [{"egress": []}, {"egress_standard": False}]
+    for chosen in choices:
+        body = {**raw, "machine": chosen}
+        assert fill_new_agent(body) == body
+    # A stored definition with no field, from an older app, has the switch off, and
+    # its data stays the same.
+    stored = parse_definition(AgentDefinition(**raw).to_json())
+    assert not stored.machine.egress_standard
+    assert "egress_standard" not in stored.to_data()["machine"]
+
+
+async def test_a_copy_keeps_the_switch_of_its_source(api: Api) -> None:
+    for switch in (True, False):
+        source = await api.env.h.agent(
+            kind="machine", machine={"egress_standard": switch}
+        )
+        copy = await api.agents.service().copy(source.id, None)
+        assert copy.definition.machine.egress_standard is switch

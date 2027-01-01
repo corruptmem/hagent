@@ -15,6 +15,7 @@ the API never returns their value (see ``keys.py``).
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from pydantic import (
 )
 
 from hagent_app.agents.definition import SkillName
-from hagent_app.common.egress_hosts import HostError, parse_networks
+from hagent_app.common.egress_hosts import HostError, parse_networks, parse_standard
 from hagent_app.harness.descriptor import DESCRIPTORS, UnknownKindError
 from hagent_app.providers.allowed_models import (
     DEFAULT_ALLOWED_MODELS,
@@ -41,6 +42,7 @@ from hagent_app.providers.allowed_models import (
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 from hagent_app.skills.fetch import FetchError, check_source
 
+_LOG = logging.getLogger(__name__)
 USER_ID = re.compile(r"[0-9a-f]{32}")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
 NOTIFY_SERVICE = re.compile(r"[a-z0-9_]{1,128}")
@@ -161,6 +163,8 @@ OPERATOR_ONLY_SETTINGS = frozenset(
         "trace_limits",
         # TASK-210.40: an agent must not open a network of the home.
         "egress_refused_networks",
+        # TASK-321: an agent must not open a host for itself and for others.
+        "egress_standard_hosts",
         # TASK-264.2: the image is the code that a new machine runs as root.
         "default_image",
         # TASK-231.1: an agent must not hide the stalls that it causes.
@@ -409,6 +413,9 @@ class HarnessPatch(_Strict):
     # TASK-210.40: more networks that the egress proxy refuses for each machine
     # agent, in CIDR form. A save writes the canonical form of each network.
     egress_refused_networks: list[str] | None = None
+    # TASK-321: the standard list of developer hosts. ``None``: the built-in list,
+    # also the one of a later version. An empty list is a list with no host.
+    egress_standard_hosts: list[str] | None = None
     # TASK-264.2: the https address of the image of a new machine agent. An
     # origin of the option ``machine.image_origins`` can use http too.
     default_image: Annotated[str, Field(max_length=MAX_IMAGE_URL)] | None = None
@@ -435,6 +442,17 @@ class HarnessPatch(_Strict):
             return [str(n) for n in parse_networks(value)]
         except HostError as err:
             msg = f"egress_refused_networks: {err}"
+            raise ValueError(msg) from None
+
+    @field_validator("egress_standard_hosts", mode="after")
+    @classmethod
+    def _one_form_of_hosts(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        try:
+            return list(parse_standard(value))
+        except HostError as err:
+            msg = f"egress_standard_hosts: {err}"
             raise ValueError(msg) from None
 
     @field_validator("allowed_models", mode="after")
@@ -464,6 +482,23 @@ class SettingsPatch:
     def changes(self) -> dict[str, Any]:
         """The settings that the request named, as JSON values."""
         return dict(self.values)
+
+
+def readable(name: str, value: Any) -> Any:
+    """A value of the database, as each reader gets it. The list of
+    ``egress_standard_hosts`` opens hosts, so a bad one counts as an empty list
+    (TASK-321), and the operator can write a new one. The other settings check
+    their value at each read."""
+    if split_name(name)[1] != "egress_standard_hosts":
+        return value
+    try:
+        if not isinstance(value, list):
+            msg = "it is not a list"
+            raise HostError(msg)  # noqa: TRY301 - one log line for each bad value
+        return list(parse_standard(map(str, value)))
+    except HostError as err:
+        _LOG.warning("the setting %s is not valid and counts as empty: %s", name, err)
+        return []
 
 
 class SettingsPatchError(ValueError):

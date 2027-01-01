@@ -43,7 +43,8 @@ The operator decided this on 2026-12-23 (TASK-261).
   repository, together with a copy of the default agent.
 - **Web access.** The egress allowlist of a new machine holds `pypi.org:443` and
   `files.pythonhosted.org:443`, because the template installs its packages at
-  the first start. A person can remove them.
+  the first start. A person can remove them. (TASK-321 replaces this rule: a new
+  machine has the switch for the standard list, see design-machine section 10.1.)
 - **Contract.** The channel API is the only contract with an agent. The app
   tests use a small stand-in agent that knows only this API.
 
