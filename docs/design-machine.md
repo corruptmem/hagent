@@ -2845,8 +2845,10 @@ an export has them.
 The agent is not trusted, so the page follows these rules:
 
 - The label is text, never Markdown or HTML.
-- The links stand in a dashed frame with the words "By the agent". No control of
-  hagent has this form.
+- An agent names its link as it wants, so nobody must take it for a control of hagent.
+  The links stand in a dashed frame at the left, beside the menu of the agent. The
+  controls of hagent stand at the right, and none has this form. The accessible name and
+  the tooltip of each link start with "Link of the agent".
 - A page of a port opens on the sandbox origin of the agent (section 5.6), in a new
   tab. The management API makes this address. The agent gives only the name of the port.
   The page is code of the agent in its own origin, so it can send its visitor to any

@@ -39,6 +39,10 @@ async function findSkills(page, text) {
 
 /** [name, path, before] of each screen. A function path reads IDs in the
  * page. `before` (optional) acts on the page before the screenshot. */
+/** The links of the agent in the top bar (TASK-307). */
+const linksReady = (page) =>
+  page.locator(":is(.agent-links, .agent-links-menu)").waitFor();
+
 const SCREENS = [
   ["agents", "agents"],
   [
@@ -493,6 +497,13 @@ const SCREENS = [
       await stop.click();
       await page.getByRole("button", { name: "Stopping" }).waitFor();
     },
+  ],
+  ["machine-links", `agents/${MACHINE}/chat?fault=links`, linksReady],
+  ["machine-links-many", `agents/${MACHINE}/chat?fault=links-many`, linksReady],
+  [
+    "machine-links-open",
+    `agents/${MACHINE}/chat?fault=links-many`,
+    (page) => page.getByRole("button", { name: /^Links of the agent/ }).click(),
   ],
   [
     "machine-hold-details",

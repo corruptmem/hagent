@@ -616,6 +616,8 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   the turn of the step.
 - The pins button is the top bar part of the harness (`topBar` in the
   registry). It is red when an open pin is `critical`.
+- The links that the agent made (`HeaderLinks.tsx`) stand beside the agent drop-down
+  (`agentBar` in the registry), and never among the controls of hagent at the right.
 - The chat follows a new entry or more draft text only while the view is at
   the bottom (48 px slack, `END_SLACK` in `src/screens/chat/scroll.ts`). While the operator reads older entries,
   the view stays put and the jump button (`chat-jump`) shows "N new

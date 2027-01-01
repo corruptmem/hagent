@@ -5553,16 +5553,10 @@ button.machine-budget .meter-bar {
   align-items: center;
   gap: 2px;
   height: 32px;
-  padding: 0 4px 0 10px;
+  flex: none;
+  padding: 0 4px;
   border: 1px dashed var(--hg-color-border);
   border-radius: 8px;
-}
-
-.agent-links-by {
-  margin-right: 4px;
-  color: var(--hg-color-text-muted);
-  font-size: 11px;
-  white-space: nowrap;
 }
 
 .agent-link,
@@ -5637,8 +5631,6 @@ button.agent-links-menu {
 }
 
 .menu-popover.agent-links-popover {
-  right: 0;
-  left: auto;
   width: 300px;
 }
 
@@ -8107,10 +8099,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     min-width: 44px;
     height: 44px;
     padding: 0 8px;
-  }
-
-  .agent-links-word {
-    display: none;
   }
 
   /* The menu has the width of the window. */

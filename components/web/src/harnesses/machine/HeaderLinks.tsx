@@ -1,8 +1,10 @@
 /**
  * The links that the agent put into the header of its page (TASK-297.5,
  * design-machine section 5.7.9). The agent is not trusted: a label is plain
- * text, the box says that the links are of the agent, and an address of
- * another host shows its host before it opens. Each page opens in a new tab.
+ * text, and an address of another host shows its host before it opens. The
+ * links stand in a dashed frame beside the menu of the agent, away from the
+ * controls of hagent, and the name of each link says whose it is (TASK-307).
+ * Each page opens in a new tab.
  *
  * A wide window shows a few links in the header. Else they are in a menu.
  */
@@ -45,7 +47,7 @@ function LinkIcon({ link }: { link: HeaderLink }) {
   return <PathIcon path={path ?? ICONS.link ?? ""} size={14} />;
 }
 
-export function HeaderLinks({ agentId }: { agentId: string }) {
+export default function HeaderLinks({ agentId }: { agentId: string }) {
   const { data } = useQuery(headerLinksQuery(agentId));
   const wide = useMediaQuery(WIDE_QUERY);
   const links = data ?? [];
@@ -54,29 +56,25 @@ export function HeaderLinks({ agentId }: { agentId: string }) {
     return (
       <LinkPopover
         links={links}
-        label={`Links of this agent: ${String(links.length)}`}
+        label={`Links of the agent: ${String(links.length)}`}
         className="agent-links-menu"
       >
         <PathIcon path={ICONS.link ?? ""} size={16} />
-        <span className="agent-links-word">Agent links</span>
         <span className="agent-links-count" aria-hidden="true">
           {links.length}
         </span>
       </LinkPopover>
     );
   return (
-    <div className="agent-links" role="group" aria-label="Links of this agent">
-      <span className="agent-links-by" aria-hidden="true">
-        By the agent
-      </span>
+    <div className="agent-links" role="group" aria-label="Links of the agent">
       {links.map((link) => {
         const target = linkTarget(link);
+        const label = nameText(link.label, 24);
+        const name = `Link of the agent: ${label}`;
         const text = (
           <>
             <LinkIcon link={link} />
-            <span className="agent-link-label" title={nameText(link.label, 24)}>
-              {nameText(link.label, 24)}
-            </span>
+            <span className="agent-link-label">{label}</span>
           </>
         );
         return target && target.host === null ? (
@@ -86,7 +84,8 @@ export function HeaderLinks({ agentId }: { agentId: string }) {
             href={target.href}
             target="_blank"
             rel="noopener noreferrer"
-            title="A page of the agent. It opens in a new tab."
+            aria-label={name}
+            title={`${name}. It opens in a new tab.`}
           >
             {text}
           </a>
@@ -95,7 +94,7 @@ export function HeaderLinks({ agentId }: { agentId: string }) {
           <LinkPopover
             key={link.key}
             links={[link]}
-            label={nameText(link.label, 24)}
+            label={name}
             className={target ? "agent-link" : "agent-link off"}
           >
             {text}
@@ -162,6 +161,7 @@ function LinkPopover({
         type="button"
         className={className}
         aria-label={label}
+        title={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
@@ -176,7 +176,7 @@ function LinkPopover({
           className="menu-popover agent-links-popover"
           role="menu"
           id={id}
-          aria-label="Links of this agent"
+          aria-label="Links of the agent"
         >
           <p className="agent-links-note">The agent made these links.</p>
           {links.map((link) => (

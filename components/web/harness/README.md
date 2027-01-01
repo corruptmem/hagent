@@ -87,6 +87,9 @@ Add `?fault=named-inboxes` for an agent with more than one inbox
 Add `?fault=hold-queued`, `hold-budget`, `hold-model` or `hold-lost` for what the
 agent does with its message (TASK-307).
 
+Add `?fault=links` for the links of an agent in the top bar, or `links-many` for the
+most links with a long name of the agent (TASK-307).
+
 Add `?fault=start` for an agent that does not start (TASK-293.19): the
 notice in the chat has the last lines of its log.
 

@@ -12,6 +12,7 @@ import type {
   MachineTurnRow,
   HarnessRequest,
   HaScopeRequest,
+  HeaderLink,
 } from "../../src/api/machineChat";
 import type {
   MachineTrace,
@@ -538,6 +539,45 @@ const OPTIONS: MachineOption[] = [
   },
   { key: "plan", type: "toggle", label: "Plan only", default: false },
 ];
+
+/** `?fault=links`: the agent has three links in the header of its page.
+ * `?fault=links-many`: it has the most links, and a long name (TASK-307). */
+function headerLinks(): HeaderLink[] {
+  const fault = new URLSearchParams(location.search).get("fault");
+  const page = (key: string, label: string, icon: string): HeaderLink => ({
+    key,
+    label,
+    icon,
+    port: key,
+    path: "/",
+    url: `https://${key}.example.org/`,
+    host: null,
+    state: "active",
+  });
+  const few = [
+    page("graph", "Pressure", "chart"),
+    {
+      ...page("weather", "Weather for the week", "map"),
+      port: null,
+      path: null,
+      host: "weather.example.org",
+    },
+    {
+      ...page("old", "Old page", "book"),
+      path: null,
+      url: null,
+      state: "off" as const,
+    },
+  ];
+  if (fault === "links") return few;
+  if (fault !== "links-many") return [];
+  return [
+    ...few,
+    page("cameras", "Cameras", "camera"),
+    page("plan", "Plan of the week", "calendar"),
+    page("lists", "Lists", "list"),
+  ];
+}
 
 const HOLDS = ["budget", "model", "lost"] as const;
 
@@ -1271,6 +1311,8 @@ export function machineAnswer(
       };
     case "options":
       return { options: OPTIONS, version: 1 };
+    case "header-links":
+      return { links: headerLinks() };
     case "problems":
       return problems();
     case "inbox": {
