@@ -238,6 +238,9 @@ TEXTS: Mapping[str, str] = {
     "DELETE /pins/<id>": "Unpin a message.",
     "POST /files": "Upload a file. Query: name. The body is the file.",
     "GET /files/<id>": "A file that you uploaded.",
+    "GET /inboxes": (
+        "Your inboxes, with the items that wait and that are held. It takes no item."
+    ),
     "GET /inbox": "Take items of one inbox. Query: inbox, wait, limit, lease, kind.",
     "POST /inbox/items": (
         "Add an item to an inbox of yours: {name, text, data, inbox, key, merge}."

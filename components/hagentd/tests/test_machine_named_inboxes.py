@@ -238,6 +238,34 @@ async def test_an_agent_cannot_reach_the_inbox_of_another_agent(
     assert (await env.ack(other.id, ident))["not_found"] == [ident]
 
 
+async def test_the_inbox_list_counts_only_the_own_items(chat_env: Env) -> None:
+    env = chat_env
+    mine, other = await env.machine_agent(), await env.machine_agent()
+    await _added(env, mine.id, "x", inbox="sensors")
+    await _added(env, mine.id, "y", inbox="sensors")
+    await _added(env, other.id, "x", inbox="theirs")
+    await env.read(mine.id, inbox="sensors", limit=1, lease=30)
+
+    async def listed() -> list[tuple[str, int, int]]:
+        status, body = await env.call(mine.id, "GET", "/inboxes")
+        assert status == 200, body
+        return [(i["name"], i["waiting"], i["held"]) for i in body["inboxes"]]
+
+    assert await listed() == [("default", 0, 0), ("sensors", 1, 1)]
+    # An item whose hold ended waits again. The list took no item.
+    later = _inbox(env).now() + timedelta(seconds=31)
+    _inbox(env).now = lambda: later
+    assert await listed() == [("default", 0, 0), ("sensors", 2, 0)]
+    # An inbox stays for 30 days after the end of its last item.
+    items = await env.read(mine.id, inbox="sensors")
+    assert [i["attempt"] for i in items] == [2, 1]
+    await env.ack(mine.id, *_ids(items))
+    assert await listed() == [("default", 0, 0), ("sensors", 0, 0)]
+    gone = later + timedelta(days=31)
+    _inbox(env).now = lambda: gone
+    assert await listed() == [("default", 0, 0)]
+
+
 # ------------------------------------------------------------- migration
 
 
