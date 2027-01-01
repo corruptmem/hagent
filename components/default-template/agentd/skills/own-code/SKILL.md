@@ -1,9 +1,9 @@
 ---
 name: own-code
 description: >-
-  How to change yourself, and how to write programs that react to events. Load it before
+  How to change yourself, and how to write programs that react to events. Read it before
   you change your instructions, your settings, your model, your tools or any file in
-  /srv/agent, and before you take a change from the git origin. Load it also before you write a program that watches Home Assistant, waits
+  /srv/agent, and before you take a change from the git origin. Read it also before you write a program that watches Home Assistant, waits
   for a trigger or reads an inbox, and wakes you only when it is necessary. A plain job at
   a time or for a file does not need it.
 metadata:

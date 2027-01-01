@@ -1932,7 +1932,8 @@ Route: `POST /llm/openai/v1/decisions`
 
 | Argument | Meaning |
 |---|---|
-| `INPUT` | The values, as text. JSON is also a text. - reads stdin. |
+| `INPUT` | Text to evaluate. - reads stdin. |
+| `--image FILE` | A PNG, JPEG, WebP or non-animated GIF file. Repeat for more images. The request can hold up to 32 MiB after encoding. |
 | `--model MODEL` | A key of model list with decisions true, for example openai/gpt-6-luna. Required. |
 | `--question JSON` | One question. Repeat the flag for more, at most 400. - reads stdin. Required. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
@@ -1943,10 +1944,10 @@ Body fields with another name: `question` sets `questions`.
 
 Errors: `bad_request`, `model_not_allowed`, `request_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
 
-Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. For images or JSON values, send the whole payload with --body. Its form is the Decisions API of OpenAI. Decision models of OpenRouter do not work here.
+Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. To send structured data, give input in --body in the form of the OpenAI Decisions API. Use INPUT and --image only when --body has no input field. Use an OpenAI decision model.
 
 ```sh
-hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna --question '{"type": "predicate", "name": "water", "instructions": "Must the garden get water today?"}'
+hagent-cli model decide --image /srv/jobs/plot.png --model openai/gpt-6-luna --question '{"type":"predicate","name":"rising","instructions":"Does the chart show a rising trend?"}'
 ```
 
 ## agent

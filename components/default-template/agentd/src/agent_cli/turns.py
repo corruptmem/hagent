@@ -155,9 +155,6 @@ LEARNED = (
     "[The {kind} {id}. The process stopped at the end of its turn {turn}, so this"
     " history has only my answer. The folder of the turn has its steps.]"
 )
-# ``metadata.skills`` of a session that gets none.
-NO_SKILLS: tuple[list[Any], dict[str, Any], str, str] = ([], {}, "", "")
-SKILLS_HEAD = "# Skills from other sources"
 
 
 def starter_instructions(path: Path | None) -> str:
@@ -408,12 +405,15 @@ class Turns:
     ) -> tuple[Any, list[ModelMessage]]:
         key, effort = pick(self._settings, basis.facts, turn.item)
         model = self._models(key)
-        skills, levels, note, guide = (
+        skills = (
             await asyncio.to_thread(
-                metadata.skills, self._settings.metadata, self._settings.skills
+                metadata.skills,
+                self._settings.metadata,
+                self._settings.skills,
+                self._settings.state / "skills",
             )
             if self._main
-            else NO_SKILLS
+            else ""
         )
         place = self._settings.workspace
         await asyncio.to_thread(forget_jobs, place)
@@ -423,8 +423,7 @@ class Turns:
         starter = await asyncio.to_thread(starter_instructions, path)
         extra = [f"{starter.rstrip()}\n\n{RULE}".lstrip()]
         extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
-        extra += [f"{SKILLS_HEAD}\n\n{note}"] if note else []
-        extra += [guide] if guide else []
+        extra += [skills] if skills else []
 
         # Only an answer that must come grows in the chat as a draft.
         answer = turn.answer if turn.reply else None
@@ -481,10 +480,7 @@ class Turns:
                     Recorder[Turn](turn.record, self._session.folder),
                     compaction(target) if file is None else file,
                     # With no file, the variable of a parent must not stay.
-                    workspace(
-                        place, levels, {FILE_VAR: ""} if file is None else file.env
-                    ),
-                    *skills,
+                    workspace(place, {FILE_VAR: ""} if file is None else file.env),
                 ],
                 # A history from another folder (for example after a move) must
                 # not stop the turn, so the run never continues the workspace of

@@ -1130,6 +1130,58 @@ fn a_decision_sends_the_native_body() {
     let found = channel.run(&["model", "decide", "--body", whole], b"");
     assert_eq!(found.code, 0, "{}", found.err);
     assert_eq!(channel.next().json()["input"][0]["role"], "user");
+
+    let png = channel.folder.join("photo");
+    let gif = channel.folder.join("plot.jpg");
+    fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(&gif, b"GIF89a").unwrap();
+    let png_path = png.to_str().unwrap();
+    let gif_path = gif.to_str().unwrap();
+    let images = ["--image", png_path, "--image", gif_path];
+    let base = r#"{"model":"openai/m","questions":[]}"#;
+    let expected = [
+        json!({"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}),
+        json!({"type":"input_image","image_url":"data:image/gif;base64,R0lGODlh"}),
+    ];
+    for text in [None, Some("Compare the two")] {
+        let mut line = vec!["model", "decide", "--body", base];
+        line.extend(text);
+        line.extend(images);
+        let found = channel.run(&line, b"");
+        assert_eq!(found.code, 0, "{}", found.err);
+        let body = channel.next().json();
+        let content = body["input"][0]["content"].as_array().unwrap();
+        assert_eq!(body["input"][0]["role"], "user");
+        if let Some(text) = text {
+            assert_eq!(content[0], json!({"type":"input_text","text":text}));
+        }
+        assert_eq!(&content[usize::from(text.is_some())..], expected);
+    }
+
+    for option in [&["text"][..], &["--image", "missing"][..]] {
+        let mut line = vec!["model", "decide", "--body", whole];
+        line.extend_from_slice(option);
+        let found = channel.run(&line, b"");
+        assert!(found.err.contains("--body contains input"), "{}", found.err);
+        assert_eq!(found.out, "");
+    }
+
+    for (bytes, len, error) in [
+        (&b"plain text"[..], 10, "is not a PNG"),
+        (&b"\x89PNG\r\n\x1a\n"[..], 24 * 1024 * 1024 + 1, "too large"),
+    ] {
+        let mut file = fs::File::create(&png).unwrap();
+        file.write_all(bytes).unwrap();
+        file.set_len(len).unwrap();
+        let found = channel.run(
+            &["model", "decide", "--body", base, "--image", png_path],
+            b"",
+        );
+        assert!(found.err.contains(error), "{}", found.err);
+        assert_eq!(found.out, "");
+    }
+    fs::remove_file(&png).unwrap();
+    fs::remove_file(&gif).unwrap();
 }
 
 #[test]
