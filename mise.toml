@@ -160,7 +160,7 @@ run = "scripts/package-app.sh"
 # The playground (components/playground/README.md). Its tasks need
 # docker-compose. `raw` gives them the terminal, for Ctrl-C.
 [tasks.playground]
-description = "Start hagent, Home Assistant and the agent in containers; Ctrl-C deletes them"
+description = "Start hagent, Home Assistant and the machines of the agents; Ctrl-C deletes them"
 raw = true
 tools = { docker-compose = "5.8.1" }
 run = "uv run --no-project python components/playground/play.py start"
@@ -171,10 +171,20 @@ tools = { docker-compose = "5.8.1" }
 run = "uv run --no-project python components/playground/play.py restart"
 
 [tasks."playground:logs"]
-description = "Playground: follow the logs, for example of hagentd or machine-1"
+description = "Playground: follow the logs, for example of hagentd"
 raw = true
 tools = { docker-compose = "5.8.1" }
 run = "uv run --no-project python components/playground/play.py logs"
+
+[tasks."playground:agent"]
+description = "Playground: copy the source of the agent to each machine that runs, and start the agents again"
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/play.py agent"
+
+[tasks."playground:clean"]
+description = "Playground: delete the storage pool and the kept machine images in Incus"
+tools = { docker-compose = "5.8.1" }
+run = "uv run --no-project python components/playground/play.py clean"
 
 [tasks."playground:stop"]
 description = "Playground: delete the containers and all their data"

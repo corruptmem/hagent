@@ -1,12 +1,6 @@
-"""TASK-281.2: the stand-ins of the playground (``components/playground``) and the
-app. The test uses the real ``Machines`` and ``IncusClient`` of the app, the real
-stand-in for Incus and the real ``wire.py`` of a container. It covers the calls that
-these tests make: the life of a machine, its ports, log, terminal, versions and
-events. A new call of the app in another place needs its own test here. No test starts
-a container: ``mise run playground:test`` does.
+"""TASK-281.2: the programs of the playground (``components/playground``), with no
+container. ``mise run playground:test`` tests the whole of it.
 """
-
-# ruff: noqa: ASYNC110 - a test can wait for a file
 
 from __future__ import annotations
 
@@ -14,10 +8,8 @@ import asyncio
 import contextlib
 import json
 import re
-import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -29,324 +21,12 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from hagent_app.config import Config
 from hagent_app.http.errors import ApiError
 from hagent_app.ingress.origin import check_request, ui_hosts
-from hagent_app.machine.check import check_incus
-from hagent_app.machine.config import MachineConfig
-from hagent_app.machine.images import CONTRACT, Image, metadata_tar
-from hagent_app.machine.incus import IncusClient
-from hagent_app.machine.lifecycle import Machines
-from helpers.wait import WAIT_SECONDS
 from playground_programs import FOLDER, load
 
-incus = load("incus")
-# Never ``runner.py``: it ends processes and deletes folders of its machine.
-wire = load("wire")
 model = load("model")
 net = load("net")
 door = load("door")
 way_out = load("way_out")
-
-MIB, GIB = 1024**2, 1024**3
-
-
-# ------------------------------------------------------------ the machines
-
-
-@dataclass
-class FakeUse:
-    """The numbers of a container. ``use.Use`` has its own test."""
-
-    held: Any = field(
-        default_factory=lambda: {
-            "memory": 2 * GIB,
-            "cpu": [100_000, 100_000],
-            "disk": 2 * GIB,
-        }
-    )
-    used: Any = field(
-        default_factory=lambda: {
-            "cpu": 7_000_000_000,
-            "memory": 300 * MIB,
-            "disk": 170 * MIB,
-            "oom_kills": 0,
-        }
-    )
-
-    def limits(self) -> Any:
-        return self.held
-
-    def now(self) -> Any:
-        return self.used
-
-
-@dataclass
-class FakeMachine:
-    """The agent of a container. The real one ends each other process of its
-    container, so no test may use it."""
-
-    orders: list[str] = field(default_factory=list)
-    journal: Any = field(default_factory=wire.Journal)
-    terminals: set[int] = field(default_factory=set)
-    left: asyncio.Event = field(default_factory=asyncio.Event)
-    starts: int = 0
-    # The manifest of its image. An image can have none.
-    manifest: str = ""
-    use: Any = field(default_factory=FakeUse)
-
-    async def start(self) -> None:
-        self.orders.append("start")
-
-    async def stop(self) -> None:
-        self.orders.append("stop")
-
-    def leave(self) -> None:
-        self.orders.append("leave")
-        self.left.set()
-
-
-@dataclass
-class Setup:
-    config: MachineConfig
-    client: IncusClient
-    machines: Machines
-    root: Path
-    containers: list[FakeMachine]
-    server: Any
-
-    def slot(self, name: str) -> Path:
-        path: Path = self.server.slots[self.server.instances[name]["slot"]].ipc
-        return path.parent
-
-
-async def _container(control: Path, machine: FakeMachine) -> None:
-    """The container with this machine. Docker starts it again after its end."""
-    while True:
-        machine.left.clear()
-        machine.starts += 1
-        serving = asyncio.create_task(_serve(control, machine))
-        leaving = asyncio.create_task(machine.left.wait())
-        try:
-            await asyncio.wait({serving, leaving}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            serving.cancel()
-            leaving.cancel()
-            await asyncio.gather(serving, leaving, return_exceptions=True)
-        await asyncio.sleep(0.05)
-
-
-async def _serve(control: Path, machine: FakeMachine) -> None:
-    """The loop of ``runner.serve`` with this machine."""
-    reader, writer = await asyncio.open_unix_connection(str(control))
-    hello = {
-        "hello": "1",
-        "image": f"IMAGE_VERSION={CONTRACT}\nSOURCE=x\n",
-        "manifest": machine.manifest,
-        "start": machine.starts,
-        "limits": machine.use.limits(),
-    }
-    writer.write(json.dumps(hello).encode() + b"\n")
-    commands = wire.Commands(machine, writer)
-    tasks = set()
-    commands._stream = lambda order: _stream(control, order)
-    try:
-        while line := await reader.readline():
-            task = asyncio.create_task(commands.run(json.loads(line)))
-            tasks.add(task)
-    finally:
-        writer.close()
-
-
-async def _stream(
-    control: Path, order: dict[str, Any]
-) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-    reader, writer = await asyncio.open_unix_connection(str(control))
-    writer.write(json.dumps({"stream": order["stream"]}).encode() + b"\n")
-    return reader, writer
-
-
-@asynccontextmanager
-async def _playground(
-    folder: Path, count: int = 2, manifest: str = ""
-) -> AsyncIterator[Setup]:
-    root, state = folder / "m", folder / "state"
-    state.mkdir()
-    for number in range(1, count + 1):
-        for name in ("ipc", "run", "ctl"):
-            (root / "slots" / str(number) / name).mkdir(parents=True)
-    sock = folder / "incus.sock"
-    server = incus.Server(root, state)
-    listeners = [await slot.listen() for slot in server.slots.values()]
-    api = web.AppRunner(server.api())
-    await api.setup()
-    await web.UnixSite(api, str(state / "api.sock")).start()
-    front = await server.front(str(sock), str(state / "api.sock"))
-    containers = [FakeMachine(manifest=manifest) for _ in range(count)]
-    loops = [
-        asyncio.create_task(_container(root / "slots" / str(n) / "ctl/ctl.sock", m))
-        for n, m in enumerate(containers, 1)
-    ]
-    config = MachineConfig(incus_socket=str(sock), root_dir=str(root))
-    client = IncusClient(config)
-    machines = Machines(config, client)
-    async with asyncio.timeout(WAIT_SECONDS):
-        while not all(slot.ready for slot in server.slots.values()):
-            await asyncio.sleep(0.01)
-    metadata = metadata_tar("a" * 64)
-    image = folder / "image"
-    image.write_bytes(b"image")
-    fingerprint = incus.hashlib.sha256(metadata + b"image").hexdigest()
-    await client.import_image(metadata, image, fingerprint)
-    assert await client.own_image(fingerprint)
-
-    async def image_of(_agent: str) -> Image:
-        return Image(fingerprint, 5)
-
-    machines.image_of = image_of
-    try:
-        yield Setup(config, client, machines, root, containers, server)
-    finally:
-        for loop in loops:
-            loop.cancel()
-        await asyncio.gather(*loops, return_exceptions=True)
-        await client.close()
-        front.close()
-        await api.cleanup()
-        for listener in listeners:
-            listener.close()
-
-
-@pytest.fixture
-async def play() -> AsyncIterator[Setup]:
-    # The path of a UNIX socket has at most 107 characters.
-    with tempfile.TemporaryDirectory(prefix="hp-") as folder:
-        async with _playground(Path(folder)) as setup:
-            yield setup
-
-
-async def test_the_app_takes_the_stand_in_as_incus(play: Setup) -> None:
-    assert await asyncio.to_thread(check_incus, play.config) is None
-    assert await play.client.metrics() == ""
-    networks = await play.client.host_networks()
-    assert all(n.version == 4 for n in networks)
-
-
-async def test_the_life_of_a_machine(play: Setup) -> None:
-    machine = await play.machines.provision("one")
-    name = machine.name
-    channel = play.root / "channels" / name
-    meta = play.root / "run" / name
-    slot = play.slot(name)
-    # The app writes through the links into the folders of the container.
-    assert channel.readlink() == slot / "ipc"
-    assert meta.readlink() == slot / "run"
-    assert "HAGENT_URL" in (slot / "run/env").read_text()
-    assert await play.machines.state("one") == "stopped"
-
-    assert (await play.machines.start("one")).started
-    assert await play.machines.state("one") == "running"
-    assert not (await play.machines.start("one")).started
-    await play.machines.mount_metadata("one")
-    await play.machines.add_egress("one")
-    await play.machines.apply_limits("one")
-    assert await play.machines.managed() == {name: "one"}
-    await play.machines.stop("one")
-    await play.machines.stop("one")
-    assert await play.machines.state("one") == "stopped"
-
-    (slot / "run/old").write_text("of the first agent")
-    assert await play.machines.remove("one")
-    assert await play.machines.state("one") == "missing"
-    # Nothing of the agent stays for the next one, and the app removed its folders.
-    assert not channel.exists(follow_symlinks=False)
-    assert not meta.exists(follow_symlinks=False)
-    assert not list((slot / "ipc").iterdir())
-    assert not list((slot / "run").iterdir())
-    used = next(m for m in play.containers if m.orders)
-    assert used.orders == ["start", "stop", "leave"]
-    # The delete ends with the new container of the slot.
-    assert used.starts == 2
-    assert play.server.slots[slot.name].ready
-
-
-async def test_only_a_new_runner_frees_a_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The runner of the deleted agent can lose its connection and come back."""
-    with tempfile.TemporaryDirectory(prefix="hp-") as name:
-        folder = Path(name)
-        (folder / "ctl").mkdir()
-        slot = incus.Slot(folder, lambda _contract, _manifest: None)
-
-        async def runner(start: str) -> tuple[Any, Any]:
-            path = str(folder / "ctl/ctl.sock")
-            reader, writer = await asyncio.open_unix_connection(path)
-            hello = {"hello": "1", "image": "", "start": start}
-            writer.write(json.dumps(hello).encode() + b"\n")
-            return reader, writer
-
-        async def gone(writer: asyncio.StreamWriter) -> None:
-            writer.close()
-            while slot.ready:
-                await asyncio.sleep(0.01)
-
-        server = await slot.listen()
-        # Nobody is connected at the start of the delete.
-        renewed = asyncio.create_task(slot.renew())
-        try:
-            await asyncio.sleep(0.05)
-            for _ in range(2):
-                reader, writer = await runner("old")
-                line = await asyncio.wait_for(reader.readline(), WAIT_SECONDS)
-                assert json.loads(line)["op"] == "leave"
-                await gone(writer)
-                assert not renewed.done()
-            _, writer = await runner("new")
-            await renewed
-            await gone(writer)
-
-            monkeypatch.setattr(incus, "ORDER_SECONDS", 0.3)
-            renewed = asyncio.create_task(slot.renew())
-            for _ in range(2):
-                _, writer = await runner("new")
-                await asyncio.sleep(0.05)
-                await gone(writer)
-            with pytest.raises(incus.IncusError, match="did not start again"):
-                await renewed
-        finally:
-            renewed.cancel()
-            server.close()
-
-
-def test_the_machines_get_only_the_program_files_of_the_source(tmp_path: Path) -> None:
-    """The folder of a person can hold a file with a key."""
-    source, target = tmp_path / "source", tmp_path / "target"
-    (source / "agentd/__pycache__").mkdir(parents=True)
-    (source / ".venv").mkdir()
-    target.mkdir()
-    program = source / "agentd/tools.py"
-    program.write_text("ONE = 1")
-    (source / "agentd/instructions.md").write_text("text")
-    for name in (".env", "agentd/.env", "agentd/.env.py", "agentd/keys.json"):
-        (source / name).write_text("canary")
-    (source / "agentd/__pycache__/x.py").write_text("canary")
-    (source / ".venv/x.py").write_text("canary")
-    (source / "agentd/link.py").symlink_to(source / ".env")
-    mirror = incus.Mirror(source, target)
-
-    def seen() -> dict[str, str]:
-        return {
-            str(path.relative_to(target)): path.read_text()
-            for path in target.rglob("*")
-            if path.is_file()
-        }
-
-    mirror.copy()
-    assert seen() == {
-        "src/agentd/tools.py": "ONE = 1",
-        "src/agentd/instructions.md": "text",
-    }
-    program.write_text("ONE = 11")
-    (source / "agentd/instructions.md").unlink()
-    mirror.copy()
-    assert seen() == {"src/agentd/tools.py": "ONE = 11"}
-
 
 # ------------------------------------------------------ the scripted model
 
@@ -390,7 +70,8 @@ def test_only_the_named_host_reaches_the_app(
 ) -> None:
     """TASK-281.5: the real checks of the app, with the options of the playground."""
     monkeypatch.setenv("PLAYGROUND_ROOT", "/var/lib/hagent-machines")
-    monkeypatch.setenv("PLAYGROUND_INCUS_SOCKET", "/run/incus/unix.socket")
+    for name in ("PROJECT", "POOL", "IDMAP_FIRST", "IDMAP_SLOTS"):
+        monkeypatch.setenv(f"PLAYGROUND_{name}", "1")
     host = "box.example.ts.net"
 
     def refusal(name: str, headers: dict[str, str]) -> str | None:
@@ -431,29 +112,27 @@ def test_only_the_named_host_reaches_the_app(
 # ------------------------------------------------ no way to a real Home Assistant
 
 
-CLOSED = {"ha", "hagentd", "incus", "model", "recorder"}
-
-
 def _compose() -> dict[str, Any]:
     found: dict[str, Any] = yaml.safe_load((FOLDER / "compose.yaml").read_text())
     return found
 
 
-def test_only_two_containers_are_in_a_network_with_a_way_out() -> None:
+def test_only_three_containers_are_in_a_network_with_a_way_out() -> None:
     compose = _compose()
     assert compose["networks"]["inside"]["internal"] is True
     for name, service in compose["services"].items():
         mode = service.get("network_mode")
-        if name.startswith("machine-") or name in {"web", "pristine"}:
+        if name in {"web", "incus", "quota", "copy", "machine"}:
             assert mode == "none"
-        elif name == "setup":
-            assert mode == "service:hagentd"
+        elif name in {"hagentd", "setup"}:
+            # Below the filter.
+            assert mode == "service:net"
         else:
             assert mode is None
-            extra = {"door": {"door"}, "way-out": {"outside"}}.get(name, set())
-            assert set(service["networks"]) == {"inside"} | extra
-        assert service["dns_search"] == "." if mode is None else True
-        if name in CLOSED | {"door"}:
+            ways = {"door": {"door"}, "way-out": {"outside"}, "net": {"outside"}}
+            assert set(service["networks"]) == {"inside"} | ways.get(name, set())
+            assert service["dns_search"] == "."
+        if name in {"ha", "model", "recorder", "image", "door"}:
             assert service["dns"] == ["127.0.0.1"]
         for port in service.get("ports", ()):
             assert name == "door"
@@ -461,6 +140,9 @@ def test_only_two_containers_are_in_a_network_with_a_way_out() -> None:
         assert "privileged" not in service
         assert "docker.sock" not in json.dumps(service)
     assert compose["services"]["way-out"]["profiles"] == ["real"]
+    # Only this one sees the socket of Incus, with a certificate for one project.
+    sockets = [n for n, s in compose["services"].items() if "/var/lib/incus" in str(s)]
+    assert sockets == ["incus"]
 
 
 async def test_the_door_connects_only_to_its_fixed_places(

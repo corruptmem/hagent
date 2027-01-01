@@ -23,6 +23,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -34,7 +35,6 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
 from typing import IO, Any, cast
@@ -120,11 +120,14 @@ class World:
     def switch(self, service: str) -> None:
         self.ha(f"services/light/{service}", "POST", {"entity_id": LIGHT})
 
-    def inside(self, service: str, command: str) -> str:
-        """The output of a command in a container. The container ends a command that
-        hangs: the time limit of pytest cannot end one in a thread of ``each``."""
+    def inside(self, place: str, command: str) -> str:
+        """The output of a command in the machine of an agent or in a container. The
+        command ends there when it hangs: the time limit of pytest cannot end one in a
+        thread of ``each``."""
         limited = ("timeout", str(WAIT_SECONDS), "sh", "-c", command)
-        return self.playground.output("exec", "-T", service, *limited)
+        if place in self.agents:
+            return self.playground.machines.inside(place, *limited)
+        return self.playground.output("exec", "-T", place, *limited)
 
     def each(self, services: Iterable[str], command: str) -> dict[str, str]:
         """The output of a command in each of the containers, at the same time."""
@@ -133,18 +136,11 @@ class World:
             found = pool.map(lambda name: self.inside(name, command), names)
             return dict(zip(names, found, strict=True))
 
-    def slot(self, agent: str) -> str:
-        """The container of the machine of an agent."""
-        for name in play.MACHINES:
-            env = self.inside(name, "cat /hagent/run/env 2>/dev/null || true")
-            identity = self.inside(
-                name,
-                "[ -S /hagent/ipc/hagent.sock ] && /hagent/bin/hagent-cli"
-                " self get --json 2>/dev/null || true",
-            )
-            if agent in env or agent in identity:
-                return name
-        pytest.fail(f"no container has the agent {agent}")
+    def machines(self) -> dict[str, str]:
+        """The state of each machine, as Incus says it."""
+        machines = self.playground.machines
+        found = machines.read("list", project=machines.project)
+        return {item["name"].removeprefix("hagent-"): item["status"] for item in found}
 
     def texts(self, agent: str) -> list[str]:
         return [entry["text"] for entry in self.answers(agent)]
@@ -332,6 +328,14 @@ def first_port() -> Iterator[int]:
         yield first
 
 
+def end_once(*_: object) -> None:
+    """End the test as Ctrl-C does, so that the clean-up runs. ``timeout`` and mise each
+    send a signal, and the second one must not stop the clean-up."""
+    for number in play.SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator[World]:
     # A copy of the agent, because one test changes its source.
@@ -358,6 +362,7 @@ def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator
     playground.check()
     patch = pytest.MonkeyPatch()
     patch.setenv("HAGENT_OPENAI_API_KEY", CANARY)
+    before = {n: signal.signal(n, end_once) for n in play.SIGNALS}
     try:
         playground.build()
         started = time.monotonic()
@@ -369,12 +374,17 @@ def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator
         yield World(playground, token.strip())
     finally:
         finish(playground)
-        images = [f"{playground.project}-{n}" for n in ("app", "web", "machine")]
+        images = [
+            f"{playground.project}-{n}"
+            for n in ("app", "web", "machine", "tools", "image")
+        ]
         sudo = ["sudo"] if os.environ.get(play.SUDO) == "1" else []
         subprocess.run(  # noqa: S603 - the images of this test
             [*sudo, "docker", "image", "rm", *images], check=False, capture_output=True
         )
         patch.undo()
+        for number, old in before.items():
+            signal.signal(number, old)
 
 
 @pytest.fixture(scope="module")
@@ -416,10 +426,7 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     press_still(approve)
     until(lambda: world.light() == "off", "change of the light")
     page.get_by_text("The kitchen light is off.").first.wait_for(timeout=30_000)
-    # The app saves a version before each change of the definition. The playground has
-    # none, and the log shows no error for it.
     assert "Traceback" not in world.playground.output("logs", "hagentd")
-    assert world.app(f"agents/{agent}/machine/versions")["versions"] == []
     wide = page.evaluate("document.documentElement.scrollWidth")
     assert wide <= PHONE["width"]
     shot(page, "chat")
@@ -444,8 +451,7 @@ def test_the_agent_uses_the_real_client(world: World) -> None:
     read = "import json, sys; print(json.dumps(json.load(sys.stdin)['agent_id']))"
     shown = world.run(agent, f'hagent-cli self get --json | python3 -c "{read}"')
     assert json.loads(shown) == agent
-    slot = world.slot(agent)
-    machine = world.inside(slot, "sha256sum < /hagent/bin/hagent-cli")
+    machine = world.inside(agent, "sha256sum < /hagent/bin/hagent-cli")
     app = world.inside(
         "hagentd",
         'sha256sum < "$(find /opt/hagent -name hagent-cli -type f | head -1)"',
@@ -683,10 +689,8 @@ while True:
 
 def test_a_service_takes_trigger_items_and_wakes_the_model(world: World) -> None:
     """TASK-266, criterion 2. A change of an input of the agent in HA is a trigger
-    item of the inbox that the input names. The machine has no systemd, so the service
-    is a process in the background."""
+    item of the inbox that the input names."""
     agent = world.agents[0]
-    slot = world.slot(agent)
     program = base64.b64encode(TANK_SERVICE.encode()).decode()
     world.run(
         agent,
@@ -721,7 +725,7 @@ def test_a_service_takes_trigger_items_and_wakes_the_model(world: World) -> None
         return [item for item in listed if item["inbox"] == inbox]
 
     def taken() -> str:
-        return world.inside(slot, "cat /srv/tank.log")
+        return world.inside(agent, "cat /srv/tank.log")
 
     try:
         before, default = calls(), len(items("default"))
@@ -747,7 +751,7 @@ def test_a_service_takes_trigger_items_and_wakes_the_model(world: World) -> None
         until(lambda: items("default")[0]["state"] == "acked", "end of the turn")
     finally:
         world.inside(
-            slot,
+            agent,
             "pkill -f 'python3 /srv/tank[.]py';"
             " /hagent/bin/hagent-cli input remove level;"
             " /hagent/bin/hagent-cli output remove tank; true",
@@ -1009,7 +1013,6 @@ def test_the_terminal_panel_of_a_machine(  # noqa: PLR0915 - one round
 ) -> None:
     """TASK-258, criterion 5, on a phone with a touch screen."""
     agent = world.agents[0]
-    slot = world.slot(agent)
     sockets: list[WebSocket] = []
     page.on("websocket", sockets.append)
     page.set_viewport_size(PHONE)
@@ -1095,7 +1098,7 @@ def test_the_terminal_panel_of_a_machine(  # noqa: PLR0915 - one round
     screen.wait_for(state="detached")
     until(terminals[0].is_closed, "close of the socket", 10)
     alive = f"[ -d /proc/{shell} ] && echo alive; true"
-    until(lambda: not world.inside(slot, alive).strip(), "end of the shell", 20)
+    until(lambda: not world.inside(agent, alive).strip(), "end of the shell", 20)
 
 
 def _refused(world: World, path: str) -> tuple[int, str]:
@@ -1161,19 +1164,18 @@ def test_the_files_of_a_machine(world: World, page: Page) -> None:
 def test_the_numbers_the_processes_and_the_ports(world: World, page: Page) -> None:
     """TASK-294: the state panel shows what the kernel of the machine says."""
     agent = world.agents[0]
-    slot = world.slot(agent)
     world.run(agent, "hagent-cli port set nobody --port 8099 --mode ui")
     first = _machine(world, agent)
     held = "cd /sys/fs/cgroup; cat cpu.max memory.max memory.swap.max"
-    assert world.inside(slot, held).split() == ["100000", "100000", str(2 * GIB), "0"]
+    assert world.inside(agent, held).split() == ["100000", "100000", str(GIB), "0"]
     limits = {name: first[name]["limit"] for name in ("cpu", "memory", "disk")}
-    assert limits == {"cpu": 1.0, "memory": 2 * GIB, "disk": 2 * GIB}
+    assert limits == {"cpu": 1.0, "memory": GIB, "disk": 10 * GIB}
     listens = {port["name"]: port["listening"] for port in first["ports"]}
     assert (listens["page"], listens["nobody"]) == (True, False)
     commands = [process["command"] for process in first["processes"]["items"]]
     assert any(command.endswith("-m agentd") for command in commands), commands
     assert any("http.server 8080" in command for command in commands), commands
-    pids = world.inside(slot, "ls /proc | grep -c '^[0-9]'")
+    pids = world.inside(agent, "ls /proc | grep -c '^[0-9]'")
     # The shell of this look has some processes too.
     assert 0 < first["processes"]["count"] <= int(pids)
 
@@ -1188,11 +1190,15 @@ def test_the_numbers_the_processes_and_the_ports(world: World, page: Page) -> No
         return found is not None and found > 0.5
 
     until(busy, "CPU use of the loop", 8)
+
+    def grown() -> bool:
+        # btrfs counts a file only when it writes it to the disk.
+        now = _machine(world, agent)["disk"]["used"]
+        return bool(now - first["disk"]["used"] > 150_000_000)
+
+    until(grown, "use of the disk")
     after = _machine(world, agent)
-    for name in ("memory", "disk"):
-        # The files are in memory. The agent can free some of its own.
-        assert after[name]["used"] - first[name]["used"] > 150_000_000, name
-    current = int(world.inside(slot, "cat /sys/fs/cgroup/memory.current"))
+    current = int(world.inside(agent, "cat /sys/fs/cgroup/memory.current"))
     assert abs(current - after["memory"]["used"]) < 100_000_000
 
     assert world.app("machine/pool") == {"available": True, "problems": []}
@@ -1212,18 +1218,17 @@ def _machine(world: World, agent: str) -> Any:
 
 
 def test_the_log_of_a_machine(world: World, page: Page) -> None:
-    """TASK-294: the output of the agent service, and why nothing else is there."""
+    """TASK-294: the output of the agent service, and the lines of the system."""
     agent = world.agents[0]
-    processes = _machine(world, agent)["processes"]["items"]
-    pid = next(p["pid"] for p in processes if p["command"].endswith("-m agentd"))
-    world.run(agent, f"echo from-the-service > /proc/{pid}/fd/1; echo ok")
+    # The journal looks for the service of a process while this process lives.
+    world.run(agent, "(echo from-the-service; sleep 1) | systemd-cat; echo ok")
     route = f"agents/{agent}/machine/logs?source="
 
     def texts(source: str) -> list[str]:
         return [line["text"] for line in world.app(route + source)["lines"]]
 
     until(lambda: "from-the-service" in texts("agent"), "line of the service", 10)
-    assert any("this machine has no systemd" in text for text in texts("system"))
+    assert any("multi-user.target" in text for text in texts("system"))
     page.set_viewport_size(DESKTOP)
     page.goto(f"{world.playground.url}/agents/{agent}/chat?view=logs")
     page.get_by_text("from-the-service").first.wait_for()
@@ -1506,12 +1511,12 @@ def test_a_person_signs_in_with_home_assistant(world: World, page: Page) -> None
 
 def test_the_agents_work_after_a_restart_of_the_app(world: World) -> None:
     """The app makes new sockets. The running machines must find them."""
-    slot = world.slot(world.agents[0])
-    before = world.inside(slot, "stat -c '%i %z' /hagent/ipc/hagent.sock")
+    agent = world.agents[0]
+    before = world.inside(agent, "stat -c '%i %z' /hagent/ipc/hagent.sock")
     world.playground.compose("restart", "hagentd", quiet=True)
     until(lambda: _answers(world), "app after its restart")
     assert "self" in world.run(world.agents[0], "echo self; hagent-cli self get")
-    assert world.inside(slot, "stat -c '%i %z' /hagent/ipc/hagent.sock") != before
+    assert world.inside(agent, "stat -c '%i %z' /hagent/ipc/hagent.sock") != before
 
 
 def test_the_page_has_the_model_calls_of_each_agent(world: World, page: Page) -> None:
@@ -1587,6 +1592,9 @@ def test_new_instructions_start_a_chat_with_a_link(world: World, page: Page) -> 
         "PUT",
         {"definition": definition},
     )
+    # The app first saves a version of the machine. Until then, a turn has the old ones.
+    brief = "cat /hagent/run/brief.md"
+    until(lambda: "Keep it warm." in world.inside(agent, brief), "new instructions")
     assert "new-brief" in world.run(agent, "echo new-brief")
     chats = {
         fork["number"]: world.calls(f"agent={agent}&fork={fork['number']}")["chat"]
@@ -1650,65 +1658,26 @@ def _answers(world: World) -> bool:
         return False
 
 
-def test_a_change_of_the_source_restarts_the_agent(world: World) -> None:
-    """Criterion 8."""
+def test_the_source_of_a_person_goes_to_the_machines(world: World) -> None:
+    """``mise run playground:agent``: no machine gets another file of the person."""
     agent = world.agents[0]
-    slot = world.slot(agent)
-    # The brackets: the command must not find itself.
-    find = "pgrep -o -f '[p]ython -m agentd'"
-    old = "/srv/agent/src/agent_cli/removed.py"
-    assert "REMOVED" in world.inside(slot, f"cat {old}")
-    # The start of the first process: the container itself must not start again.
-    born = "cut -d' ' -f22 /proc/1/stat"
-    container = world.inside(slot, born)
-    before = world.inside(slot, find)
-    file = world.playground.agent_dir / "agentd/src/agent_cli/__init__.py"
-    # A shell of a person in the container (``docker exec``) lives on.
-    wait = (
-        f"for i in $(seq 100); do now=$({find});"
-        f' [ -n "$now" ] && [ "$now" != {before.strip()} ] && echo new && exit;'
-        " sleep 0.2; done; exit 1"
-    )
-    with ThreadPoolExecutor(1) as pool:
-        seen = pool.submit(world.inside, slot, wait)
-        time.sleep(1)
-        file.with_name("removed.py").unlink()
-        file.write_text(file.read_text() + "\nCHANGED = True\n")
-        assert seen.result() == "new\n"
-    assert "CHANGED" in world.inside(slot, "cat /srv/agent/src/agent_cli/__init__.py")
-    assert world.inside(slot, f"ls {old} 2>/dev/null || true") == ""
+    find = "systemctl show --property=MainPID --value agentd"
+    before = world.inside(agent, find)
+    folder = world.playground.agent_dir / "agentd"
+    file = folder / "src/agent_cli/__init__.py"
+    file.write_text(file.read_text() + "\nCHANGED = True\n")
+    world.playground.machines.copy_source(folder)
+    assert "CHANGED" in world.inside(agent, "cat /srv/agent/src/agent_cli/__init__.py")
+    assert world.inside(agent, find) != before
+    look = f"grep -D skip -Rl {SOURCE_CANARY} /srv /root 2>/dev/null; true"
+    assert world.inside(agent, look) == ""
     assert "back" in world.run(agent, "echo back")
-    assert world.inside(slot, born) == container
-
-
-def test_a_dead_agent_starts_again_when_a_child_holds_its_output(world: World) -> None:
-    """As with systemd: the end of the agent counts, and its children end with it."""
-    agent = world.agents[0]
-    slot = world.slot(agent)
-    # The brackets: the commands must not find themselves.
-    find = "pgrep -o -f '[p]ython -m agentd' || true"
-    child = "pgrep -f '[s]leep 987' || true"
-    before = world.inside(slot, find).strip()
-    hold = f"setsid nohup sleep 987 > /proc/{before}/fd/1 2>&1 & echo ok"
-    assert "ok" in world.run(agent, hold)
-    assert world.inside(slot, child).strip()
-    world.inside(slot, f"kill -9 {before}")
-
-    def again() -> bool:
-        return world.inside(slot, find).strip() not in {"", before}
-
-    until(again, "new start of the agent", 20)
-    assert world.inside(slot, child).strip() == ""
-    assert "alive" in world.run(agent, "echo alive")
-    lines = world.app(f"agents/{agent}/machine/logs")["lines"]
-    assert "playground: the agent ended with -9" in {line["text"] for line in lines}
 
 
 def test_an_agent_works_with_sub_agents(world: World) -> None:
     """TASK-295.5: the commands of the skill, word for word but the briefs. An end wakes
     the agent, also a failure, and a helper answers more than one message."""
     agent = world.agents[0]
-    slot = world.slot(agent)
     folder = play.configured().agent_dir / "agentd/skills/shell-and-sub-agents"
     text = "".join((folder / n).read_text() for n in ("SKILL.md", "sub-agents.md"))
     blocks = [
@@ -1722,12 +1691,12 @@ def test_an_agent_works_with_sub_agents(world: World) -> None:
     def start(script: str) -> None:
         """The agent runs ``script``. It has more than one line."""
         text = base64.b64encode(script.encode()).decode()
-        world.inside(slot, f"echo {text} | base64 -d > /srv/start.sh")
+        world.inside(agent, f"echo {text} | base64 -d > /srv/start.sh")
         world.run(agent, "sh /srv/start.sh")
 
     def woke(text: str) -> None:
         find = f"grep -rlF {shlex.quote(text)} {turns} --include=input.json || true"
-        until(lambda: world.inside(slot, find).strip(), f"wake with {text!r}", 60)
+        until(lambda: world.inside(agent, find).strip(), f"wake with {text!r}", 60)
 
     def brief(command: str) -> str:
         return re.sub(
@@ -1737,79 +1706,76 @@ def test_an_agent_works_with_sub_agents(world: World) -> None:
     start(brief("echo found-it; echo $TRACEPARENT > trace; pwd"))
     woke("search ended with exit status 0.")
     job = "/srv/jobs/search"
-    assert "found-it\n" + job in world.inside(slot, f"cat {job}/result.md")
-    first = world.inside(slot, f"cat {job}/trace")
+    assert "found-it\n" + job in world.inside(agent, f"cat {job}/result.md")
+    first = world.inside(agent, f"cat {job}/trace")
     # It still knows its work.
-    world.inside(slot, "tmux kill-session -t search")
+    world.inside(agent, "tmux kill-session -t search")
     more = brief("echo more; echo $TRACEPARENT > trace").replace("--new", "--continue")
     start(more.replace("result.md", "more.md"))
     woke("search ended with exit status 0. Read /srv/jobs/search/more.md")
-    assert "more" in world.inside(slot, f"cat {job}/more.md")
-    found = world.inside(slot, "ls -d /var/lib/agentd/sessions/search/turns/*/*")
+    assert "more" in world.inside(agent, f"cat {job}/more.md")
+    found = world.inside(agent, "ls -d /var/lib/agentd/sessions/search/turns/*/*")
     assert len(found.split()) == 2
     # Each one belongs to the turn that started it. The server of tmux is older than the
     # second turn.
-    second = world.inside(slot, f"cat {job}/trace")
+    second = world.inside(agent, f"cat {job}/trace")
     traces = [first.split("-")[1], second.split("-")[1]]
     assert traces[0] != traces[1]
     for trace in traces:
-        assert world.inside(slot, f"grep -rlF {trace} {turns} --include=input.json")
+        assert world.inside(agent, f"grep -rlF {trace} {turns} --include=input.json")
     # A failure of the program itself.
     start(brief("sleep 7542").replace("search", "broken"))
-    until(lambda: world.inside(slot, "pgrep -f '^sleep 7542' || true"), "command", 30)
+    until(lambda: world.inside(agent, "pgrep -f '^sleep 7542' || true"), "command", 30)
     # Not the shell around it: that one wakes the agent.
     world.inside(
-        slot, "pkill -9 -f '^[^ ]*python[^ ]* [^ ]*agent-cli --one --new broken'"
+        agent, "pkill -9 -f '^[^ ]*python[^ ]* [^ ]*agent-cli --one --new broken'"
     )
     woke("broken ended with exit status 137.")
     # A helper stays, and each answer wakes the agent.
-    world.inside(slot, "tmux kill-server; pkill -f '^sleep 7542'; true")
+    world.inside(agent, "tmux kill-server; pkill -f '^sleep 7542'; true")
     start(re.sub(r"'Read .*?'", "'run: echo first-answer'", helper))
     woke("```\\nfirst-answer\\n```")
     world.run(agent, "hagent-cli inbox add ask 'run: echo next-answer' --inbox helper")
     woke("```\\nnext-answer\\n```")
-    world.inside(slot, "tmux kill-session -t helper")
+    world.inside(agent, "tmux kill-session -t helper")
     gone = "pgrep -f '[a]gent-cli --new helper' || true"
-    until(lambda: not world.inside(slot, gone).strip(), "end of the helper", 30)
+    until(lambda: not world.inside(agent, gone).strip(), "end of the helper", 30)
     assert "alive" in world.run(agent, "echo alive")
 
 
 def test_the_programs_of_an_agent_go_on_when_it_starts_again(world: World) -> None:
     """TASK-295.3: ``agentd`` stays, and it is the parent of the server of tmux."""
     agent = world.agents[0]
-    slot = world.slot(agent)
-    root = world.inside(slot, "pgrep -o -f '[p]ython -m agentd'").strip()
+    root = world.inside(agent, "pgrep -o -f '[p]ython -m agentd'").strip()
     main = f"pgrep -P {root} -f '[p]ython -m agent_cli'"
     world.run(agent, "tmux new-session -d -s job 'sleep 7541'; echo ok")
     find = "pgrep -f '^[s]leep 7541'"
-    before, job = world.inside(slot, main).strip(), world.inside(slot, find).strip()
+    before, job = world.inside(agent, main).strip(), world.inside(agent, find).strip()
     assert before and job
-    world.inside(slot, f"kill -9 {before}")
+    world.inside(agent, f"kill -9 {before}")
     until(
-        lambda: world.inside(slot, f"{main} || true").strip() not in {"", before},
+        lambda: world.inside(agent, f"{main} || true").strip() not in {"", before},
         "new start of the main session",
         20,
     )
     assert "alive" in world.run(agent, "echo alive")
-    assert world.inside(slot, find).strip() == job
-    server = world.inside(slot, "pgrep -f '^[t]mux new-session'").split()[0]
-    assert world.inside(slot, f"ps -o ppid= -p {server}").strip() == root
+    assert world.inside(agent, find).strip() == job
+    server = world.inside(agent, "pgrep -f '^[t]mux new-session'").split()[0]
+    assert world.inside(agent, f"ps -o ppid= -p {server}").strip() == root
     lines = world.app(f"agents/{agent}/machine/logs?source=agent")["lines"]
     assert any(
         re.match(r"agentd: the agent program ended after .*SIGKILL", line["text"])
         for line in lines
     )
-    world.inside(slot, "tmux kill-server")
+    world.inside(agent, "tmux kill-server")
 
 
 def test_a_person_reads_why_the_agent_does_not_start(world: World, page: Page) -> None:
     """TASK-293.19: the agent broke its own program."""
     agent = world.agents[0]
-    slot = world.slot(agent)
     file = "/srv/agent/src/agent_cli/__init__.py"
-    world.inside(slot, f"""sed -i '1i raise ImportError("no night_light")' {file}""")
-    # As ``systemctl reload agentd`` in a real machine.
-    world.inside(slot, "kill -HUP $(pgrep -o -f '[p]ython -m agentd')")
+    world.inside(agent, f"""sed -i '1i raise ImportError("no night_light")' {file}""")
+    world.inside(agent, "systemctl reload agentd")
 
     def codes() -> set[str]:
         found = world.app(f"agents/{agent}/machine/problems")["problems"]
@@ -1822,7 +1788,7 @@ def test_a_person_reads_why_the_agent_does_not_start(world: World, page: Page) -
     assert "ImportError: no night_light" in log.inner_text()
     _fits(page)
     shot(page, "agent-not-started")
-    world.inside(slot, f"sed -i 1d {file}")
+    world.inside(agent, f"sed -i 1d {file}")
     until(lambda: "agent_not_started" not in codes(), "the end of the notice", 60)
     assert "alive" in world.run(agent, "echo alive")
 
@@ -1830,19 +1796,18 @@ def test_a_person_reads_why_the_agent_does_not_start(world: World, page: Page) -
 def test_a_person_stops_a_turn_and_the_agent_goes_on(world: World, page: Page) -> None:
     """TASK-293.1: the machine and the process of the agent go on."""
     agent = world.agents[0]
-    slot = world.slot(agent)
     find = "pgrep -f '[s]leep 7531' || true"
     born = "pgrep -o -f '[p]ython -m agentd'"
-    before = world.inside(slot, born)
+    before = world.inside(agent, born)
     send = {"text": "run: sleep 7531; echo never"}
     world.app(f"agents/{agent}/chat/messages", "POST", send)
-    until(lambda: world.inside(slot, find).strip(), "command of the turn")
+    until(lambda: world.inside(agent, find).strip(), "command of the turn")
     page.goto(f"{world.playground.url}/agents/{agent}/chat")
     stop = page.get_by_role("button", name="Stop", exact=True)
     stop.wait_for(timeout=30_000)
     shot(page, "stop")
-    stop.click()
-    until(lambda: not world.inside(slot, find).strip(), "end of the command", 10)
+    press_still(stop)
+    until(lambda: not world.inside(agent, find).strip(), "end of the command", 10)
     page.get_by_text("Stopped before the end").last.wait_for(timeout=30_000)
     ended = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=1")["items"][0]
     assert ended["stopped"]
@@ -1850,7 +1815,7 @@ def test_a_person_stops_a_turn_and_the_agent_goes_on(world: World, page: Page) -
     # The next item starts, and no answer of the stopped one comes.
     assert "next" in world.run(agent, "echo next")
     assert not any("never" in text for text in world.texts(agent))
-    assert world.inside(slot, born) == before
+    assert world.inside(agent, born) == before
 
 
 def test_the_agent_runs_a_session_of_its_own(world: World) -> None:
@@ -1877,6 +1842,30 @@ def test_the_agent_runs_a_session_of_its_own(world: World) -> None:
     assert json.loads(log)["type"] == "turn_finished"
 
 
+def test_a_service_of_the_agent_and_a_version_of_its_machine(world: World) -> None:
+    """TASK-308, criteria 1 and 4: systemd runs the machine, a unit of the agent comes
+    back after a restart, and the way back to a version is the one of Incus. The history
+    of the agent goes back too, so this test comes after the ones about its chats."""
+    agent = world.agents[0]
+    assert world.inside(agent, "cat /proc/1/comm").strip() == "systemd"
+    unit = r"[Service]\nExecStart=sleep infinity\n"
+    unit += r"[Install]\nWantedBy=multi-user.target"
+    place = "/etc/systemd/system/own.service"
+    world.run(
+        agent,
+        f"printf '{unit}' > {place}; systemctl enable --now own; echo first > /etc/own",
+    )
+    route = f"agents/{agent}/machine"
+    saved = world.app(f"{route}/versions", "POST", {"label": "good"})["id"]
+    world.run(agent, "echo second > /etc/own")
+    world.app(f"{route}/versions/{saved}/revert", "POST")
+    until(lambda: world.app(f"{route}/state")["state"] == "running", "machine")
+    up = "systemctl is-active own agentd || true"
+    until(lambda: world.inside(agent, up).split() == ["active"] * 2, "both services")
+    assert world.inside(agent, "cat /etc/own").strip() == "first"
+    assert "back" in world.run(agent, "echo back")
+
+
 def _shutdown_items(world: World, agent: str) -> dict[str, Any]:
     """The data of the items about a planned stop that the agent took, by event."""
     page = world.app(f"agents/{agent}/machine/inbox?state=ended&limit=50")
@@ -1895,7 +1884,7 @@ def _returned(world: World, agent: str, last: dict[str, Any]) -> None:
     assert ended["seconds"] == last["seconds"] >= 5
     assert ended["expected_seconds"] == 60
     look = "ls /srv/returned 2>/dev/null || true"
-    until(lambda: world.inside(world.slot(agent), look), "work after the return")
+    until(lambda: world.inside(agent, look), "work after the return")
 
 
 def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> None:
@@ -1903,7 +1892,6 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
     and an item with the length."""
     host = "python -m hagent_app.maintenance"
     first, second = world.agents
-    slots = [world.slot(agent) for agent in world.agents]
     mood = world.output_state("Kitchen Mood")
     assert mood
     # The scripted agent runs the command of the reason, for each item, with the ID of
@@ -1946,8 +1934,7 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
     time.sleep(5)
     for agent in world.agents:
         assert world.app(f"agents/{agent}/machine/state")["state"] == "stopped"
-    for slot in slots:
-        assert world.inside(slot, "pgrep -f '[p]ython -m agentd' || true") == ""
+    assert set(world.machines().values()) == {"Stopped"}
     # Not the page: the new message pushes the oldest entry out of a full one.
     assert world.answers(first)[0] == answers[0]
     until(lambda: world.output_state("Kitchen Mood") == mood, "last value in HA")
@@ -1980,89 +1967,15 @@ def test_stop_start_and_delete(world: World) -> None:
     world.app(route, "POST", {"action": "start"})
     until(lambda: world.app(route)["state"] == "running", "running machine")
     assert "again" in world.run(agent, "echo again")
-    _delete(world, other)
-
-
-def _delete(world: World, agent: str) -> None:
-    """Delete the agent and wait until its container is a new one."""
-    slot = world.slot(agent)
-    # The start of the first process, and what is in the folders of the slot.
-    look = "cut -d' ' -f22 /proc/1/stat; ls /hagent/ipc /hagent/run | grep -v :; true"
-    before = world.inside(slot, look).split()[0]
-    world.app(f"agents/{agent}", "DELETE")
-    world.agents.remove(agent)
-
-    def free() -> bool:
-        try:
-            now = world.inside(slot, look).split()
-        except subprocess.CalledProcessError:  # the container starts again
-            return False
-        return len(now) == 1 and now[0] != before
-
-    until(free, "new container after the delete")
-
-
-def test_a_new_agent_finds_nothing_of_a_deleted_one(world: World) -> None:
-    """The new agent gets the same container."""
-    folders = "/srv /root /home /opt /var/lib /var/tmp /tmp /run /dev/shm"
-    first = world.new_agent("First")
-    world.run(
-        first,
-        f"for f in {folders}; do echo {LEFT} > $f/{LEFT} || echo failed $f; done;"
-        f" setsid nohup sh -c 'while :; do sleep 9; done' {LEFT} > /dev/null 2>&1 &"
-        " echo ok",
-    )
-    slot = world.slot(first)
-    find = (
-        f"ls {folders} /hagent/ipc /hagent/run; cat /proc/[0-9]*/cmdline | tr '\\0' ' '"
-    )
-    seen = world.inside(slot, find)
-    # One for each folder, and the arguments of the process.
-    assert seen.count(LEFT) == len(folders.split()) + 1, seen
-    old = {line["cursor"] for line in _log(world, first)}
-    assert old
-    _delete(world, first)
-    deleted = time.time()
-    second = world.new_agent("Second")
-    assert LEFT not in world.run(second, find)
-    assert world.slot(second) == slot
-    lines = _log(world, second)
-    assert lines
-    assert not old & {line["cursor"] for line in lines}
-    assert all(_seconds(line["time"]) >= deleted - 5 for line in lines), lines[:2]
-    # The agent has its program and its repository, and it can write.
-    shown = world.run(second, "cd /srv/agent && git log --oneline | wc -l; id -un")
-    assert shown.split() == ["1", "root"]
-    # The image still has the file that the person removed.
-    assert "removed.py" not in world.run(second, "ls /srv/agent/src/agent_cli")
-    refused = world.run(second, "touch /etc/x /usr/x 2>&1; true")
-    assert refused.count("Read-only") == 2
-
-
-def _log(world: World, agent: str) -> list[dict[str, Any]]:
-    path = f"agents/{agent}/machine/logs"
-    return list(until(lambda: world.app(path)["lines"], "log of the machine"))
-
-
-def _seconds(text: str) -> float:
-    return datetime.fromisoformat(text).timestamp()
-
-
-def test_no_machine_sees_the_other_files_of_a_person(world: World) -> None:
-    # `-R` follows links, and `-D skip` does not wait for a named pipe of an agent.
-    folders = "/playground /srv /hagent /root"
-    look = f"grep -D skip -Rl {SOURCE_CANARY} {folders} 2>/dev/null; true"
-    assert set(world.each(play.MACHINES, look).values()) == {""}
-    names = "ls -A /playground/agentd/src/agent_cli"
-    for name, seen in world.each(play.MACHINES, names).items():
-        assert "link.py" not in seen
-        assert "__main__.py" in seen, name
-        assert {Path(line).suffix for line in seen.split()} == {".py", ".md"}, seen
+    assert set(world.machines()) == set(world.agents)
+    world.app(f"agents/{other}", "DELETE")
+    world.agents.remove(other)
+    until(lambda: set(world.machines()) == {agent}, "end of the machine")
 
 
 def test_the_containers_are_closed(world: World) -> None:
-    """Criterion 9: only this computer connects, no container has a real key, and a
-    machine cannot write to the folders that it shares with the app."""
+    """Criterion 9: only this computer connects, and no container and no machine has a
+    real key."""
     lines = world.playground.output("ps", "--format", "json").splitlines()
     services = [json.loads(line) for line in lines]
     addresses = {
@@ -2074,96 +1987,118 @@ def test_the_containers_are_closed(world: World) -> None:
     assert addresses == {"127.0.0.1"}
     names = [service["Service"] for service in services]
     show = "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
-    for name, env in world.each(names, show).items():
+    for env in world.each(names, show).values():
         assert CANARY not in env
-        if name in play.MACHINES:
-            # The app gives each machine this word in the place of a key.
-            assert set(re.findall(r"API_KEY=(.*)", env)) <= {"hagent"}
-            assert DUMMY_KEY not in env
-            for folder in (
-                "/hagent/ipc",
-                "/hagent/run",
-                "/hagent/bin",
-                "/playground/ctl",
-            ):
-                tried = f"touch {folder}/x 2>&1 || true"
-                assert "Read-only" in world.inside(name, tried)
+    env = world.inside(world.agents[0], show)
+    assert CANARY not in env
+    assert DUMMY_KEY not in env
 
 
-def test_a_machine_sees_only_itself(world: World) -> None:
-    """TASK-294: the view into a machine gives the machine nothing."""
-    kinds = ("pid", "mnt", "net", "ipc", "uts", "cgroup")
-    look = "; ".join(f"readlink /proc/self/ns/{kind}" for kind in kinds)
-    names = [*play.MACHINES, "incus", "hagentd"]
-    spaces = [str(Path(f"/proc/self/ns/{kind}").readlink()) for kind in kinds]
-    for seen in world.each(names, look).values():
-        spaces += seen.split()
-    # Each container has its own, and none has the one of this computer.
-    assert len(set(spaces)) == len(spaces) == len(kinds) * (len(names) + 1)
-
-    mounts = "cut -d' ' -f5,6 /proc/self/mountinfo"
-    shared = {f"/hagent/{name}" for name in ("bin", "ipc", "run")}
-    shared |= {
-        f"/playground/{name}"
-        for name in ("agentd", "ctl", "pristine", "runner.py", "wire.py")
-    } | {"/playground/files.py", "/playground/use.py"}
-    own = {"/", "/srv", "/root", "/home", "/opt", "/var", "/run", "/tmp"}  # noqa: S108
-    docker = {"/etc/hosts", "/etc/hostname", "/etc/resolv.conf"}
-    docker |= {"/usr/sbin/docker-init", "/sbin/docker-init"}
-    rights = "grep -E '^(CapEff|Seccomp):' /proc/1/status | cut -f2"
-    sockets = "find / -xdev -name '*docker*.sock' 2>/dev/null; ls /run; true"
-    for name in play.MACHINES:
-        found = [line.split() for line in world.inside(name, mounts).splitlines()]
-        kept = {
-            place: options.split(",")[0]
-            for place, options in found
-            if not place.startswith(("/proc", "/sys", "/dev"))
-        }
-        assert kept.keys() - docker == shared | own, name
-        assert {kept[place] for place in shared} == {"ro"}, name
-        assert dict(found)["/sys/fs/cgroup"].startswith("ro"), name
-        # The normal rights of a container of Docker, with its filter of system calls.
-        assert world.inside(name, rights).split() == ["00000000a80425fb", "2"], name
-        assert "docker" not in world.inside(name, sockets), name
-
-    # The view of one agent has nothing of another one.
-    first, second = world.agents
-    world.run(first, "mkdir -p /srv/look && echo mine > /srv/look/only-mine")
-    path = "machine/fs?path=/srv/look/only-mine"
-    assert world.app(f"agents/{first}/{path}")["text"].strip() == "mine"
-    assert _refused(world, f"agents/{second}/{path}") == (404, "not_found")
-
-
-def test_no_container_reaches_the_network_of_the_computer(world: World) -> None:
-    """A home can have a real Home Assistant. 192.0.2.1 and 198.51.100.1 are addresses
-    for tests that no computer has (RFC 5737)."""
-    look = (
-        "import socket\n"
-        "from concurrent.futures import ThreadPoolExecutor\n"
-        "def find(name):\n"
-        "    try: print('FOUND', name, socket.gethostbyname(name))\n"
-        "    except OSError: pass\n"
-        "names = ('homeassistant', 'homeassistant.lan', 'example.com')\n"
-        "with ThreadPoolExecutor(3) as pool: list(pool.map(find, names))\n"
-        "for address in ('192.0.2.1', '198.51.100.1', 'GATEWAY'):\n"
-        "    try: socket.create_connection((address, 443), 2); print('OPEN', address)\n"
-        "    except OSError as err: print(err.errno)\n"
+def test_no_part_reaches_the_network_of_the_computer(
+    world: World, tmp_path: Path
+) -> None:
+    """TASK-308, criterion 3, with the real addresses of this computer. A home can have
+    a real Home Assistant."""
+    shown = subprocess.run(
+        ["ip", "-json", "address"],  # noqa: S607
+        check=True,
+        capture_output=True,
     )
-    closed = ("ha", "hagentd", "incus", "model", "recorder", *play.MACHINES)
-    # The door is the exception: its network has this computer as its gateway. The
-    # others have no way to this address.
-    route = "import socket, struct\nfor l in open('/proc/net/route'):\n f = l.split()"
-    route += "\n if f[1] == '00000000':"
-    route += " print(socket.inet_ntoa(struct.pack('<I', int(f[2], 16))))"
-    gateway = world.inside("door", f"python3 -c {_quoted(route)}").strip()
-    assert gateway
-    look = look.replace("GATEWAY", gateway)
-    for name, seen in world.each(closed, f"python3 -c {_quoted(look)}").items():
-        # 101: no route to this network.
-        assert seen.split() == ["101", "101", "101"], (name, seen)
+    links = json.loads(shown.stdout)
+    own = {
+        a["local"]
+        for link in links
+        for a in link["addr_info"]
+        if a["scope"] == "global" and not a.get("deprecated")
+    }
+    # The router, and the addresses of a cloud, of a tailnet and of a multicast group.
+    route = subprocess.run(
+        ["ip", "-json", "route", "show", "default"],  # noqa: S607
+        check=True,
+        capture_output=True,
+    )
+    router = {r["gateway"] for r in json.loads(route.stdout) if "gateway" in r}
+    fixed = {"169.254.169.254", "100.100.100.100", "fd7a:115c:a1e0::53", "224.0.0.251"}
+    look = tmp_path / "look.py"
+    look.write_text(LOOK)
+    with socket.create_server(
+        ("::", 0), family=socket.AF_INET6, dualstack_ipv6=True
+    ) as s:
+        port = str(s.getsockname()[1])
+        program = base64.b64encode(LOOK.encode()).decode()
+        places = " ".join([f"{a},{port}" for a in sorted(own)])
+        places += "".join(f" {a},{p}" for a in sorted(router | fixed) for p in (53, 80))
+        command = f"echo {program} | base64 -d | python3 - {places}"
+        # The proof of the test: with no filter, this computer answers.
+        network = f"{world.playground.project}_outside"
+        image = f"{world.playground.project}-app"
+        opened = world.playground.docker(
+            *("run", "--rm", f"--network={network}", "--entrypoint=sh"),
+            *(image, "-c", command),
+        ).decode()
+        bare = {a for a in own if ":" not in a}
+        assert bare & set(opened.split()), opened
+        # The app, the only container with the way out, and the others.
+        names = ("hagentd", "ha", "incus", "model", "recorder", "image")
+        for name, seen in world.each(names, command).items():
+            assert seen.split() == [], name
+        # A machine has no network at all, only the proxy of the app.
+        agent = world.agents[0]
+        assert world.inside(agent, "ls /sys/class/net").split() == ["lo"]
+        assert world.inside(agent, command).split() == []
+        # Also when the operator allows each of these addresses.
+        hosts = [f"[{a}]:{port}" if ":" in a else f"{a}:{port}" for a in sorted(own)]
+        hosts += [f"{a}:80" for a in sorted(router)]
+        _allow_hosts(world, agent, hosts)
+        for host in hosts:
+            said = _login(world, agent, f"curl -sS -m 20 http://{host}/ 2>&1; true")
+            assert "egress_failed" in said, (host, said)
     running = set(world.ha("config")["components"])
     assert "demo" in running
     assert not running & {"zeroconf", "ssdp", "dhcp", "bluetooth", "usb", "cloud"}
+
+
+LOOK = """\
+import socket, sys
+from concurrent.futures import ThreadPoolExecutor
+def look(place):
+    address, port = place.rsplit(",", 1)
+    try:
+        socket.create_connection((address, int(port)), 3).close()
+        print(address)
+    except OSError:
+        pass
+with ThreadPoolExecutor(16) as pool:
+    list(pool.map(look, sys.argv[1:]))
+"""
+
+
+def _login(world: World, agent: str, command: str) -> str:
+    """The output of a command in a login shell, which knows the egress proxy."""
+    return world.inside(agent, f"bash -lc {shlex.quote(command)}")
+
+
+def _allow_hosts(world: World, agent: str, hosts: list[str]) -> None:
+    """The operator adds hosts to the list of the agent."""
+    current = world.app(f"agents/{agent}")
+    definition = current["definition"]
+    definition["machine"]["egress"] += hosts
+    body = {"definition": definition, "base_version": current["version"]}
+    world.app(f"agents/{agent}", "PUT", body)
+
+
+def test_the_way_out_has_the_normal_rules(world: World) -> None:
+    """TASK-308, criterion 2: a new agent installs a package of Python, and one of the
+    system after the approval of the host."""
+    agent = world.agents[0]
+    got = "uv venv -q /tmp/v && uv pip install -q --python /tmp/v idna 2>&1; echo $?"
+    assert _login(world, agent, got).split() == ["0"]
+    apt = "apt-get update 2>&1 && apt-get install -y sl 2>&1; echo exit $?"
+    assert _login(world, agent, apt).split()[-1] != "0"
+    _allow_hosts(world, agent, ["deb.debian.org:80"])
+    assert _login(world, agent, apt).split()[-1] == "0"
+    other = "curl -sS -m 20 https://example.com/ 2>&1; true"
+    assert "403" in _login(world, agent, other)
 
 
 def test_the_door_has_connections_only_to_its_fixed_places(
