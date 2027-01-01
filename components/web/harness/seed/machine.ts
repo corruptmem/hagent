@@ -1165,6 +1165,52 @@ function machineState(): MachineState {
     memory: { used: 312 * MIB, limit: GIB },
     disk: { used: 2.1 * GIB, limit: 8 * GIB },
     processes: {
+      groups: {
+        agent_known: true,
+        services_known: true,
+        omitted: 0,
+        program: {
+          ...process(212, "python -m hagent_agent", 0.08, 142),
+          title: "Agent program",
+          items: [process(212, "python -m hagent_agent", 0.08, 142)],
+          ports: [],
+          started: 10,
+          age: 11520,
+        },
+        commands: [
+          {
+            ...process(411, "node reports.js", 0, 48),
+            title: "Build the weekly report",
+            age: 86,
+            started: 123,
+            ports: [],
+            items: [process(411, "node reports.js", 0, 48)],
+          },
+        ],
+        services: [
+          {
+            ...process(380, "python3 server.py", 0.03, 61),
+            title: "views.service",
+            description: "Heating charts",
+            age: 10800,
+            started: 50,
+            ports: [8811, 8100],
+            items: [process(380, "python3 server.py", 0.03, 61)],
+          },
+          {
+            ...process(390, "python3 events.py", 0, 16),
+            title: "events.service",
+            age: 7540,
+            started: 90,
+            ports: [8090],
+            items: [process(390, "python3 events.py", 0, 16)],
+          },
+        ],
+        system: [
+          process(1, "/sbin/init", 0.004, 11),
+          process(96, "/usr/lib/systemd/systemd-journald", 0, 9),
+        ],
+      },
       items: [
         process(
           212,

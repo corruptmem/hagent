@@ -1,15 +1,13 @@
 """The live values of a machine for the status panel (TASK-210.25).
 
-- **One reader.** The app reads Incus only when a panel asks. All panels of one
-  agent share one read, and an answer is good for ``fresh_seconds``. With no
-  open panel, nothing reads.
+- **One reader.** Status panels and visible idle chats of one agent share a
+  read for ``fresh_seconds``. The monitor does not poll by itself.
 - **CPU** is a rate: the CPU time of two reads, divided by the time between
   them. The first read has no rate.
 - **The state, CPU, memory and disk** come from Incus and the kernel of the
   host. The machine cannot change them.
 - **The processes and the open ports** come from ``/proc`` of the machine,
-  through the SFTP call of Incus (``sftp.py``). So the app runs no program of
-  the machine. Root in the machine can still change what is there. The app
+  through a fixed program or the SFTP fallback. The machine controls both. The app
   limits the bytes, the number and the time, and shows text only.
 
 An argument of a process can hold a key. No log and no table of the app gets
@@ -29,13 +27,24 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError
 
+from hagent_app.machine.grants import RequestError
 from hagent_app.machine.incus import IncusError
+from hagent_app.machine.process_commands import SCAN, SNAPSHOT, STOP
+from hagent_app.machine.process_groups import (
+    Process,
+    clean,
+    groups,
+    system_unit,
+    trees,
+)
 from hagent_app.machine.sftp import SftpClient, SftpError, SftpProtocolError
+from hagent_app.machine.snapshot import MAX_OUTPUT, Snapshot
 from hagent_app.machine.states import start_time
 
 if TYPE_CHECKING:
     from hagent_app.machine.incus import IncusClient
     from hagent_app.machine.lifecycle import Machine, Machines
+    from hagent_app.machine.manifest import Manifest
     from hagent_app.machine.pool import DiskUse
 
 _LOG = logging.getLogger(__name__)
@@ -70,15 +79,6 @@ class MonitorLimits:
 
 
 @dataclass(frozen=True, slots=True)
-class Process:
-    pid: int
-    started: int
-    ticks: int
-    memory: int
-    command: str
-
-
-@dataclass(frozen=True, slots=True)
 class Inside:
     """What ``/proc`` of the machine tells."""
 
@@ -86,6 +86,10 @@ class Inside:
     more: bool
     listening: frozenset[int] | None
     at: float
+    uptime: int | None
+    descriptions: dict[str, str]
+    ports: dict[int, set[int]]
+    grouped: bool = True
 
 
 @dataclass(slots=True)
@@ -113,20 +117,26 @@ def cpu_limit(config: Mapping[str, Any]) -> float | None:
     return int(found[1]) / int(found[2]) if found else None
 
 
-def parse_stat(data: bytes) -> tuple[int, int, int, str] | None:
-    """The start, the CPU time, the memory and the name of a process from its
+def parse_stat(data: bytes) -> tuple[int, int, int, str, int] | None:
+    """The start, CPU time, memory, name and parent of a process from its
     ``stat`` file. The name can hold spaces and brackets."""
     head, bracket, rest = data.rpartition(b")")
     fields = rest.split()
     try:
+        parent = int(fields[1])
         ticks = int(fields[11]) + int(fields[12])
         started, pages = int(fields[19]), int(fields[21])
     except ValueError, IndexError:
         return None
-    if not bracket or min(ticks, started, pages) < 0:
+    if (
+        not bracket
+        or min(ticks, started, pages, parent) < 0
+        or started > _MAX
+        or fields[0] in {b"Z", b"X"}
+    ):
         return None
     name = head.partition(b"(")[2].decode("utf-8", "replace")
-    return started, min(ticks, _MAX), min(pages * _PAGE, _MAX), name
+    return started, min(ticks, _MAX), min(pages * _PAGE, _MAX), name, parent
 
 
 def listening_ports(table: bytes) -> set[int]:
@@ -153,6 +163,13 @@ def listening_ports(table: bytes) -> set[int]:
 async def _file(sftp: SftpClient, path: bytes, limit: int) -> bytes:
     """The first ``limit`` bytes of a file of the kernel. It gives no size."""
     handle, _ = await sftp.open(path)
+    try:
+        return await _read_bytes(sftp, handle, limit)
+    finally:
+        await sftp.close(handle)
+
+
+async def _read_bytes(sftp: SftpClient, handle: bytes, limit: int) -> bytes:
     data = b""
     while len(data) < limit:
         part = await sftp.read(handle, len(data), limit - len(data))
@@ -173,11 +190,10 @@ async def _process(
         line = await _file(sftp, b"/proc/" + pid + b"/cmdline", 4 * limits.chars)
     except SftpError:
         return None
-    started, ticks, memory, name = found
-    text = line.rstrip(b"\0").replace(b"\0", b" ").decode("utf-8", "replace")
-    if len(text) > limits.chars:
-        text = f"{text[: limits.chars]}…"
-    return Process(int(pid), started, ticks, memory, text or f"[{name}]")
+    started, ticks, memory, name, parent = found
+    args = tuple(line.rstrip(b"\0").decode("utf-8", "replace").split("\0"))
+    command = clean(" ".join(args) or f"[{name}]", limits.chars)
+    return Process(int(pid), started, ticks, memory, command, parent, "", args, command)
 
 
 async def read_inside(
@@ -190,11 +206,14 @@ async def read_inside(
     async with contextlib.aclosing(sftp.entries(b"/proc")) as found:
         async for name, _ in found:
             entries += 1
-            if entries > limits.entries or len(pids) >= limits.processes:
+            if entries > limits.entries:
                 more = True
                 break
             if len(name) <= 7 and name.isdigit():  # noqa: PLR2004 - the largest PID
                 pids.append(name)
+    if len(pids) > limits.processes:
+        more = True
+        pids = sorted(pids, key=int)[-limits.processes :]
     at = clock()
     processes = [
         process
@@ -214,7 +233,45 @@ async def read_inside(
         if listening is not None:
             listening |= listening_ports(table)
     return Inside(
-        processes, more, None if listening is None else frozenset(listening), at
+        processes,
+        more,
+        None if listening is None else frozenset(listening),
+        at,
+        None,
+        {},
+        {},
+        grouped=False,
+    )
+
+
+def _decode(
+    output: bytes, at: float, limits: MonitorLimits, manifest: Manifest | None
+) -> Inside:
+    data = Snapshot.model_validate_json(output, strict=True)
+    image = set(manifest.image_services or ()) if manifest else set()
+    agent = manifest.agent_service if manifest else None
+    processes = []
+    system = []
+    seen: set[int] = set()
+    for row in data.rows:
+        if row.pid in seen:
+            raise ValueError
+        seen.add(row.pid)
+        process = row.process(limits.chars)
+        if process.unit != agent and system_unit(process.unit, image):
+            system.append(process)
+        else:
+            processes.append(process)
+    # Never spend the command budget on system processes. Retain all commands
+    # and services within the independent wire limit.
+    return Inside(
+        processes + system[: limits.processes],
+        data.more or len(system) > limits.processes,
+        None if data.listening is None else frozenset(data.listening),
+        at,
+        data.uptime,
+        {k: clean(v, 100) for k, v in data.descriptions.items()},
+        {r.pid: set(r.ports) for r in data.rows if r.ports},
     )
 
 
@@ -238,19 +295,22 @@ class MachineMonitor:
     """The values of each machine. ``moving`` tells the step of the app that
     runs for an agent: ``starting``, ``stopping`` or ``restarting``."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - sources and test limits
         self,
         incus: IncusClient,
         machines: Machines,
         moving: Callable[[str], str | None],
         limits: MonitorLimits | None = None,
         clock: Callable[[], float] = time.monotonic,
+        *,
+        manifest_of: Callable[[str], Manifest | None] = lambda _: None,
     ) -> None:
         self._incus = incus
         self._machines = machines
         self._moving = moving
         self._limits = limits or MonitorLimits()
         self._clock = clock
+        self._manifest_of = manifest_of
         self._entries: dict[str, _Entry] = {}
         # Also the reads of the entries that ``forget`` replaced.
         self._tasks: set[asyncio.Task[dict[str, Any]]] = set()
@@ -283,6 +343,66 @@ class MachineMonitor:
         if moving is None or entry.value["state"] == done.get(moving):
             return entry.value
         return {**entry.value, "state": moving}
+
+    async def stop(self, agent_id: str, pid: int, started: int) -> None:
+        """Check membership again without reading ports or unit files."""
+        async with asyncio.timeout(self._limits.state_seconds):
+            machine = await self._machines.find(agent_id)
+            if machine is None or await self._machines.state(agent_id) != "running":
+                raise RequestError("machine_not_running", "The machine does not run.")
+            try:
+                inside = await self._snapshot(machine, SCAN)
+            except ValueError:
+                raise RequestError(
+                    "processes_unknown",
+                    "The machine did not give a usable process list.",
+                ) from None
+            except IncusError:
+                raise _unavailable() from None
+            program, commands, identified = trees(
+                inside.processes, self._manifest_of(agent_id)
+            )
+            if not identified:
+                raise RequestError(
+                    "processes_unknown", "The app cannot identify the agent program."
+                )
+            parents = {p.pid for p in program}
+            for tree in commands:
+                root = tree[0]
+                if (root.pid, root.started) == (
+                    pid,
+                    started,
+                ) and root.parent in parents:
+                    await self._signal(machine, root)
+                    self.forget(agent_id)
+                    return
+            raise _changed()
+
+    async def _signal(self, machine: Machine, root: Process) -> None:
+        command = (*STOP, root.unit, f"{root.pid}:{root.started}:{root.parent}")
+        try:
+            result = await self._incus.run_fixed(
+                machine.name, machine.paths, command, 1024
+            )
+        except IncusError:
+            raise _unavailable() from None
+        if result.code == 2:  # noqa: PLR2004 - identity changed
+            raise _changed()
+        if result.code != 0:
+            raise _unavailable()
+
+    async def _snapshot(self, machine: Machine, command: tuple[str, ...]) -> Inside:
+        at = self._clock()
+        result = await self._incus.run_fixed(
+            machine.name, machine.paths, command, MAX_OUTPUT
+        )
+        if result.cut:
+            raise ValueError
+        if result.code != 0:
+            raise _unavailable()
+        return _decode(
+            result.output, at, self._limits, self._manifest_of(machine.agent_id)
+        )
 
     def forget(self, agent_id: str) -> None:
         """The state changed: the next read asks Incus. A read that runs now can
@@ -341,7 +461,9 @@ class MachineMonitor:
         answer["memory"]["used"] = _number(live.get("memory"), "usage")
         inside = await self._inside(machine)
         if inside is not None:
-            answer["processes"] = _processes(inside, entry.inside, self._limits)
+            answer["processes"] = _processes(
+                inside, entry.inside, self._limits, self._manifest_of(agent_id)
+            )
             answer["listening"] = (
                 None if inside.listening is None else sorted(inside.listening)
             )
@@ -378,6 +500,12 @@ class MachineMonitor:
             return None
         self._reads += 1
         try:
+            with contextlib.suppress(
+                TimeoutError, RequestError, IncusError, OSError, ClientError, ValueError
+            ):
+                async with asyncio.timeout(self._limits.seconds):
+                    return await self._snapshot(machine, SNAPSHOT)
+            # Old images may have no Python. The flat list needs only SFTP.
             async with (
                 asyncio.timeout(self._limits.seconds),
                 self._incus.files(machine.name, machine.paths) as sftp,
@@ -397,6 +525,20 @@ class MachineMonitor:
             return None
         finally:
             self._reads -= 1
+
+
+def _changed() -> RequestError:
+    return RequestError(
+        "command_changed",
+        "The command changed or is protected. Check the process list again.",
+    )
+
+
+def _unavailable() -> RequestError:
+    return RequestError(
+        "stop_unavailable",
+        "Stop needs Python 3 and process descriptor support in the machine.",
+    )
 
 
 def _off(state: str) -> dict[str, Any]:
@@ -441,7 +583,7 @@ def _number(part: Any, key: str) -> int | None:
 
 
 def _processes(
-    now: Inside, last: Inside | None, limits: MonitorLimits
+    now: Inside, last: Inside | None, limits: MonitorLimits, manifest: Manifest | None
 ) -> dict[str, Any]:
     """The processes with the most CPU, then the most memory."""
     before = (
@@ -451,6 +593,13 @@ def _processes(
     rows: list[dict[str, Any]] = []
     for process in now.processes:
         ticks = before.get((process.pid, process.started))
+        if (
+            ticks is None
+            and last
+            and last.uptime is not None
+            and process.started > last.uptime
+        ):
+            ticks = 0
         rate = (
             None
             if ticks is None or seconds <= 0 or process.ticks < ticks
@@ -467,6 +616,9 @@ def _processes(
     rows.sort(key=lambda r: (-(r["cpu"] or 0), -r["memory"], r["pid"]))
     return {
         "items": rows[: limits.shown],
+        **(
+            {"groups": groups(now, manifest, rows, limits.shown)} if now.grouped else {}
+        ),
         "count": len(rows),
         "more": now.more,
     }

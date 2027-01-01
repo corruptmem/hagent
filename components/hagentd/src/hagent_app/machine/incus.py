@@ -364,7 +364,7 @@ class IncusClient:
         self, name: str, paths: MachinePaths, command: Sequence[str], limit: int
     ) -> ExecResult:
         """Run ``command`` in the machine and return the first ``limit`` bytes
-        of its output. The allowlist takes one command only (``check_exec``).
+        of its output. The allowlist checks each command (``check_exec``).
         The caller checks first that the machine runs, and sets the time limit.
 
         The program can be a file that the machine changed. So the app reads a

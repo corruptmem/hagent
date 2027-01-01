@@ -246,12 +246,24 @@ def _unique(what: str, names: Sequence[str]) -> None:
         raise ValueError(msg)
 
 
+_Unit = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_@.-]+\.service$", max_length=255)]
+
+
 class Manifest(_Part):
     """The manifest of one image, after the check."""
 
     # Not a ``Literal``: ``true`` is equal to 1.
     manifest: Annotated[int, Field(ge=MANIFEST_VERSION, le=MANIFEST_VERSION)]
     name: _Label
+    agent_service: _Unit | None = None
+    agent_worker: Annotated[tuple[_Label, ...], Field(max_length=16)] = ()
+    image_services: (
+        Annotated[
+            tuple[Annotated[str, Field(max_length=255), _Plain], ...],
+            Field(max_length=1024),
+        ]
+        | None
+    ) = None
     description: _Text = ""
     skills: Annotated[tuple[Skill, ...], Field(max_length=MAX_SKILLS)] = ()
     settings: Annotated[tuple[Setting, ...], Field(max_length=MAX_SETTINGS)] = ()

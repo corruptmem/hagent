@@ -26,16 +26,19 @@ from hagent_app.machine.journal import (
     command,
 )
 from hagent_app.machine.lifecycle import Machine, Machines, machine_name
+from hagent_app.machine.manifest import Manifest
 from hagent_app.machine.monitor import (
     MIB,
     MachineMonitor,
     MonitorLimits,
 )
+from hagent_app.machine.process_commands import SCAN, SNAPSHOT, STOP
 from hagent_app.machine.states import MachineStatus
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.wait import wait_until
 from test_machine_browse import AGENT, FIFO, Disk, Node, _front, _Reader
+from test_machine_terminal import Audit
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -59,6 +62,8 @@ def stat_line(pid: int, name: str, ticks: int, pages: int, started: int = 50) ->
 class Values:
     """The parts of the component that the routes use."""
 
+    audit: Audit = field(default_factory=Audit)
+    manifest: Manifest | None = None
     move: str | None = None
     steps: list[str] = field(default_factory=list)
     refuse: ApiError | None = None
@@ -93,6 +98,7 @@ class Reader(_Reader):
         agent = await super().get(agent_id)
         if agent is not None:
             agent.enabled = True
+            agent.version = 1
         return agent
 
 
@@ -141,13 +147,15 @@ class Env:
             return got.status, await got.json()
 
     def says(self, *chunks: bytes, code: int = 0) -> None:
-        """The answer of the log command."""
+        """The response of a read. A successful stop has no output."""
 
-        async def source() -> AsyncIterator[bytes]:
+        async def source(command: list[str]) -> AsyncIterator[bytes]:
+            if command[: len(STOP)] == list(STOP):
+                return
             for chunk in chunks:
                 yield chunk
 
-        self.fake.output = lambda _command: (source(), code)
+        self.fake.output = lambda command: (source(command), code)
 
     def places(self) -> int:
         return self.logs.places()
@@ -180,10 +188,21 @@ async def env() -> AsyncIterator[Env]:
             await machines.provision(AGENT)
             await machines.start(AGENT)
             monitor = MachineMonitor(
-                incus, machines, lambda _agent: values.move, LIMITS, clock
+                incus,
+                machines,
+                lambda _agent: values.move,
+                LIMITS,
+                clock,
+                manifest_of=lambda _: values.manifest,
             )
             logs = MachineLogs(incus, running, lambda: 14, LOG_LIMITS)
-            parts = StatusParts(cast("Any", reader), cast("Any", values), monitor, logs)
+            parts = StatusParts(
+                cast("Any", reader),
+                cast("Any", values),
+                monitor,
+                logs,
+                lambda: cast("Any", values.audit),
+            )
             http = HttpServer(host="127.0.0.1", port=0)
             http.add_routes(StatusApi(lambda: parts).routes())
             await http.start(cast("AppContext", None))
@@ -257,11 +276,110 @@ async def test_all_open_panels_share_one_read(env: Env) -> None:
 # -------------------------------------------------------------- the processes
 
 
+async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
+    def row(pid: int, parent: int, cmd: str, unit: str = "custom") -> dict[str, Any]:
+        return {
+            "pid": pid,
+            "parent": parent,
+            "started": 50,
+            "cmd": cmd,
+            "unit": unit + ".service",
+            "name": "test",
+            "pages": 1,
+            "ticks": 0,
+        }
+
+    rows = [
+        row(2, 1, "supervisor"),
+        row(3, 2, "custom\0--primary"),
+        row(4, 3, "sh\0-c\0# Gather\x1b data\nsleep 100"),
+        row(6, 1, "detached"),
+        row(7, 1, "web", "views@1"),
+        row(8, 1, "log", "system@2"),
+    ]
+    rows[4]["ports"] = [8080]
+
+    def snapshot() -> None:
+        env.says(
+            json.dumps(
+                {
+                    "rows": rows,
+                    "uptime": 1000,
+                    "more": False,
+                    "descriptions": {"views@1.service": "Graphs\x1b daily"},
+                }
+            ).encode()
+        )
+        env.clock.now += 2
+
+    snapshot()
+    _, body = await env.get("state")
+    old = body["processes"]["groups"]
+    assert not old["commands"] and not old["services_known"]
+    assert [e["command"] for e in env.fake.execs] == [list(SNAPSHOT)]
+    assert env.disk.connections == 0
+    env.values.manifest = Manifest(
+        manifest=1,
+        name="Test",
+        agent_service="custom.service",
+        agent_worker=("--primary",),
+        image_services=("system@.service",),
+    )
+    rows[2]["ticks"] = 150
+    rows.extend(row(n, 1, "system", "system@2") for n in range(10, 32))
+    rows.append(row(33, 4, "sleep 100"))
+    rows.append(row(34, 2, "newest"))
+    snapshot()
+    _, body = await env.get("state")
+    groups = body["processes"]["groups"]
+    assert body["processes"]["more"]
+    assert [p["pid"] for p in groups["program"]["items"]] == [2, 3]
+    jobs = {j["pid"]: j for j in groups["commands"]}
+    assert set(jobs) == {4, 6, 34} and not jobs[6]["stoppable"]
+    assert jobs[4]["memory"] == 8192 and jobs[4]["title"] == "Gather  data"
+    assert jobs[4]["cpu"] == 0.75
+    assert groups["services"][0]["description"] == "Graphs  daily"
+    assert [(s["title"], s["ports"]) for s in groups["services"]] == [
+        ("views@1.service", [8080])
+    ]
+
+    async def stop(pid: int, started: int = 50) -> str:
+        async with env.api.post(
+            f"/api/agents/{AGENT}/machine/processes/stop",
+            json={"pid": pid, "started": started},
+        ) as response:
+            body = await response.json()
+            return "ok" if response.status == 200 else str(body["error"]["code"])
+
+    env.fake.execs.clear()
+    for pid in (2, 3, 6, 7, 8, 33):
+        assert await stop(pid) == "command_changed"
+    assert await stop(4, 51) == "command_changed"
+    assert all(e["command"] == list(SCAN) for e in env.fake.execs)
+    assert await stop(4) == "ok"
+    assert env.fake.execs[-1]["command"] == [*STOP, "custom.service", "4:50:3"]
+    assert env.values.audit.calls[-1].request == {"pid": 4, "started": 50}
+    assert env.values.audit.ends[-1][1] == "ok"
+    rows[1]["cmd"] = "custom --changed"
+    snapshot()
+    _, body = await env.get("state")
+    assert not any(j["stoppable"] for j in body["processes"]["groups"]["commands"])
+    assert await stop(3) == "processes_unknown"
+    env.says(b"", code=127)
+    assert await stop(4) == "stop_unavailable"
+    await env.machines.stop(AGENT)
+    env.fake.execs.clear()
+    assert await stop(4) == "machine_not_running"
+    assert not env.fake.execs and not env.disk.connections
+
+
 async def test_hostile_processes_cannot_grow_the_answer(env: Env) -> None:
+    env.says(b'{"rows":[{"pid":true}]}')  # Invalid guest data falls back to SFTP.
     for pid in range(100, 400):
         env.process(pid, "a) S (b", b"x" * 100_000, 1, 10**18)
     _, body = await env.get("state")
     found = body["processes"]
+    assert "groups" not in found
     assert found["more"] is True
     assert len(found["items"]) == LIMITS.shown
     assert found["count"] == LIMITS.processes
