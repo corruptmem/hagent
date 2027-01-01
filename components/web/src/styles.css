@@ -1985,6 +1985,10 @@ summary:hover {
   flex: 0 1 auto;
 }
 
+.chat-thread > .empty-state + .chat-scroll:not(:has([role="listitem"])) {
+  display: none;
+}
+
 .chat-list {
   position: relative;
   width: 100%;
