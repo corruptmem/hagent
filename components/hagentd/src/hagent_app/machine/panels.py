@@ -31,6 +31,7 @@ LIMITS = {
     "bytes": 131072,
     "action_bytes": 8192,
     "actions_per_minute": 30,
+    "receipts_per_agent": 100_000,
     "depth": 16,
     "nodes": 12000,
     "string_bytes": 8192,

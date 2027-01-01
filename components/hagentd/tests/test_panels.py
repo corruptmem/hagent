@@ -176,3 +176,26 @@ async def test_panel_scope_and_revisions(
     assert (await env.api.post(url, json={**SEND, "revision": 2})).status == 409
     assert len(await env.read(agent.id, inbox="walks")) == 2
     assert (await env.call(agent.id, "PUT", path, replacement))[0] == 429
+
+
+async def test_panel_receipts_share_an_agent_limit_until_post_deletion(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(panels.LIMITS, "receipts_per_agent", 1)
+
+    async def panel(agent: str) -> str:
+        post = await env.post(agent, {"text": "Walk", "panel": FORM})
+        return f"/api/agents/{agent}/machine/messages/{post['id']}/panel-action"
+
+    agent, other = await env.machine_agent(), await env.machine_agent()
+    first, second = await panel(agent.id), await panel(agent.id)
+    assert (await env.api.post(first, json=SEND)).status == 202
+    assert (await env.api.post(second, json=SEND)).status == 429
+    assert (await env.api.post(first, json=SEND)).status == 202
+    assert (await env.api.post(await panel(other.id), json=SEND)).status == 202
+    await env.db(
+        "DELETE FROM code_chat_posts WHERE id IN"
+        " (SELECT post FROM panel_actions WHERE agent_id=?)",
+        agent.id,
+    )
+    assert (await env.api.post(second, json=SEND)).status == 202
