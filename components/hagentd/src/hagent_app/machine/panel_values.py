@@ -8,11 +8,11 @@ import json
 import logging
 import math
 import sqlite3
-import time
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import WSMsgType, web
@@ -162,6 +162,7 @@ class History:
     readers: dict[asyncio.Event, deque[float]] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     expires: float = 0
+    retry_at: float = 0
     data: Value = field(default_factory=lambda: {"loading": True})
 
 
@@ -178,6 +179,7 @@ class Selection:
     subscribed: dict[Key, History] = field(default_factory=dict)
     deadlines: list[float] = field(default_factory=list)
     previous: dict[int, Value | None] = field(default_factory=dict)
+    last_sent: float = 0
     next_state: float = 0
     next_graph: float = 0
 
@@ -185,25 +187,20 @@ class Selection:
         for history in self.subscribed.values():
             history.readers.pop(self.wake, None)
 
-
-async def _wait(
-    ws: web.WebSocketResponse, wake: asyncio.Event, deadline: float | None
-) -> None:
-    """Let the browser detect a silent connection even with a constant state."""
-    while not wake.is_set() and not ws.closed:
-        delay = (
-            HEARTBEAT
-            if deadline is None
-            else min(HEARTBEAT, deadline - time.monotonic())
-        )
-        if delay <= 0:
-            return
-        try:
-            await asyncio.wait_for(wake.wait(), delay)
-        except TimeoutError:
-            if delay < HEARTBEAT:
+    async def wait(self, ws: web.WebSocketResponse) -> None:
+        """Only a send resets the heartbeat. A busy graph can wake without one."""
+        deadline = min(self.deadlines, default=math.inf)
+        while not ws.closed:
+            now = monotonic()
+            heartbeat = self.last_sent + HEARTBEAT
+            if now >= heartbeat:
+                await ws.send_str("")
+                self.last_sent = monotonic()
+                continue
+            if self.wake.is_set() or now >= deadline:
                 return
-            await ws.send_str("")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.wake.wait(), min(heartbeat, deadline) - now)
 
 
 class PanelValues:
@@ -329,12 +326,13 @@ class PanelValues:
                         "values": list(changes.values()),
                     }
                     await ws.send_str(dumps_clean(frame, secrets()))
-                await _wait(ws, wake, min(page.deadlines, default=None))
+                    page.last_sent = monotonic()
+                await page.wait(ws)
 
     def _changes(
         self, page: Selection, scoped: Scoped | None, sources: list[Source | None]
     ) -> dict[int, Value | None]:
-        now = time.monotonic()
+        now = monotonic()
         old, page.subscribed = page.subscribed, {}
         page.deadlines.clear()
         changes: dict[int, Value | None] = {}
@@ -414,20 +412,28 @@ class PanelValues:
                     None,
                 )
                 if idle is None:
-                    page.deadlines.append(time.monotonic() + REFRESH)
+                    page.deadlines.append(monotonic() + REFRESH)
                     return {"limit": True}
                 del self.cache[idle]
             self.cache[key] = History()
         history = self.cache[key]
         page.subscribed[key] = history
         history.readers[page.wake] = page.calls
-        if history.expires > time.monotonic():
+        now = monotonic()
+        due = max(history.expires, history.retry_at)
+        if due > now:
             if hours or history.data.get("loading"):
-                page.deadlines.append(history.expires)
+                page.deadlines.append(due)
         elif not history.task:
             history.task = asyncio.create_task(self._load(key, history, value))
         if not hours:
             return {**value, "zone": history.data.get("zone", "UTC")}
+        # A queue or rate limit can delay a refresh but cannot extend the plot.
+        stale = history.expires + REFRESH
+        if now >= stale:
+            return {**value, "loading": True}
+        if due > stale or history.task:
+            page.deadlines.append(stale)
         return {**value, **history.data}
 
     async def close(self) -> None:
@@ -444,14 +450,14 @@ class PanelValues:
             async with budget.slots, self.slots:
                 if not history.readers:
                     return
-                now = time.monotonic()
+                now = monotonic()
                 page = next(iter(history.readers.values()))
                 for calls, limit in ((page, PAGE_READS), (budget.calls, AGENT_READS)):
                     while calls and calls[0] + REFRESH <= now:
                         calls.popleft()
                     if len(calls) >= limit:
                         # Retry on the next free place, never on a state event.
-                        history.expires = calls[0] + REFRESH
+                        history.retry_at = calls[0] + REFRESH
                         return
                 page.append(now)
                 budget.calls.append(now)
@@ -466,7 +472,8 @@ class PanelValues:
                     # A failed background job must not start a retry loop.
                     _LOG.warning("Panel read failed (%s)", type(error).__name__)
                     history.data = {"unavailable": True}
-                history.expires = time.monotonic() + (300 if hours >= DAY else REFRESH)
+                long_read = hours >= DAY and "points" in history.data
+                history.expires = monotonic() + (300 if long_read else REFRESH)
         finally:
             history.task = None
             for wake in history.readers:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from hagent_app.agents.definition import AgentDefinition
-from hagent_app.machine import ha_api, panels
+from hagent_app.machine import ha_api, panel_values, panels
 from hagent_app.tools.audit import AuditLog
 from helpers.fake_ha import Message
 from helpers.wait import wait_until
@@ -332,3 +332,42 @@ async def test_meter_history_leaves_missing_hours_empty(tmp_path: Path) -> None:
                 [start + 3 * hour, 20],
             ]
             assert (await AuditLog(env.h.db).entries(agent.id))[0].origin == "panel"
+
+
+async def test_busy_graph_keeps_its_five_second_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tick = asyncio.Event()
+    now = 100
+
+    def clock() -> float:
+        tick.set()
+        return now
+
+    monkeypatch.setattr(panel_values, "monotonic", clock)
+    async with chat_env(tmp_path, all_routes=True) as env:
+        agent = await env.machine_agent(tools__ha=READ)
+        post = await env.post(agent.id, LIVE)
+        ha = env.h.ha
+        await ha.set_state(SENSOR, "20")
+        await wait_until(lambda: env.h.states.get(SENSOR) is not None)
+        ha.handlers["history/history_during_period"] = lambda _ha, _msg: {
+            SENSOR: [{"s": "20", "lu": time.time() - 60}]
+        }
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(
+                [{"message": post["id"], "revision": 1, "component": "day"}]
+            )
+            assert (await ws.receive_json())["values"][0]["loading"]
+            assert (await ws.receive_json())["values"][0]["points"]
+            for now in range(101, 111):
+                tick.clear()
+                await ha.set_state(SENSOR, str(now))
+                await wait_until(tick.is_set)
+            # End with a real frame so a missing heartbeat fails without a wait.
+            await ha.remove_state(SENSOR)
+            assert await ws.receive_str() == ""
+            assert await ws.receive_str() == ""
+            assert (await ws.receive_json())["values"] == [None]

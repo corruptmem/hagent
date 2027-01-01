@@ -1577,10 +1577,14 @@ agent share a limit of 24 per minute. These reads use a separate counter
 from the channel. At most four reads run at once, two per agent. Pages
 share a queue and a cache of 128 results. The app refreshes graphs every
 minute for periods below 24 hours and every five minutes for longer
-periods, including 24 hours. It checks access again on each delivery.
+periods, including 24 hours. A failed read retries after one minute.
+A graph can stay on screen for up to one minute past its refresh time.
+After that the app sends `loading: true` until it has a result. It checks
+access again on each delivery.
 
-An empty text frame signals an idle connection every five seconds. The
-page clears the display after 15 seconds of silence or on disconnect.
+Five seconds after the last frame the app sends an empty text frame.
+Sensor events that leave the graph unchanged do not restart this timer.
+The page clears the display after 15 seconds of silence or on disconnect.
 
 `POST api/agents/{id}/machine/messages/{message_id}/panel-action`
 
