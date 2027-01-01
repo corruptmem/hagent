@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { background: var(--color-background-primary, Canvas);
+    color: var(--color-text-primary, CanvasText); font: 13px var(--font-sans, sans-serif); }
+  /* pan-y: a finger that moves up or down scrolls the chat. */
+  canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: pan-y; }
+  p { position: absolute; left: 12px; bottom: 8px; margin: 0; pointer-events: none;
+    color: var(--color-text-secondary, GrayText); }
+</style>
+<canvas tabindex="0" role="img" aria-label="3D graph. The arrow keys turn it."></canvas>
+<p>Drag to turn</p>
+<script>
+// MCP Apps: JSON-RPC messages with hagent. There is no other way out of this page.
+const waits = new Map();
+const send = (m) => parent.postMessage({ jsonrpc: "2.0", ...m }, "*");
+const ask = (method, params) => new Promise((ok, no) => {
+  const id = waits.size + 1;
+  waits.set(id, [ok, no]);
+  send({ id, method, params });
+});
+// Call a tool of my server: await callTool("graph", { points: [] })
+const callTool = (name, args) => ask("tools/call", { name, arguments: args });
+function look(host) {
+  const root = document.documentElement;
+  if (host.theme) root.style.colorScheme = host.theme;
+  for (const [k, v] of Object.entries(host.styles?.variables ?? {}))
+    root.style.setProperty(k, v);
+  draw();
+}
+addEventListener("message", ({ data, source }) => {
+  if (source !== parent || data?.jsonrpc !== "2.0") return;
+  if (!data.method) {
+    const [ok, no] = waits.get(data.id) ?? [];
+    return data.error ? no?.(new Error(data.error.message)) : ok?.(data.result);
+  }
+  if (data.method === "ui/notifications/tool-result") {
+    points = data.params.structuredContent.points;
+    draw();
+  }
+  if (data.method === "ui/notifications/host-context-changed") look(data.params);
+  if (data.method === "ui/resource-teardown") send({ id: data.id, result: {} });
+});
+
+// The graph: points in a cube. Each axis goes from its least to its greatest value.
+const canvas = document.querySelector("canvas");
+let points = [], yaw = 0.6, tilt = 0.45;
+function draw() {
+  const g = canvas.getContext("2d"), scale = devicePixelRatio;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * scale; canvas.height = h * scale;
+  g.scale(scale, scale);
+  const css = (name, or) => getComputedStyle(document.body).getPropertyValue(name) || or;
+  const ends = [0, 1, 2].map((i) => {
+    const all = points.map((p) => p[i]);
+    return [Math.min(...all), Math.max(...all)];
+  });
+  const unit = (v, [lo, hi]) => (hi > lo ? (2 * (v - lo)) / (hi - lo) - 1 : 0);
+  const size = Math.min(w, h) * 0.24;
+  const at = ([x, y, z]) => {
+    const a = x * Math.cos(yaw) - y * Math.sin(yaw);
+    const b = x * Math.sin(yaw) + y * Math.cos(yaw);
+    const far = b * Math.cos(tilt) - z * Math.sin(tilt);
+    const near = 4 / (4 + far);
+    const up = z * Math.cos(tilt) + b * Math.sin(tilt);
+    return { x: w / 2 + a * size * near, y: h / 2 - up * size * near, far, near };
+  };
+  g.strokeStyle = css("--color-text-secondary", "gray");
+  g.globalAlpha = 0.4;
+  for (let c = 0; c < 8; c++)
+    for (const bit of [1, 2, 4]) if (!(c & bit)) {
+      const corner = (n) => at([1, 2, 4].map((k) => (n & k ? 1 : -1)));
+      const from = corner(c), to = corner(c | bit);
+      g.beginPath(); g.moveTo(from.x, from.y); g.lineTo(to.x, to.y); g.stroke();
+    }
+  g.fillStyle = css("--color-text-secondary", "gray");
+  g.globalAlpha = 1;
+  ["x", "y", "z"].forEach((name, i) => {
+    const end = at([-1, -1, -1].map((v, k) => (k === i ? 1.2 : v)));
+    g.fillText(name, end.x, end.y);
+  });
+  g.fillStyle = css("--color-ring-primary", "royalblue");
+  points.map((p) => at(p.map((v, i) => unit(v, ends[i]))))
+    .sort((a, b) => b.far - a.far)
+    .forEach((p) => {
+      g.globalAlpha = Math.min(1, Math.max(0.3, 0.75 - p.far * 0.25));
+      g.beginPath(); g.arc(p.x, p.y, 3.5 * p.near, 0, 7); g.fill();
+    });
+}
+function turn(x, y) {
+  yaw += x; tilt = Math.max(-1.5, Math.min(1.5, tilt + y)); draw();
+}
+let last = null;
+canvas.onpointerdown = (e) => { last = e; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointerup = canvas.onpointercancel = () => { last = null; };
+canvas.onpointermove = (e) => {
+  if (last) turn((last.clientX - e.clientX) / 120, (e.clientY - last.clientY) / 120);
+  if (last) last = e;
+};
+canvas.onkeydown = (e) => {
+  const step = { ArrowLeft: [0.1, 0], ArrowRight: [-0.1, 0], ArrowUp: [0, -0.1],
+    ArrowDown: [0, 0.1] }[e.key];
+  if (step) { turn(...step); e.preventDefault(); }
+};
+addEventListener("resize", draw);
+ask("ui/initialize", { protocolVersion: "2026-01-26", appCapabilities: {},
+  appInfo: { name: "graph", version: "1" } })
+  .then((host) => { look(host.hostContext); send({ method: "ui/notifications/initialized" }); });
+</script>
