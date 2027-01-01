@@ -4,7 +4,7 @@ title: Chat panels with A2UI
 status: In Progress
 assignee: []
 created_date: '2026-12-25 21:44'
-updated_date: '2027-01-01 01:48'
+updated_date: '2027-01-01 04:30'
 labels:
   - machine
   - web
@@ -25,6 +25,12 @@ Agents show interactive panels in chat messages: status cards, forms, choices an
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 An agent posts a panel in a chat message, and a person uses it on a phone
-- [ ] #2 An action of a person reaches the agent with the name of the person
-- [ ] #3 A panel of an old message still shows when the machine is off
+- [x] #2 An action of a person reaches the agent with the name of the person
+- [x] #3 A panel of an old message still shows when the machine is off
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC 1 waits for the operator: a try on a phone, on the shared playground.
+<!-- SECTION:NOTES:END -->
