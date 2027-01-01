@@ -97,6 +97,8 @@ END
 - You have one `mcp` port. Put each view into this server, as one more tool and page.
 - The page reaches nothing but your server, through `callTool`, at most 60 times a minute.
   Put each script, style and picture into the HTML: no address of the internet loads.
+- The page must tell hagent in 15 seconds that it started. `view.html` does it in its
+  last lines: keep them.
 - A view cannot write in the chat, open a link or store something in the browser.
 - Use the colours of `view.html`: they follow the light and the dark look of hagent.
   `height` is 120 to 640. Make the page fit a width of 300 pixels.

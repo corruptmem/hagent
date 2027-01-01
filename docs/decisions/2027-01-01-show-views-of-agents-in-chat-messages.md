@@ -37,16 +37,19 @@ The rules of a view:
   the data of the time of the message.
 - **A view is a guest.** It has an origin of its own and no network. It cannot read hagent, another view or another
   agent. The app ignores a wish of the server for outside addresses.
+- **No isolation, no view.** hagent tests the browser first. A browser that fails the test does not get the
+  view. The chat then shows the text and the reason.
 - **A view gives no new right.** Its calls reach only the MCP server of its own agent, and only the tools that the server
   shows to views. The app limits and records the calls.
 - **A view cannot act as the person.** It cannot write in the chat, open a link or go to full screen.
 - **A view cannot slow the chat.** The message fixes its height. The chat loads a view only in sight and runs three at
   most.
 
-Tradeoffs: a view needs a server that runs, so a view of a machine that is off shows only its text. The present page can
-differ from the page of the time of the message. A view cannot load a library from the internet, so the agent must put
-all code into the page. The isolation depends on the browser. A view that wants an answer from the person must ask them
-to write it.
+Tradeoffs: a view needs a server that runs, so a view of a machine that is off shows only its text. The present page
+can differ from the page of the time of the message. A view cannot load a library from the internet, so the agent must
+put all code into the page. One limit remains: a browser can ask its DNS server for a name that a view chooses, so a
+view could send data in such names. A view has only the data of its own agent. A view that wants an answer from the
+person must ask them to write it.
 
 ## Alternatives Considered
 

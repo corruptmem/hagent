@@ -2234,13 +2234,17 @@ the same in words. Do not combine a view with a panel, a step, an interim messag
   fault refuses the post, so the agent can correct it.
 - **The store.** The app stores the fields, the result and the names of the tools that a view can
   call. It does not store the page. An edit of the text keeps the view.
+- **A retry.** With a `key`, a second post gives the stored message. It needs no server and does not
+  call the tool again, also when both posts come at the same time. A second final `PATCH` gives
+  `conflict` with no call.
 - **The tools of a view.** A view can call the tools whose `_meta.ui.visibility` contains `app`,
   as they were at the post. The default of MCP Apps contains it.
 - **Who can open it.** The routes of a view have the same rule as the chat. They take the agent and the
   message, and never a port or an address.
 - **A view that does not show.** The chat shows the text, the reason and a button to try again. The
   reasons: the agent is off, the machine is off, the port is gone, the page is gone, the
-  page is too large, the server gives no answer or the server is busy.
+  page is too large, the server gives no answer, the server is busy or the page does not start.
+  For a browser that is too old, there is no button.
 - **Records.** The audit log records each call of a view, with the message.
 
 Section 9.1 gives the isolation, section 6 the limits, and `docs/api.md` the routes of the UI.
@@ -5516,10 +5520,14 @@ messages and closed the ways out that were open. These points add to the rules a
   cannot write as the person.
 - **The height.** The message fixes the height (at most 70 % of the screen). The UI ignores
   `ui/notifications/size-changed`. So the chat does not move when a view loads.
-- **Live views.** A view loads when it is 200 px from the sight or nearer. At most 3 views run
-  at the same time in one tab. The newest ones in sight come first. A view out of sight gives its
-  place away: it gets `ui/resource-teardown`, and its frame goes after 500 ms at the latest. When
-  3 views are in sight, the others show a button (`viewSlots.ts`).
+- **Live views.** A view loads when it is 200 px from the sight or nearer. At most 3 frames exist
+  at the same time in one tab. The newest views in sight come first. A view out of sight gives its
+  place away: it gets `ui/resource-teardown`, and its frame goes after 500 ms at the latest. The
+  next view starts only after that. When 3 views are in sight, the others show a button
+  (`viewSlots.ts`).
+- **The deadline.** A page sends `ui/notifications/initialized` in 15 seconds. Without it, the
+  frame goes and its place is free. The chat then shows the reason and a button to try again. One
+  reason is a browser that does not reach the sandbox port, and the other is a page that does not start.
 - **The Origin check** runs on each install (`ingress/origin.py`), with the
   login on or off. The check also stops cross-site requests and DNS rebinding
   from other pages in the browser of the operator. It compares `Host`
@@ -5556,11 +5564,13 @@ messages and closed the ways out that were open. These points add to the rules a
   `frame-src` does not stop a `srcdoc` frame. So the policy has **Trusted Types**, a browser
   rule that sends each text that becomes HTML through one function. The function of the guard
   refuses `srcdoc`. The app and the proxy also refuse a page that contains this word.
-- **What remains.** A browser with no Trusted Types does not stop a child frame that a script
-  makes, so WebRTC remains there. A DNS prefetch can still send a name to the DNS server of the
-  person: the page turns it off with `X-DNS-Prefetch-Control`, and a browser can ignore this. In both
-  cases, a view can send only what it has: the data of its own agent and what the person does
-  in the view.
+- **An old browser gets no view.** The proxy page first tests the browser: WebRTC must go, and
+  Trusted Types must refuse a text. When one test fails, the proxy runs no code of the agent and
+  sends `ui/notifications/sandbox-unsafe`. The chat shows the text of the message and "This
+  browser is too old to show this view safely."
+- **What remains: DNS.** A DNS prefetch can send a name to the DNS server of the person. The page
+  turns it off with `X-DNS-Prefetch-Control`, and a browser can ignore this. A view can send only
+  what it has: the data of its own agent and what the person does in the view.
 
 ## 10. Egress
 
