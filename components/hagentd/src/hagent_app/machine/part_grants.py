@@ -304,8 +304,9 @@ def undo_hosts(  # noqa: PLR0913 - the parts of one undo
 ) -> Plan:
     """``PartKind.plan`` for hosts with an end. ``at`` is the time of the approval. A
     host that ended, or that got a longer time from the approval, counts as added: the
-    undo gives it back the end from before. A host that the agent also reaches through
-    the ``standard`` list stays: an undo cannot close it."""
+    undo gives it back the end from before. The undo also takes a host that the
+    ``standard`` list opens too, so that it does not stay after a switch-off. The text
+    of that host then says that the agent still reaches it (TASK-321)."""
     before, after = (v.definition.machine for v in history[:2])
     current = history[-1].definition
     given, fields = after.egress_ends, current.machine
@@ -323,15 +324,20 @@ def undo_hosts(  # noqa: PLR0913 - the parts of one undo
     for host in open_now:
         if fields.egress_ends.get(host) != given.get(host):
             known[host] = "its end changed after this approval"
-        if EGRESS_RULES.held(host, _standard_of(current, standard)):
-            known[host] = "the standard list has it too"
     plan = EGRESS_RULES.plan(seen, granted, later, known)
     taken = {*open_now} - {*plan.definition.machine.egress}
     if not taken:
         return replace(plan, definition=current)
     back = {h: e for h, e in before.egress_ends.items() if h in taken}
     hosts = [h for h in fields.egress if h not in taken or h in back]
-    return replace(plan, definition=_with_hosts(current, hosts, back))
+    there = _standard_of(current, standard)
+    shown = tuple(
+        f"{h} (still reachable through the standard list)"
+        if EGRESS_RULES.held(h, there)
+        else h
+        for h in plan.taken
+    )
+    return replace(plan, definition=_with_hosts(current, hosts, back), taken=shown)
 
 
 def _standard_of(definition: AgentDefinition, standard: Sequence[str]) -> Parts:

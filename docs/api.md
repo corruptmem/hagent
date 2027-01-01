@@ -2267,7 +2267,9 @@ undoes a decision. The channel of the agent has no such route.
   The version has no `request_id`, so the agent gets a `definition_changed`
   wake.
 - For `egress` and `radio`, the undo removes the hosts or the switch by the rule
-  above, and it needs no HA data. When the undo would remove nothing and the agent
+  above, and it needs no HA data. It also removes a host that the standard list of the
+  agent opens (TASK-321). The text of that host in `taken_back` then ends with
+  `(still reachable through the standard list)`. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
 - For `limits`, the undo gives the machine and the definition their old values back. It
