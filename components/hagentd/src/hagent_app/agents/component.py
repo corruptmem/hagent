@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -83,12 +83,6 @@ class AgentsComponent:
         (TASK-261.2)."""
         self._api.creators[kind] = create
         self._api.copiers[kind] = copy
-
-    def bind_definition_sync(
-        self, kind: str, sync: Callable[[str], Awaitable[None]]
-    ) -> None:
-        """Publish a harness's definition files before a management save answers."""
-        self._api.definition_sync[kind] = sync
 
     def service(self) -> AgentService:
         """The running service. Raise ``ApiError`` 503 before start."""

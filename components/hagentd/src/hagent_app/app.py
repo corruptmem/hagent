@@ -274,7 +274,6 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     new_agents = machine.new_agent_api(agents)
     http.add_routes(new_agents.routes())
     agents.bind_new_agents(MACHINE.kind, new_agents.create, new_agents.copy)
-    agents.bind_definition_sync(MACHINE.kind, machine.sync_definition_files)
     # TASK-292.8: the machines that no agent has.
     http.add_routes(machine.unknown_api(agents).routes())
     # TASK-264.2: the image of a new machine agent.

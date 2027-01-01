@@ -232,6 +232,13 @@ def skill_files(version: SkillVersion) -> dict[str, str] | None:
     return files
 
 
+@dataclass(frozen=True, slots=True)
+class _Published:
+    version: int
+    identity: tuple[Any, ...]
+    name: str
+
+
 class Metadata:
     """Writes the metadata directories of one install."""
 
@@ -252,7 +259,16 @@ class Metadata:
         # The identity and the directory name of the last set of each
         # directory. It is empty after an app start, so each directory gets
         # a new set then.
-        self._written: dict[Path, tuple[tuple[Any, ...], str]] = {}
+        self._written: dict[Path, _Published] = {}
+
+    async def has_version(self, folder: Path, version: int) -> bool:
+        """Check the last published set before a delivery."""
+        last = self._written.get(folder)
+        return (
+            last is not None
+            and last.version >= version
+            and await asyncio.to_thread(_shows, folder, last.name)
+        )
 
     async def refresh(self, agent: Agent, folder: Path) -> bool:
         """Make ``folder`` show the facts of ``agent``. Return true when it
@@ -266,8 +282,8 @@ class Metadata:
         last = self._written.get(folder)
         if (
             last is not None
-            and last[0] == identity
-            and await asyncio.to_thread(_shows, folder, last[1])
+            and last.identity == identity
+            and await asyncio.to_thread(_shows, folder, last.name)
         ):
             await run_to_end(_clean, folder)
             return False
@@ -277,7 +293,7 @@ class Metadata:
             sources.version, {"note": SKILLS_NOTE, "skills": entries}
         )
         name = await run_to_end(write_set, folder, files)
-        self._written[folder] = (identity, name)
+        self._written[folder] = _Published(agent.version, identity, name)
         return True
 
     def forget(self, folder: Path) -> None:

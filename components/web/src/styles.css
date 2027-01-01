@@ -5744,7 +5744,7 @@ button.machine-option-menu {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 180px;
+  max-width: 200px;
 }
 
 .machine-option-label {

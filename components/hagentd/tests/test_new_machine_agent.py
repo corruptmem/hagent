@@ -82,7 +82,6 @@ async def api(env: Env) -> AsyncIterator[Api]:
         env.machine.images.fetcher = files.fetcher()
         env.machine.default_image = lambda: files.address
         agents_api = AgentsApi(lambda: service)
-        agents_api.definition_sync["machine"] = env.machine.sync_definition_files
         http.add_routes(agents_api.routes())
         http.add_routes(env.machine.routes())
         http.add_routes(env.machine.new_agent_api(cast("Any", agents)).routes())

@@ -6081,11 +6081,12 @@ address also permits a private address (section 10.2).
   partially approved harness request gives a `request_decision` item in
   its place (section 5.10).
 - **Change of the template choices alone (TASK-297).** A change of `machine.template`
-  makes a version of the machine and puts no wake. The app publishes the new
-  `template.json` before the management save returns (section 3.6). The default agent
-  reads the skills at each run. It reads the settings at the start of each turn and
-  keeps those values for the turn. When another field changes too, the wake names
-  both fields.
+  makes a version of the machine and puts no wake. Before the app delivers an
+  inbox item, it checks that the machine has the saved definition files
+  (section 3.6). If a write fails or the wait exceeds 2 s, the app logs the
+  problem and delivers the item. The default agent reads the skills at each
+  run. It reads the settings at the start of each turn and keeps those values
+  for the turn. When another field changes too, the wake names both fields.
 - **Change of the budget alone (TASK-210.23).** It makes no version of the
   machine and puts no wake. A version protects the files of the machine from a
   change of the work, and a budget changes no work. A wake costs a model call,

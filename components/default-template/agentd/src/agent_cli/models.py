@@ -115,6 +115,9 @@ class CallState:
     problem: str | None
     daily_usd: float | None
     day_ends: str | None
+    small_model: str
+    max_tokens: int
+    cache: str
     spent: bool | None = field(default=None, compare=False)
 
 
@@ -133,6 +136,9 @@ def call_state(settings: Settings, facts: Mapping[str, Any]) -> CallState:
         problem,
         budget.get("daily_usd"),
         budget.get("day_ends"),
+        settings.small_model,
+        settings.max_tokens,
+        settings.cache,
         budget.get("spent"),
     )
 
