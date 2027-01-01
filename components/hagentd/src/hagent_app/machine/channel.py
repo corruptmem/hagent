@@ -289,11 +289,15 @@ def _no_retry(response: web.StreamResponse, code: str | None) -> None:
         response.headers["retry-after-ms"] = "1000"
 
 
-def family_refusal(family: Family, code: str, message: str) -> web.Response:
-    """A refusal of a model path in the error shape of its family."""
-    response = json_response(
-        family_error(family, code, message), status=STATUS.get(code, 400)
-    )
+def family_refusal(
+    family: Family, code: str, message: str, *, never: bool = False
+) -> web.Response:
+    """A refusal of a model path in the error shape of its family. ``never``: the call
+    needs more than the budget of a whole day."""
+    body = family_error(family, code, message)
+    if never:
+        body["error"]["exceeds_daily_budget"] = True
+    response = json_response(body, status=STATUS.get(code, 400))
     _no_retry(response, code)
     return response
 
@@ -808,7 +812,8 @@ class ChannelServer:
                     await relay.send(prepared, writer)
                     await writer.flush()
             except (BodyError, RelayRefusal) as err:
-                return family_refusal(family, err.code, err.message)
+                never = isinstance(err, RelayRefusal) and err.never
+                return family_refusal(family, err.code, err.message, never=never)
             except Exception:
                 _LOG.exception("model call of agent %s failed", request.app[AGENT])
                 if writer.response is None:

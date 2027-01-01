@@ -92,6 +92,7 @@ def test_a_choice_applies_when_settings_env_does_not_set_it(tmp_path: Path) -> N
         tmp_path,
         settings={
             "AGENTD_HISTORY_TOKENS": "30000",
+            "AGENTD_SMALL_MODEL": "openai/small",
             "AGENTD_MAX_TOKENS": 8192.0,
             "AGENTD_MODEL": "openai/chosen",
             "AGENTD_EFFORT": None,
@@ -101,7 +102,7 @@ def test_a_choice_applies_when_settings_env_does_not_set_it(tmp_path: Path) -> N
     )
     env = {"AGENTD_METADATA": str(tmp_path), "AGENTD_MODEL": ""}
     found = settings_of(env)
-    assert found.history_tokens == 30_000
+    assert found.small_model == "openai/small"
     assert found.max_tokens == 8192
     assert found.model == "openai/chosen"
     assert found.effort == ""
@@ -109,10 +110,10 @@ def test_a_choice_applies_when_settings_env_does_not_set_it(tmp_path: Path) -> N
     assert found.state == Settings().state
     assert found.openai_base_url == Settings().openai_base_url
 
-    env |= {"AGENTD_MODEL": "openai/own", "AGENTD_HISTORY_TOKENS": "9000"}
+    env |= {"AGENTD_MODEL": "openai/own", "AGENTD_SMALL_MODEL": "off"}
     found = settings_of(env)
     assert found.model == "openai/own"
-    assert found.history_tokens == 9000
+    assert found.small_model == "off"
     assert found.max_tokens == 8192
 
 
@@ -152,7 +153,7 @@ async def test_the_program_starts_again_for_new_settings_and_not_in_a_turn(
         # A choice of a skill needs no new start.
         _choose(settings.metadata, skills={"systemd-services": True})
         await asyncio.sleep(0.2)
-        _choose(settings.metadata, settings={"AGENTD_HISTORY_TOKENS": "30000"})
+        _choose(settings.metadata, settings={"AGENTD_MAX_TOKENS": 2048})
         await asyncio.sleep(0.3)
         assert not running.done()
         go.set()

@@ -1114,7 +1114,9 @@ def _refused(
             else f"daily budget of the parent agent {payer}"
         )
         msg = _refusal(name, budget, spent, held, amount)
-        return BudgetExceededError(msg, "agent", payer=payer, reserved=reserved)
+        return BudgetExceededError(
+            msg, "agent", payer=payer, reserved=reserved, never=amount > budget
+        )
     return None
 
 

@@ -250,8 +250,8 @@ OUTSIDE = (
 # The most characters of the texts of a room in a prompt.
 MAX_TALK = 12_000
 
-# The most characters of two briefs in a prompt. The compaction never cuts the
-# prompt of the turn, and a brief can have 100,000 characters.
+# The most characters of two briefs in a prompt. The prompt stays in the
+# history, and a brief can have 100,000 characters.
 MAX_BRIEFS = 16_000
 
 

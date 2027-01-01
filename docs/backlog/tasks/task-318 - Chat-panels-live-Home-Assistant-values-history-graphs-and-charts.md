@@ -1,9 +1,10 @@
 ---
 id: TASK-318
 title: 'Chat panels: live Home Assistant values, history graphs and charts'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2027-01-01 01:51'
+updated_date: '2027-01-01 03:12'
 labels:
   - machine
   - web

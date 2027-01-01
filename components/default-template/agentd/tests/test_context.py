@@ -215,14 +215,10 @@ BAD: dict[str, tuple[Callable[[Path], None], str]] = {
     "prompt": (_change(_prompt_changed), "the prompt of the current turn"),
     "bytes": (_no_bytes, "does not parse"),
     "version": (_change(_no_metadata), "the metadata of the message with the prompt"),
-    "large": (
-        _change(lambda m: m[0]["parts"][0].update(content="word " * 200_000)),
-        "and the limit is 120000",
-    ),
 }
 
 
-@pytest.mark.parametrize("name", ["text", "gone", "result", "prompt", "large"])
+@pytest.mark.parametrize("name", ["text", "gone", "result", "prompt"])
 async def test_a_bad_edit_changes_nothing_and_the_agent_reads_why(
     settings: Settings, name: str
 ) -> None:
@@ -334,7 +330,8 @@ async def test_a_later_refusal_keeps_the_last_input_that_worked(
 
     fake = FakeChannel()
     await _do(settings, fake, script, fake.put("message", {"text": "Now this."}))
-    assert calls == 4
+    # The same call again, an attempt and a new context did not help.
+    assert calls == 7
     fork = Store(settings.state).new("fork", Fork("main"))
     for history in (History(folder), fork.history):
         found = history.load()
@@ -347,33 +344,6 @@ async def test_a_later_refusal_keeps_the_last_input_that_worked(
         assert "result 3" not in results
         assert "does not have my last tool calls" in str(found[-1])
     fork.close()
-
-
-async def test_an_input_that_the_provider_refuses_later_goes(
-    settings: Settings,
-) -> None:
-    """The provider took a result, and it refuses this same result from then on. Then no
-    later turn is stuck: the first one goes on with a smaller history."""
-    folder = main_folder(settings)
-    History(folder).save(_turns(1))
-    calls = 0
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        nonlocal calls
-        calls += 1
-        if calls <= 2:
-            return {"shell": {"command": f"echo result {calls}"}}
-        if any("result 1" in text for text in _results(messages)):
-            return ModelHTTPError(400, "some/model", {"error": {"message": "bad"}})
-        return "Done."
-
-    fake = FakeChannel()
-    await _do(settings, fake, script, fake.put("message", {"text": "Hi"}))
-    assert "result 1" in str(_results(History(folder).load()))
-    for _ in range(2):
-        await _do(settings, fake, script, fake.put("message", {"text": "Again"}))
-    assert [m["text"].partition("\n")[0] for m in fake.posted()][1:] == ["Done."] * 2
-    assert not _results(History(folder).load())
 
 
 async def test_the_provider_refuses_the_first_call_after_an_edit(
@@ -664,30 +634,11 @@ def test_a_fork_from_the_first_turn_starts_empty(tmp_path: Path) -> None:
 # ------------------------------------------------------------------- the guard
 
 
-@pytest.mark.parametrize(("window", "all_there"), [(None, True), (8000, False)])
-async def test_a_small_window_compacts_the_history(
-    settings: Settings, window: int | None, *, all_there: bool
-) -> None:
-    """The window comes from ``GET /self``."""
-    History(main_folder(settings)).save(_turns(30, 2000))
-    fake = FakeChannel()
-    key = fake.facts["chat_model"]["key"]
-    row = {"key": key, "problem": None, "context_window": window}
-    fake.facts["allowed_models"] = [row]
-    item = fake.put("message", {"text": "Hi"})
-    model = await _do(settings, fake, lambda *_: "Done.", item)
-    assert ("question 0" in str(model.seen[0])) is all_there
-    if window:
-        assert f"context window: {window} tokens" in model.meters[0]
-
-
 # --------------------------------------------------------------------- command
 
 
-def _shell(
-    monkeypatch: pytest.MonkeyPatch, path: Path, prompt: str, limit: int
-) -> None:
-    file = ContextFile(History(path), "0003-ab", prompt, limit // 2, [])
+def _shell(monkeypatch: pytest.MonkeyPatch, path: Path, prompt: str) -> None:
+    file = ContextFile(History(path), "0003-ab", prompt, [])
     for name, value in file.env.items():
         monkeypatch.setenv(name, value)
 
@@ -698,7 +649,7 @@ def test_the_command_lists_the_parts_and_checks_the_file(
     """AC 5."""
     messages = _open(History(tmp_path))
     path = _give(tmp_path, messages, "question 0 " + "x" * 1000)
-    _shell(monkeypatch, tmp_path, "question 0 " + "x" * 1000, 100_000)
+    _shell(monkeypatch, tmp_path, "question 0 " + "x" * 1000)
     assert context.main([]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()
@@ -746,7 +697,7 @@ def test_one_result_answers_one_call() -> None:
     calls = [ToolCallPart("shell", {}, "a"), ToolCallPart("shell", {}, "a")]
     result = ModelRequest(parts=[ToolReturnPart("shell", "x", "a")])
     with pytest.raises(BadContextError, match=r"1\.0 and 1\.1 have the same ID"):
-        check([ask, ModelResponse(parts=calls), result], prompt=None, limit=None)
+        check([ask, ModelResponse(parts=calls), result], prompt=None)
     other = ModelRequest(parts=[ToolReturnPart("attach_file", "x", "a")])
     with pytest.raises(BadContextError, match=r"2\.0 is not of the tool of its call"):
-        check([ask, ModelResponse(parts=calls[:1]), other], prompt=None, limit=None)
+        check([ask, ModelResponse(parts=calls[:1]), other], prompt=None)

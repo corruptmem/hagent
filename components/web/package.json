@@ -28,7 +28,9 @@
     "@tanstack/react-virtual": "3.14.26",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "highlight.js": "~11.11.2",
     "katex": "^0.19.1",
+    "lowlight": "^3.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

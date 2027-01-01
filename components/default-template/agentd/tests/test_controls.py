@@ -251,14 +251,17 @@ async def test_a_choice_that_the_provider_refuses_keeps_the_whole_history(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Any:
         # The other model takes only a call with no history.
         if len(messages) > 1 and "Next" not in str(messages[-1]):
-            return ModelHTTPError(status, "m", {"error": {"message": "too long"}})
+            return ModelHTTPError(
+                status, "m", {"error": {"message": "too long and private"}}
+            )
         return "Hello."
 
     item = fake.put("message", {"text": "Hi", "options": choice})
     model = await _do(settings, fake, script, item)
     assert len(model.seen) == 1
     (answer,) = fake.posted()
-    assert "too long" in answer["text"]
+    assert "Cause: the " in answer["text"]
+    assert "PRIVATE" not in answer["text"]
     assert HISTORY_STAYS in answer["text"]
     assert "lost" not in answer["text"]
     history = History(main_folder(settings))
@@ -269,23 +272,3 @@ async def test_a_choice_that_the_provider_refuses_keeps_the_whole_history(
     model = await _do(settings, fake, script, item)
     assert "Old question 0" in str(model.seen[0])
     assert fake.posted()[-1]["text"] == "Hello."
-
-
-async def test_a_small_model_for_one_message_cuts_no_history(
-    settings: Settings,
-) -> None:
-    """The compaction of a model with a small window must not cut the saved chat."""
-    old = _saved(settings, turns=12, size=8000)
-    fake = FakeChannel()
-    fake.facts |= _facts(
-        _row(LUNA, context_window=400_000), _row(TERRA, context_window=8000)
-    )
-    item = fake.put("message", {"text": "Hi", "options": {MODEL: TERRA}})
-    model = await _do(settings, fake, lambda *_: "Hello.", item)
-    assert model.keys == [TERRA]
-    assert History(main_folder(settings)).load()[: len(old)] == old
-    # As the default, the small model gets a chat that fits.
-    fake.facts |= _facts(_row(TERRA, context_window=8000))
-    item = fake.put("message", {"text": "More"})
-    model = await _do(settings, fake, lambda *_: "Hello.", item)
-    assert "Old question 0" not in str(model.seen[0])

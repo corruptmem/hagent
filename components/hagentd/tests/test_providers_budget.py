@@ -112,6 +112,20 @@ async def test_the_harness_budget_covers_its_agents_and_its_calls_of_no_agent(
     assert (await meter.budget_state("harness:code")).spent_usd == Decimal("0.15")
 
 
+async def test_a_refusal_tells_if_no_day_can_pay_the_call(
+    providers_env: StartEnv,
+) -> None:
+    """TASK-313: to the last pico-USD, and not for a budget that is only spent today."""
+    env = await providers_env(agent_daily_budget_usd=0.50)
+    meter, whole = env.component.meter, 500_000_000_000
+    async with meter.call(_spec("a1"), MILLION_INPUT) as call:
+        call.complete(MILLION_INPUT)
+    for amount, never in ((whole, False), (whole + 1, True)):
+        with pytest.raises(BudgetExceededError) as info:
+            await meter.reserve(_spec("a1"), amount, priced=True)
+        assert info.value.never is never
+
+
 async def test_real_cost_above_reservation_counts(providers_env: StartEnv) -> None:
     env = await providers_env(agent_daily_budget_usd=0.50)
     meter = env.component.meter

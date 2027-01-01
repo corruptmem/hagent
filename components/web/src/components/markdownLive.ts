@@ -1,4 +1,4 @@
-import { FENCE } from "./markdownText";
+import { closesFence, DETAILS_OPEN, FENCE, SUMMARY } from "./markdownText";
 
 /** A line that is only the start of a block, for example "##" or "-". */
 const BARE = /^\s*(?:[-*+_]{1,2}|#{1,6}|`{1,2}|~{1,2}|\d{1,9}[.)])\s*$/;
@@ -28,12 +28,19 @@ function openFence(lines: string[]): boolean {
     const mark = FENCE.exec(line)?.[1];
     if (!mark) continue;
     if (!open) open = mark;
-    else if (mark.startsWith(open) && line.trim() === mark) open = "";
+    else if (closesFence(line, open)) open = "";
   }
   return open !== "";
 }
 
 function closeLine(line: string): string {
+  // Keep complete task markers and summaries intact when they arrive last.
+  if (
+    /^\s*[-*+][ \t]+\[[ xX]\][ \t]*$/.test(line) ||
+    SUMMARY.test(line) ||
+    DETAILS_OPEN.test(line)
+  )
+    return line;
   const open: string[] = [];
   let i = 0;
   while (i < line.length) {

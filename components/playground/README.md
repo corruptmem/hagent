@@ -244,8 +244,9 @@ that is above it. Open the line for the settings of the call, and for its whole 
 and response.
 
 A call that continues the history adds to the chat. A call that changes the history
-starts a **fork**: a new chat with a link to the one before the change. A compaction does
-this, and also a stopped turn, new instructions and changed tools. A mark at the left
+starts a **fork**: a new chat with a link to the one before the change. An edit of the
+context by the agent does this, and also a new context, a stopped turn, new instructions
+and changed tools. A mark at the left
 shows each part that replaces an older one. The quick check of a room has nothing in
 common with the chat, so it has a chat of its own with no link.
 
