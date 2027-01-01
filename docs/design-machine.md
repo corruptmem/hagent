@@ -2101,6 +2101,10 @@ Interim messages (TASK-306):
   wait then: it puts the text into its next message.
 - The default agent uses them only in the chat with a person. A room, an invocation, an
   inbox for replies and a connected program get one complete text.
+- When the channel was gone before it confirmed an interim message, the default agent
+  reads the draft again, or it sends the post again with the same `key`. It does so
+  before the next text. A new attempt of an item reads the interim messages of the item
+  and does not post the same text again.
 - An older agent does not send the field, and nothing changes for it. An older app
   ignores the field: the text is then an ordinary message that counts as unread. Its
   draft has no field `interim`. The default agent then does not split the draft.

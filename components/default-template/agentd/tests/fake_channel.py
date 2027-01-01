@@ -39,7 +39,9 @@ class FakeChannel:
     room; an app with no rooms has none. ``members`` are the members of each room,
     and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
     when the worker drops the item. It comes back or fails after 5 attempts. ``files``
-    has the attached files. ``older``: an app that does not know ``interim``."""
+    has the attached files. ``older``: an app that does not know ``interim``.
+    ``remarks``: ``lost`` takes an interim message and is gone before it answers, and
+    ``refused`` takes none."""
 
     facts: dict[str, Any] = field(
         default_factory=lambda: {
@@ -54,6 +56,7 @@ class FakeChannel:
     results: dict[str, Any] = field(default_factory=dict)
     refuse: dict[str, tuple[int, str]] = field(default_factory=dict)
     older: bool = False
+    remarks: str = ""
     down: int = 0
     lost_acks: int = 0
     lost_posts: int = 0
@@ -168,7 +171,9 @@ class FakeChannel:
 
     # ------------------------------------------------------------ routes
 
-    def handle(self, request: httpx2.Request) -> httpx2.Response:
+    def handle(  # noqa: PLR0911 - one return for each fault
+        self, request: httpx2.Request
+    ) -> httpx2.Response:
         path = request.url.path
         body: Any = json.loads(request.content) if request.content else None
         with self._lock:
@@ -202,7 +207,14 @@ class FakeChannel:
             elif path.startswith("/rooms/"):
                 return self._room(request, path.split("/")[2], body)
             else:
+                remark = isinstance(body, dict) and body.get("interim")
+                if remark and self.remarks == "refused":
+                    return _error(429, "rate_limited")
                 answer = self._route(request.method, path, body)
+                if remark and self.remarks == "lost":
+                    self.remarks, self.down = "", 1000
+                    msg = "the response got lost"
+                    raise httpx2.ReadError(msg, request=request)
                 posted = (request.method, path) == ("POST", "/messages")
                 if (
                     self.lost_posts

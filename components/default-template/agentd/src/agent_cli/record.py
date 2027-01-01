@@ -7,7 +7,8 @@ An **event** is one JSON object with a ``type``. The same events go into
 - ``message``: a text of the model;
 - ``tool_call`` and ``tool_result``: with the same ``id``. A large result has its
   first and its last part and the ``path`` of the file with all of it;
-- ``turn_finished``: the answer, its ``destination``, the tokens and the cost;
+- ``turn_finished``: the answer, its ``destination``, the tokens and the cost. The
+  answer is the whole text of the turn, also when the chat has it in more messages;
 - ``turn_failed``: the reason, and the same numbers. ``answer`` is the text that the
   destination got.
 
@@ -218,7 +219,7 @@ def end_event(result: Delivery) -> dict[str, Any]:
         "turn": result.turn,
         "at": _now(),
         **({"reason": result.reason} if failed else {}),
-        "answer": result.text,
+        "answer": result.whole,
         "destination": None if nowhere else result.place,
         "delivery": result.id,
         "delivered": not nowhere,

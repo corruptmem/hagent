@@ -815,7 +815,7 @@ class Turns:
             if open_turn(history) == found.turn:
                 history = after_cut(history, text)
             else:
-                history = after_failure([*history, about], text)
+                history = after_failure([*history, about], found.whole or text)
             await self._write_history(history, "")
         found.state = READY
         await asyncio.to_thread(self._deliveries.save, found)
@@ -915,6 +915,8 @@ class Turns:
             reason=ending.reason,
             usage=record.used.data(),
             count=item.count,
+            said=answer.said,
+            before=answer.before,
         )
         await self._keep(result)
         if ending.messages is not None:

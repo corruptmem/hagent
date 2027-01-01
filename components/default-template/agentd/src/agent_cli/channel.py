@@ -332,7 +332,11 @@ class Channel:
                 "started_by": started_by,
             }
         )
-        return Draft(found.id, self, "interim" in found.raw)
+        return self.draft_of(found)
+
+    def draft_of(self, message: Message) -> Draft:
+        """The draft that ``message`` is."""
+        return Draft(message.id, self, "interim" in message.raw)
 
     def step(self, summary: str, *, started_by: str | None = None) -> Message:
         return self._message(
@@ -362,19 +366,20 @@ class Channel:
         """The final message of this agent that answers the inbox item
         ``item_id``. Use it before a second post: the channel can have taken
         the first one although its response got lost."""
+        for message in self.texts_after(item_id):
+            if message.raw.get("in_reply_to") == item_id and message.state == "final":
+                return message
+        return None
+
+    def texts_after(self, item_id: str) -> Iterator[Message]:
+        """Each text of this agent in the chat after the inbox item, oldest first."""
         after: str | None = item_id
         while after is not None:
             found, after = self.messages(after)
             for message in found:
                 raw = message.raw
-                if (
-                    raw.get("in_reply_to") == item_id
-                    and raw.get("role") == "agent"
-                    and raw.get("kind") == "text"
-                    and message.state == "final"
-                ):
-                    return message
-        return None
+                if raw.get("role") == "agent" and raw.get("kind") == "text":
+                    yield message
 
     def options(self) -> tuple[list[dict[str, Any]], int]:
         """The options of the message box that this agent declared, with their

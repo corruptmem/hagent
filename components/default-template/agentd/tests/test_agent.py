@@ -456,17 +456,37 @@ async def test_a_turn_with_no_text_after_a_remark_still_has_an_answer(
     assert (answer["text"], answer["in_reply_to"]) == (text, item)
 
 
-@pytest.mark.parametrize("why", ["older app", "program"])
+@pytest.mark.parametrize("why", ["older app", "program", "limit"])
 async def test_a_text_that_cannot_split_stays_in_the_answer(
     settings: Settings, why: str
 ) -> None:
-    fake = FakeChannel(older=why == "older app")
+    remarks = "refused" if why == "limit" else ""
+    fake = FakeChannel(older=why == "older app", remarks=remarks)
     cause = "outside" if why == "program" else "operator"
     item = fake.put("message", {"text": "Check."}, cause=cause)
     await _do(settings, fake, _looks(LONG, end="All good."), item)
     (answer,) = fake.posted()
     assert answer["text"] == f"{LONG.strip()}\n\nAll good."
     assert answer["in_reply_to"] == item
+
+
+@pytest.mark.parametrize("text", ["I look first.", LONG.strip()])
+async def test_an_outage_after_a_remark_loses_and_doubles_nothing(
+    settings: Settings, text: str
+) -> None:
+    """The app has the remark, and the agent cannot know it before the answer."""
+    fake = FakeChannel(remarks="lost")
+    item = fake.put("message", {"text": "Check."})
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if _returned(messages) is None:
+            return {TEXT: text, "shell": {"command": "true"}}
+        fake.down = 0
+        return "Finished."
+
+    await _do(settings, fake, script, item)
+    found = [(m["text"], m["interim"], m.get("in_reply_to")) for m in fake.posted()]
+    assert found == [(text, True, None), ("Finished.", False, item)]
 
 
 async def test_a_lost_ack_gives_no_second_answer(settings: Settings) -> None:

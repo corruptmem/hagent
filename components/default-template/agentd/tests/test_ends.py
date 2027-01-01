@@ -17,7 +17,7 @@ import pytest
 from fake_channel import FakeChannel
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo
-from test_agent import SILENT, Reply, _fast, _returned, settings
+from test_agent import LONG, SILENT, TEXT, Reply, _fast, _returned, settings
 from test_cli import Blocked, DiedError, Program, _dies, _run, program
 
 from agent_cli import app, record, worker
@@ -155,6 +155,34 @@ async def test_a_crash_never_repeats_a_finished_turn(
     session = case.argv[1]
     if case.answer and name != "invocation":
         assert _context(program, session).count(SECRET) == 1
+
+
+@pytest.mark.parametrize("remark", ["Checking.", LONG.strip()])
+async def test_a_repeated_turn_posts_only_a_new_remark(
+    program: Program, monkeypatch: pytest.MonkeyPatch, remark: str
+) -> None:
+    """The process dies in the turn. The next one finds its remarks in the chat."""
+    fake = program.fake
+    item = fake.put("message", {"text": "Hi"})
+
+    def turn(*remarks: str) -> Callable[[list[ModelMessage], AgentInfo], Reply]:
+        work: list[Reply] = [{TEXT: r, "shell": {"command": "true"}} for r in remarks]
+        replies = iter([*work, "Finished."])
+        return lambda *_: next(replies)
+
+    async def dies(*_: object, **__: object) -> None:
+        raise DiedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Turns, "_finish", dies)
+        await _dies(program, "--one", *MAIN, script=turn(remark))
+    fake.items[item]["state"] = "queued"
+    script = turn(remark, "And more.")
+    assert await program.run("--one", "--json", *MAIN, script=script) == 0
+    texts = [remark, "And more.", "Finished."]
+    assert [m["text"] for m in fake.posted()] == texts
+    # The program that reads the events gets the whole text.
+    assert program.events()[-1]["answer"] == "\n\n".join(texts)
 
 
 async def test_a_merged_item_has_new_work(program: Program, tmp_path: Path) -> None:
