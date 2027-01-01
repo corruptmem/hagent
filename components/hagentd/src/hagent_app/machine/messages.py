@@ -1271,6 +1271,12 @@ class Messages:
                 ).fetchone()
                 if count[0] >= panels.LIMITS["actions_per_minute"]:
                     raise MessageError("rate_limited", "too many panel actions")
+                # Keep every retry key until its post goes, even for repeat panels.
+                receipts = conn.execute(
+                    "SELECT COUNT(*) FROM panel_actions WHERE agent_id=?", (agent_id,)
+                ).fetchone()
+                if receipts[0] >= panels.LIMITS["receipts_per_agent"]:
+                    raise MessageError("rate_limited", "panel receipt limit reached")
                 action, values, unchecked = panels.action_for(
                     panel, body["action"], body["data_revision"]
                 )

@@ -1,0 +1,1 @@
+- Add syntax colors, copy buttons, diff lines, task checkboxes and foldouts to chat Markdown.

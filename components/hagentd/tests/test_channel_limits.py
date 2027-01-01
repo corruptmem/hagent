@@ -35,6 +35,7 @@ from test_machine_models import KEYS, URL
 from test_machine_models import Env as ModelEnv
 from test_machine_models import make_env as make_env  # noqa: PLC0414
 from test_machine_traces import export, span
+from test_panels import FORM
 
 # The bodyless paths include commands whose arguments are all in the URL.
 EMPTY = {
@@ -89,6 +90,8 @@ EMPTY = {
     "GET /messages/<id>",
     "DELETE /messages/<id>/question",
     "GET /messages/options",
+    "GET /messages/panel-catalog",
+    "DELETE /messages/<id>/panel",
     "GET /radio/scanners",
     "GET /radio/devices",
     "GET /radio/devices/<address>",
@@ -175,6 +178,12 @@ COMMANDS: dict[str, Any] = {
     "PUT /rooms/hearing": {"hears": FILL},
     "POST /messages": {"text": FILL},
     "PATCH /messages/<id>": {"append": FILL},
+    "PUT /messages/<id>/panel": {"revision": 1, "text": FILL, "panel": FORM},
+    "PATCH /messages/<id>/panel": {
+        "revision": 1,
+        "text": FILL,
+        "dataModel": {"title": "B"},
+    },
     "POST /messages/<id>/pin": {"title": FILL},
     "PUT /messages/options": {"options": _many()},
     "POST /inbox/items": {"name": "test", "text": FILL},
@@ -252,6 +261,17 @@ async def _room_path(env: Env, agent: str, route: str) -> str:
     return path.replace("<id>", ident)
 
 
+async def _message_path(env: Env, agent: str, route: str) -> str:
+    method, path = route.split()
+    if path.endswith("/panel"):
+        post = await env.post(agent, {"text": "A", "panel": FORM})
+        if method == "DELETE":
+            path += "?revision=1"
+    else:
+        post = await env.post(agent, {"text": "A", "draft": method == "PATCH"})
+    return path.replace("<id>", post["id"])
+
+
 async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]:
     path = route.split()[1]
     ident = "1" * 32
@@ -279,13 +299,7 @@ async def _prepare(env: Env, route: str, agent: str) -> tuple[str, bytes | None]
     elif route == "DELETE /notes/<target>":
         path += "?seen="
     elif path.startswith("/messages/<id>"):
-        _, post = await env.call(
-            agent,
-            "POST",
-            "/messages",
-            {"text": "A", "draft": route.startswith("PATCH")},
-        )
-        ident = post["id"]
+        path = await _message_path(env, agent, route)
     elif path.startswith("/outputs/") and (
         path.endswith(("/image", "/value", "/values"))
     ):

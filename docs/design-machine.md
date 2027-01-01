@@ -2302,7 +2302,11 @@ Bind each input to a separate absolute path. A slider takes a number.
 A picker takes a list of choice values. Use each input once, outside
 templates. Use literal button text, labels of controls, options and slider
 bounds. To change them or a default input value, replace the panel.
-A refresh changes only display data. Each context path must resolve.
+A refresh changes only display data. For each context field, use a literal,
+a direct `@path` or a direct `@call`. Do not nest bindings or calls in
+a context field. Each path must resolve. Never send the root `/`, a parent
+of an input or part of an input. Send the exact input path. Use `@index`
+only in a template.
 The catalog has no `@checks`. Use no secret data in a panel.
 
 A button press sends one `panel_action` item to the optional `inbox`
@@ -5031,7 +5035,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
 | `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
 | `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |
-| `code_chat_posts` | Text 64,000 characters or step 200 | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `code_chat_posts` | Text 64,000 characters or step 200. Optional panel with up to 128 KiB of A2UI data | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `panel_actions` | One receipt per accepted press, with a key of up to 64 characters, IDs, digest and time | 100,000 receipts, 30 new per minute | Remove with the chat post. Delete | `machine/messages.py` and `storage/migrations/20270101015531_chat_panels.sql` |
 | `machine_messages` | One post, up to 6 choices and 10 attachments | One per post | Prune with missing posts. Delete | `machine/messages.py` |
 | `machine_chat_order` | One sequence number | One per ended text or card | Prune with missing posts. Delete | `machine/chat_reads.py` |
 | `machine_chat_reads` | One read position | One per reader | Replace on read. Delete | `machine/chat_reads.py` |
