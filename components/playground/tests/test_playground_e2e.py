@@ -122,11 +122,11 @@ class World:
     def switch(self, service: str) -> None:
         self.ha(f"services/light/{service}", "POST", {"entity_id": LIGHT})
 
-    def inside(self, place: str, command: str) -> str:
+    def inside(self, place: str, command: str, seconds: int = WAIT_SECONDS) -> str:
         """The output of a command in the machine of an agent or in a container. The
         command ends there when it hangs: the time limit of pytest cannot end one in a
         thread of ``each``."""
-        limited = ("timeout", str(WAIT_SECONDS), "sh", "-c", command)
+        limited = ("timeout", str(seconds), "sh", "-c", command)
         if place in self.agents:
             return self.playground.machines.inside(place, *limited)
         return self.playground.output("exec", "-T", place, *limited)
@@ -309,8 +309,6 @@ def test_ports_that_another_program_has_are_not_free() -> None:
 
 def test_the_scripted_model_runs_a_stalled_command_again() -> None:
     """The computer of the tests can have no time for a command for some seconds."""
-    agent = play.DEFAULT_AGENT_DIR / "agentd/src/agent_cli/tools.py"
-    assert model.STALLED in agent.read_text()
     call = {"type": "function_call", "arguments": '{"command": "echo x"}'}
     ask = {"role": "user", "content": "[inbox item 1] run: echo x"}
     stalled = {"type": "function_call_output", "output": f"{model.STALLED} More."}
@@ -373,7 +371,12 @@ def world(tmp_path_factory: pytest.TempPathFactory, first_port: int) -> Iterator
         token = playground.output(
             "exec", "-T", "hagentd", "cat", "/playground/secrets/ha_token"
         )
-        yield World(playground, token.strip())
+        made = World(playground, token.strip())
+        # The tests share an agent. Together, their scripted calls cost more than the
+        # default budget of a day, and an agent with no budget does no work.
+        budgets = {"machine.daily_budget_usd": 10, "machine.agent_daily_budget_usd": 5}
+        made.app("settings", "PATCH", budgets)
+        yield made
     finally:
         finish(playground)
         images = [
@@ -436,13 +439,6 @@ def test_a_person_makes_an_agent_and_it_switches_a_light(
     page.goto(f"{world.playground.ha_url}/{LIGHT_PAGE}")
     page.get_by_text("Kitchen Lights").first.wait_for(timeout=60_000)
     shot(page, "light")
-    # The other tests use this agent too. Together, their scripted calls cost more than
-    # the default budget of a day, and an agent with no budget does no work.
-    current = world.app(f"agents/{agent}")
-    definition = current["definition"]
-    definition["budget"]["daily_usd"] = 5
-    body = {"definition": definition, "base_version": current["version"]}
-    world.app(f"agents/{agent}", "PUT", body)
 
 
 def test_the_agent_uses_the_real_client(world: World) -> None:
@@ -650,6 +646,8 @@ def test_an_agent_reads_and_changes_a_note(world: World, page: Page) -> None:
 
 def test_a_change_of_a_demo_entity_wakes_the_agent(world: World) -> None:
     """Criterion 4, the second half: the own program of the agent listens to HA."""
+    # Only a change is an event.
+    world.switch("turn_off")
     order = json.dumps({"type": "subscribe_events", "event_type": "state_changed"})
     watch = (
         f"hagent-cli ha send-commands '{order}' | while read -r line; do"
@@ -1889,6 +1887,18 @@ def _returned(world: World, agent: str, last: dict[str, Any]) -> None:
     until(lambda: world.inside(agent, look), "work after the return")
 
 
+@pytest.fixture
+def no_maintenance(world: World) -> Iterator[None]:
+    """A failed test leaves no planned stop: in the maintenance mode, no agent runs."""
+    yield
+    host = "python -m hagent_app.maintenance"
+    world.inside("hagentd", f"{host} cancel; {host} end; true")
+    for agent in world.agents:
+        route = f"agents/{agent}/machine/state"
+        until(lambda: world.app(route)["state"] == "running", "machine")  # noqa: B023
+
+
+@pytest.mark.usefixtures("no_maintenance")
 def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> None:
     """TASK-288, the whole round: notice, ready, maintenance, restart of the app, end,
     and an item with the length."""
@@ -1914,7 +1924,7 @@ def test_a_planned_stop_with_a_restart_of_the_app(world: World, page: Page) -> N
     shot(page, "maintenance-planned")
 
     # Each agent says "ready", so the mode comes before the time of 300 s is over.
-    reached = json.loads(world.inside("hagentd", f"{host} wait --timeout 120"))
+    reached = json.loads(world.inside("hagentd", f"{host} wait --timeout 120", 130))
     assert reached["state"] == "maintenance"
     notes = {a["agent_id"]: a["note"] for a in reached["current"]["agents"]}
     assert notes == {first: "All is safe", second: "All is safe"}

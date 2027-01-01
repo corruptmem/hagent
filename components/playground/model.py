@@ -56,10 +56,10 @@ HELP = (
     "- `run: <command>`, for example `run: hagent-cli self get`\n\n"
     "Set a model key to talk to a real model."
 )
-# The marks of a prompt that nobody waits for (agent_cli/prompts.py). The tests of the
-# agent use the same ones.
+# The marks of a prompt that nobody waits for (agent_cli/prompts.py). Each mark of the
+# agent here stands in ``AGENT_MARKS`` too.
 QUIET = ("[Nobody waits", "[Another agent mentioned you", "[A room that you follow")
-APPROVED = "[The operator decided on your request and can wait for the result."
+APPROVED = "[The operator decided on your request and can wait for the result"
 # The computer had no time for a command (agent_cli/tools.py).
 STALLED = "The computer stalled for some seconds, so this call failed."
 MAX_STALLS = 3
@@ -77,6 +77,8 @@ _BLOCK = re.compile(r"\bblock: (\w+)")
 _IGNORE = re.compile(r"^ignore: (.+)$", re.MULTILINE)
 # Each note of the attempt has it.
 ATTEMPT = "When this happens again, this turn goes on in a new"
+# The check of the repository looks for them in the source of the default agent.
+AGENT_MARKS = (*QUIET, APPROVED, STALLED, CHECK, ATTEMPT)
 SHRINK = """# Make the context smaller
 jq '(.[:-1][].parts[] | select(.part_kind == "tool-return") | .content) = "(removed)"' \
   "$AGENTD_CONTEXT" > "$AGENTD_CONTEXT.draft" \
