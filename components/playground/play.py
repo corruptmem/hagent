@@ -394,6 +394,15 @@ def _free(port: int) -> bool:
     return True
 
 
+def sync(place: Path) -> None:
+    """The names in the folder are on the disk."""
+    number = os.open(place, os.O_RDONLY)
+    try:
+        os.fsync(number)
+    finally:
+        os.close(number)
+
+
 def run(
     command: Sequence[str],
     env: Mapping[str, str],
@@ -523,6 +532,7 @@ def play(playground: Playground, *, service: bool = False) -> None:
         if service and (change := os.environ.get(CHANGE)):
             # From now on the data of this version count, also when the update is gone.
             Path(change).unlink(missing_ok=True)
+            sync(Path(change).parent)
         print(
             f"\nThe playground is ready after {time.monotonic() - started:.0f} s:"
             f" {playground.address(playground.port)}\n\n"

@@ -83,6 +83,10 @@ def test_incus_loses_only_what_a_playground_made(
             with pytest.raises(machines.IncusError, match="has no mark"):
                 order()
     assert orders == []
+    # With no Incus program, nobody knows if the machines are gone.
+    monkeypatch.setattr(machines.shutil, "which", lambda _: None)
+    with pytest.raises(machines.IncusError, match="incus is missing"):
+        incus.stop()
 
 
 # ------------------------------------------------------ the scripted model

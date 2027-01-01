@@ -43,6 +43,7 @@ from play import (
     SUDO,
     PlaygroundError,
     read_models,
+    sync,
 )
 
 # This program reads the branches of this repository and of its remote ``origin``.
@@ -126,15 +127,6 @@ def write(file: Path, text: str) -> None:
         os.fsync(opened.fileno())
     part.rename(file)
     sync(file.parent)
-
-
-def sync(place: Path) -> None:
-    """The names in the folder are on the disk."""
-    number = os.open(place, os.O_RDONLY)
-    try:
-        os.fsync(number)
-    finally:
-        os.close(number)
 
 
 # ------------------------------------------------------------------ the commit
@@ -618,11 +610,11 @@ def change(service: Service, old: str | None, commit: str, *, fresh: bool) -> No
             run(service.play(old, "stop"), service.environment(old))
         else:
             service.step(commit, "save")
+            service.begin(replace(work, phase=START))
             work = replace(work, phase=START)
-            service.begin(work)
         service.write_unit(service.unit_text(commit))
         service.start()
-    except (ServiceError, KeyboardInterrupt) as err:
+    except (ServiceError, OSError, KeyboardInterrupt) as err:
         show_journal(service)
         problem = str(err) or "a person stopped the update"
         try:
@@ -645,11 +637,16 @@ def roll_back(service: Service, work: Change) -> None:
     """The version from before runs again."""
     try:
         systemctl("stop", service.unit.name)
-        # The new version can have ended the change already (``play.py``).
-        service.begin(work)
-        recover(service)
+        if work.phase != EMPTY and service.unit.read_text() == work.unit:
+            # The new version never ran, so the data are whole. The disk can be full:
+            # write nothing.
+            service.end_change()
+        else:
+            # The new version can have ended the change already (``play.py``).
+            service.begin(work)
+            recover(service)
         service.start()
-    except ServiceError as err:
+    except (ServiceError, OSError) as err:
         # Each start goes on with this work.
         with contextlib.suppress(ServiceError):
             systemctl("start", "--no-block", service.unit.name)
@@ -671,10 +668,11 @@ def recover(service: Service) -> None:
         raise ServiceError(msg)
     if work.phase == EMPTY:
         run(service.play(work.commit, "stop"), service.environment(work.commit))
+        service.write_unit(work.unit)
     elif work.phase != SAVE:
         service.begin(replace(work, phase=RESTORE))
         service.step(work.commit, "restore")
-    service.write_unit(work.unit)
+        service.write_unit(work.unit)
     service.end_change()
 
 

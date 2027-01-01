@@ -20,6 +20,7 @@ save)
     cp -a /now/. /before/
     sync
     touch /before/whole
+    sync
     ;;
 restore)
     [ -e /before/whole ] || { echo "there is no whole copy of the data" >&2; exit 1; }

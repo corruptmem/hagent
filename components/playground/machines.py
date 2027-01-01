@@ -291,7 +291,8 @@ class Machines:
         """Delete the project with all that is in it, and its certificate. It also
         works after a start that something killed."""
         if shutil.which("incus") is None:
-            return
+            msg = f"incus is missing, so machines of {self.project} can still be there"
+            raise IncusError(msg)
         self.lock_out()
         end = time.monotonic() + CLEAN_SECONDS
         while self.project in self.projects():

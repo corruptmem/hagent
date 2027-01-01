@@ -7,6 +7,7 @@ the place of systemctl, tailscale and docker, so no test changes this computer.
 
 from __future__ import annotations
 
+import errno
 import json
 import subprocess
 import sys
@@ -350,6 +351,33 @@ def test_work_that_something_stopped_comes_to_an_end(
     faults.write_text("")
     assert steps("remove") == ("", ["stop"])
     assert not (computer.home / f"data/{NAME}").exists()
+
+
+def test_a_full_disk_before_the_new_version_starts_the_old_one_again(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-308: the new version never ran, so the data are whole. The way back writes
+    nothing."""
+    assert order(monkeypatch, "install") is None
+    computer.branch("other", "other")
+    write = service.write
+    full: list[Path] = []
+
+    def no_space(file: Path, text: str) -> None:
+        if full or '"start"' in text:
+            full.append(file)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(file, text)
+
+    monkeypatch.setattr(service, "write", no_space)
+    problem = str(order(monkeypatch, "update", "other"))
+    assert "No space left" in problem
+    assert "The old version is active" in problem
+    change = computer.home / f"data/{NAME}/change.json"
+    assert full == [change]
+    assert not change.exists()
+    assert computer.calls("systemctl")[-1][1] == "restart"
+    assert f"/versions/{computer.first}/" in computer.unit
 
 
 def test_the_service_only_names_the_file_with_the_keys(
