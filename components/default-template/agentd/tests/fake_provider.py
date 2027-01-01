@@ -187,8 +187,8 @@ class Provider:
                 case kind:
                     assert kind in (None, "message")
                     assert item["role"] in {"user", "assistant", "system", "developer"}
-                    text = re.search(r"Done (\d+)", str(item["content"]))
-                    if text and self.seen[int(text[1]) - 1][0] == RESPONSES:
+                    own = re.search(r"Done (\d+)", str(item["content"]))
+                    if own and self.seen[int(own[1]) - 1][0] == RESPONSES:
                         # OpenAI wants the label of its own text back.
                         assert item["phase"] == "final_answer"
         assert not calls
