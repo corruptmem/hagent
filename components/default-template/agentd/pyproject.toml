@@ -11,7 +11,8 @@ dependencies = [
     "openai==3.66.0",
     "anthropic==2.18.0",
     "httpx2==2.18.1",
-    "pydantic-ai-harness[skills]==0.80.0",
+    "pydantic-ai-harness==0.80.0",
+    "pyyaml==6.0.4",
     "opentelemetry-sdk==1.46.1",
     "opentelemetry-exporter-otlp-proto-http==1.46.1",
 ]

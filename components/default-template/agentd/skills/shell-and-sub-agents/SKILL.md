@@ -2,7 +2,7 @@
 name: shell-and-sub-agents
 description: >-
   How to work well with the shell and its programs (rg, sed, jq, git, tmux), wait for long
-  commands without a loop, and give work to sub-agents. Load it before a task with many
+  commands without a loop, and give work to sub-agents. Read it before a task with many
   files or large outputs, a program that needs a terminal, a command that runs for more
   than some minutes, or work that you want to split or give to a sub-agent, Codex, Claude
   Code or pi.
