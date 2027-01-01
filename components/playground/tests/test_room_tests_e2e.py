@@ -6,6 +6,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from room_tests import cast
@@ -60,6 +62,8 @@ TALKS = (
 )
 
 
+# It also builds the images and starts a playground. Each wait has a limit of its own.
+@pytest.mark.timeout(900)
 def test_the_talks_have_each_outcome_and_the_cost_limit_stops_the_calls() -> None:
     options = parse(["--fake"])
     results: list[Result] = []

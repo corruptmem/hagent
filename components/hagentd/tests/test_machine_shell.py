@@ -115,7 +115,10 @@ def _create_body(shell: Shell, agent_id: str = "a1") -> dict[str, Any]:
     ("change", "match"),
     [
         (lambda b: b["config"].update({"security.privileged": "true"}), "allowlist"),
-        (lambda b: b["config"].update({"security.nesting": "true"}), "allowlist"),
+        (
+            lambda b: b["config"].update({"security.nesting": "true"}),
+            "security.nesting",
+        ),
         (lambda b: b["config"].update({"raw.idmap": "both 0 0"}), "allowlist"),
         (lambda b: b["config"].update({"raw.apparmor": "x"}), "allowlist"),
         (lambda b: b["config"].update({"raw.seccomp": "x"}), "raw.seccomp"),

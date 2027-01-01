@@ -7,11 +7,12 @@ the place of systemctl, tailscale and docker, so no test changes this computer.
 
 from __future__ import annotations
 
+import errno
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,16 +24,20 @@ service = load("service")
 HOST = "box.example.ts.net"
 NAME = "hagent-playground-service"
 KEY = "sk-canary-of-the-service-test"
+PLAY_FILE = "components/playground/play.py"
 MODELS = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna")
 PLAY = """\
 import json, os, pathlib, sys
 order = sys.argv[1]
 if "--help" in sys.argv:
-    sys.exit(0 if "serve" in {orders} else 2)
+    sys.exit(0 if order in {orders} else 2)
 seen = {{k: v for k, v in os.environ.items() if k.startswith(("HAGENT_", "COMPOSE_"))}}
 with open({log!r}, "a") as log:
-    log.write(json.dumps([order, {text!r}, seen]) + "\\n")
-sys.exit({text!r} == "no build" and order == "build")
+    log.write(json.dumps([" ".join(sys.argv[1:]), {text!r}, seen]) + "\\n")
+faults = pathlib.Path({log!r}).with_name("faults")
+bad = faults.read_text().split() if faults.exists() else []
+known = [["no build", "build"], ["older", "check"]]
+sys.exit([{text!r}, sys.argv[-1]] in known or sys.argv[-1] in bad)
 """
 FAKE = """\
 #!{python}
@@ -68,7 +73,7 @@ elif name == "loginctl":
 elif name == "systemctl" and "restart" in args:
     unit = (home / "config/systemd/user" / args[-1]).read_text()
     version = next(w for w in unit.split('"') if "/versions/" in w)
-    sys.exit("'no start'" in pathlib.Path(version).read_text())
+    sys.exit("'no start'" in pathlib.Path(version).with_name("play.py").read_text())
 elif name == "systemctl" and "show" in args:
     print("the model of this start")
 elif name == "systemctl" and "is-active" in args:
@@ -109,7 +114,7 @@ class Computer:
         )
         return done.stdout.strip()
 
-    def commit(self, text: str, orders: tuple[str, ...] = ("serve",)) -> str:
+    def commit(self, text: str, orders: tuple[str, ...] = ("serve", "data")) -> str:
         file = self.clone / service.PLAY
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(PLAY.format(text=text, log=str(self.log), orders=orders))
@@ -236,6 +241,145 @@ def test_the_life_of_the_service(
     assert "stop" in [json.loads(x)[0] for x in computer.log.read_text().splitlines()]
 
 
+def test_an_update_keeps_the_data_or_changes_nothing(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-308: as an update of a real installation."""
+
+    def update(*args: str) -> tuple[str, list[list[str]]]:
+        """The problem, and each step with the version that did it."""
+        computer.log.write_text("")
+        problem = str(order(monkeypatch, "update", *args) or "")
+        lines = map(json.loads, computer.log.read_text().splitlines())
+        return problem, [[step, text] for step, text, _ in lines]
+
+    assert order(monkeypatch, "install") is None
+    good = computer.branch("good", "good")
+    assert update("good") == (
+        "",
+        [[s, "good"] for s in ("build", "data check", "data save", "data forget")],
+    )
+    # Its database is older than the data: the version that runs does not even stop.
+    computer.branch("older", "older")
+    stops = len([c for c in computer.calls("systemctl") if "stop" in c])
+    problem, steps = update("older")
+    assert "cannot use the data" in problem
+    assert steps == [["build", "older"], ["data check", "older"]]
+    assert len([c for c in computer.calls("systemctl") if "stop" in c]) == stops
+    # It does not start: the version from before gets its data back.
+    computer.branch("bad", "no start")
+    problem, steps = update("bad")
+    assert "with its data from before the update" in problem
+    assert [s for s, _ in steps[2:]] == ["data save", "data restore"]
+    assert f"/versions/{good}/" in computer.unit
+    # An empty one only when the person says so.
+    computer.branch("next", "next")
+    assert update("next", "--fresh") == ("", [["build", "next"], ["stop", "good"]])
+    # The service from before TASK-308 cannot keep its data.
+    monkeypatch.setattr(service.Service, "keeps", lambda _, commit: commit == good)
+    problem, steps = update("good")
+    assert "--fresh" in problem
+    assert steps == []
+
+
+def test_work_that_something_stopped_comes_to_an_end(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-308: a power cut, a full disk or a fault of Incus in an update or a removal.
+    No version starts with half of the data, and nothing stays after a removal."""
+    faults = computer.home / "faults"
+    started: list[str] = []
+    monkeypatch.setattr(
+        service.os, "execve", lambda _, command, __: started.append(command[1])
+    )
+
+    def steps(*args: str) -> tuple[str, list[str]]:
+        computer.log.write_text("")
+        problem = str(order(monkeypatch, *args) or "")
+        lines = map(json.loads, computer.log.read_text().splitlines())
+        return problem, [step for step, *_ in lines]
+
+    def restarts() -> int:
+        return len([c for c in computer.calls("systemctl") if "restart" in c])
+
+    assert order(monkeypatch, "install") is None
+    first, other = computer.first, computer.branch("other", "other")
+    computer.branch("bad", "no start")
+    change = computer.home / f"data/{NAME}/change.json"
+
+    # The copy fails: the old version, which has its data, starts again.
+    faults.write_text("save")
+    before = restarts()
+    problem, _ = steps("update", "other")
+    assert "The old version is active" in problem
+    assert restarts() == before + 1
+    assert f"/versions/{first}/" in computer.unit
+    assert not change.exists()
+    # The same version needs no copy, and it starts again with new settings.
+    assert steps("update") == ("", ["build", "data check"])
+
+    # The restore fails too: each start tries it again before a version runs.
+    faults.write_text("restore")
+    problem, _ = steps("update", "bad")
+    assert "not back yet" in problem
+    assert "data restore" in steps("serve")[1]
+    assert started == []
+    faults.write_text("")
+    assert steps("serve") == ("", ["data restore"])
+    assert started == [str(computer.home / f"data/{NAME}/versions/{first}/{PLAY_FILE}")]
+    assert f"/versions/{first}/" in computer.unit
+    assert steps("serve") == ("", [])
+
+    # The update is gone before the restore. The next one first takes it back.
+    def gone(*_: object) -> None:
+        raise SystemExit(9)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.Service, "wait_for_answer", gone)
+        steps("update", "other")
+    assert f"/versions/{other}/" in computer.unit
+    assert json.loads(change.read_text())["phase"] == service.START
+    _, done = steps("update", "other")
+    assert done == ["data restore", "build", "data check", "data save", "data forget"]
+    assert not change.exists()
+
+    # A removal that failed: the next one does the same work, and no version starts.
+    faults.write_text("stop")
+    assert "failed" in steps("remove")[0]
+    assert "run remove again" in steps("serve")[0]
+    assert "run remove again" in steps("update")[0]
+    faults.write_text("")
+    assert steps("remove") == ("", ["stop"])
+    assert not (computer.home / f"data/{NAME}").exists()
+
+
+def test_a_full_disk_before_the_new_version_starts_the_old_one_again(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-308: the new version never ran, so the data are whole. The way back writes
+    nothing."""
+    assert order(monkeypatch, "install") is None
+    computer.branch("other", "other")
+    write = service.write
+    full: list[Path] = []
+
+    def no_space(file: Path, text: str) -> None:
+        if full or '"start"' in text:
+            full.append(file)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(file, text)
+
+    monkeypatch.setattr(service, "write", no_space)
+    problem = str(order(monkeypatch, "update", "other"))
+    assert "No space left" in problem
+    assert "The old version is active" in problem
+    change = computer.home / f"data/{NAME}/change.json"
+    assert full == [change]
+    assert not change.exists()
+    assert computer.calls("systemctl")[-1][1] == "restart"
+    assert f"/versions/{computer.first}/" in computer.unit
+
+
 def test_the_service_only_names_the_file_with_the_keys(
     computer: Computer,
     monkeypatch: pytest.MonkeyPatch,
@@ -247,12 +391,15 @@ def test_the_service_only_names_the_file_with_the_keys(
     file.chmod(0)
     order(monkeypatch, "install")
     assert KEY not in computer.unit
-    assert f'Environment="{play.KEY_FILE}={file}"' in computer.unit
-    (unset,) = re.findall("^UnsetEnvironment=(.*)$", computer.unit, re.MULTILINE)
-    assert set(unset.split()) == {*play.KEYS, "HAGENT_AGENT_DIR"}
-    # The build gets the settings of the service and not the ones of the person.
+    # The build and the start get the settings of the service and not the ones of the
+    # person.
     ((name, _, env),) = map(json.loads, computer.log.read_text().splitlines())
     assert name == "build"
+    starts: list[dict[str, str]] = []
+    monkeypatch.setattr(service.os, "execve", lambda *args: starts.append(args[2]))
+    order(monkeypatch, "serve")
+    given = ("HAGENT_", "COMPOSE_")
+    assert env == {k: v for k, v in starts[0].items() if k.startswith(given)}
     assert env == {
         "HAGENT_PLAYGROUND_HOST": HOST,
         "HAGENT_PLAYGROUND_SUDO": "0",
@@ -263,6 +410,7 @@ def test_the_service_only_names_the_file_with_the_keys(
         "HAGENT_PLAYGROUND_CALLS_PORT": "8502",
         "HAGENT_PLAYGROUND_PAGE_PORT": "8510",
         play.KEY_FILE: str(file),
+        play.CHANGE: str(computer.home / f"data/{NAME}/change.json"),
         play.MODELS: " ".join(MODELS),
     }
     assert order(monkeypatch, "remove") is None
@@ -337,6 +485,10 @@ def test_only_the_start_of_the_containers_gets_the_keys(
     monkeypatch.delenv(play.SUDO, raising=False)
     monkeypatch.delenv(play.KEY_FILE, raising=False)
     monkeypatch.setenv("HAGENT_OPENAI_API_KEY", KEY)
+    # No test uses the Incus or the Docker of this computer.
+    machines = SimpleNamespace(start=lambda _: ("certificate", 1), stop=lambda: None)
+    monkeypatch.setattr(play, "Machines", lambda *_, **__: machines)
+    monkeypatch.setattr(play.Playground, "give_image", lambda _: None)
     playground = play.configured()
     assert not playground.scripted
     with pytest.raises(play.PlaygroundError, match="Docker ended"):

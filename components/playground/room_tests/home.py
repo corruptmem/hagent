@@ -20,7 +20,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import aiohttp
-from play import MACHINES, Playground
+from machines import IncusError
+from play import Playground
 
 HOST = "rooms.playground.invalid"
 CLI = "/hagent/bin/hagent-cli"
@@ -196,43 +197,32 @@ class Home:
         agent = str(self.app("machine/agents", "POST", body)["id"])
         route = f"agents/{agent}/machine/state"
 
-        def runs() -> bool:
-            now = self.app(route)
-            if now["failed"]:
-                # The machine of a deleted agent is free only after some seconds.
-                with contextlib.suppress(RefusedError):
-                    self.app(route, "POST", {"action": "start"})
-            return bool(now["state"] == "running")
-
-        until(runs, f"machine of {name} that runs")
+        until(
+            lambda: self.app(route)["state"] == "running",
+            f"machine of {name} that runs",
+        )
         return agent
 
     def delete_agent(self, agent: str) -> None:
         self.app(f"agents/{agent}", "DELETE")
 
     def played_agent(self, name: str) -> str:
-        """Make an agent that only the script moves: its machine is stopped. The result
-        is its ID."""
+        """Make an agent that only the script moves: its machine runs, but the program
+        of the agent is off. The result is its ID."""
         agent = self.new_agent(name, "The script of the room tests plays you.", {})
-        slot = until(lambda: self._slot(agent), f"machine of {name}")
-        route = f"agents/{agent}/machine/state"
-        self.app(route, "POST", {"action": "stop"})
-        until(lambda: self.app(route)["state"] == "stopped", f"stop of {name}")
-        self._played[agent] = slot
+        # The machine can still boot, and then it starts the agent after this order.
+        ready = ("systemctl", "is-system-running", "--wait")
+        with contextlib.suppress(IncusError):  # also for a machine that is degraded
+            self.playground.machines.inside(agent, *ready)
+        off = ("systemctl", "disable", "--quiet", "--now", "agentd")
+        self.playground.machines.inside(agent, *off)
         # The members of a room see who hears it.
         self.play(agent, "room", "hearing", "on")
         return agent
 
-    def _slot(self, agent: str) -> str | None:
-        for slot in MACHINES:
-            script = f"{CLI} self get --json 2>/dev/null || true"
-            if agent in self.playground.output("exec", "-T", slot, "sh", "-c", script):
-                return slot
-        return None
-
     def play(self, agent: str, *words: str) -> str:
         """Run hagent-cli in the name of a played agent."""
-        return self.playground.output("exec", "-T", self._played[agent], CLI, *words)
+        return self.playground.machines.inside(agent, CLI, *words)
 
     # --------------------------------------------------- the connected program
 
