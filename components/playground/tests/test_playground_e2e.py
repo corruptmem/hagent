@@ -1326,8 +1326,8 @@ def test_another_computer_uses_https_and_the_name(world: World, page: Page) -> N
         assert f"wss://{HOST}:{port}{path}" in sockets
 
 
-# What ``McpAppView.tsx`` does with the view of an agent. No screen shows this component
-# yet, so the test puts the frame in the page of the UI itself.
+# What ``McpAppView.tsx`` does with the view of an agent. No machine of this test has an
+# MCP server, so the test puts the frame in the page of the UI itself.
 SHOW_VIEW = """async ([agent, html]) => {
   const answer = await fetch(`/api/agents/${agent}/machine/view`);
   const view = await answer.json();

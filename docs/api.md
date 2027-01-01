@@ -2683,16 +2683,22 @@ for an agent from before TASK-297.1. 404 `agent_not_found` for an agent of anoth
 
 ### Views of a machine agent
 
-> No message can carry a view now. The operator decided on 2026-12-25 to keep
-> these routes and the `mcp` port mode (`design-machine.md` sections 9 and 17).
-
-MCP Apps views of a machine agent (TASK-210.5, design-machine section
-9). A view is HTML from the `mcp` port of the agent. The UI shows it in
+A chat message can carry an MCP Apps view (TASK-317, design-machine sections
+5.7.2 and 9.1). A view is HTML from the `mcp` port of the agent. The UI shows it in
 a double frame on the sandbox origin of the agent: a listener port of its
 own (the machine settings `origin_port_first` to `origin_port_last`,
 default 18000 to 18999). The outer frame is the sandbox proxy page. The
 inner frame holds the view with `sandbox="allow-scripts"` and a
 Content-Security-Policy that allows no network request.
+
+A message with a view has the field `view` in the chat:
+
+```json
+{"port": "views", "tool": "graph", "uri": "ui://views/graph", "height": 360,
+ "sender": "<name of the agent>"}
+```
+
+`tool` is null for a view with no tool.
 
 `GET api/agents/{id}/machine/view`
 
@@ -2706,19 +2712,40 @@ request. 404 `not_found` for an agent of another harness. 503
 `harness_unavailable` while the machine harness does not run. 503
 `origin_unavailable` when each port of the range is in use.
 
-`POST api/agents/{id}/machine/mcp`
+`GET api/agents/{id}/machine/messages/{message_id}/view`
+
+```json
+{"html": "<!doctype html>...", "tool": "graph", "input": {"points": []},
+ "result": {"content": [], "structuredContent": {"points": []}}}
+```
+
+`html` is the present page of the machine. `input` and `result` are from the
+time of the message. `tool` and `result` are null for a view with no tool.
+
+`POST api/agents/{id}/machine/messages/{message_id}/view-call`
 
 ```json
 {"method": "tools/call", "params": {"name": "refresh", "arguments": {}}}
 ```
 
-Sends one MCP request of a view to the `mcp` port of the agent, and
-returns `{"result": <the JSON-RPC result>}`. `method` is `tools/call` or
-`resources/read`; other methods give 400 `bad_request`. The audit log
-records each request (tool `view.<method>`, level `view`, origin
-`machine`). 503 `machine_busy`: the agent has no `mcp` port, or 8 requests
-to it are open. 502 `agent_error`: the port gave an error, or its answer is
-past a limit (8 MiB, 100,000 JSON values, 100 levels, 10,000 SSE events).
+Sends one MCP request of the view to the `mcp` port of the agent of the message,
+and returns `{"result": <the JSON-RPC result>}`. `method` is `tools/call` or
+`resources/read`. The audit log records each request (tool `view.<method>`, or
+`view.other` for another method, level `view`, origin `machine`).
+
+Both routes have these errors:
+
+| Status | Code | Reason |
+|---|---|---|
+| 400 | `bad_request` | The request is not valid, or the page contains `srcdoc`. |
+| 403 | `forbidden` | The view cannot call this tool. |
+| 404 | `not_found` | This agent has no such message, or the message has no view. |
+| 409 | `agent_off`, `machine_off`, `port_gone`, `page_gone` | The view cannot show now. |
+| 413 | `too_large` | A page above 2 MiB, a call above 64 KiB or an answer above 1 MiB. |
+| 429 | `rate_limited` | More than 60 calls of views of this agent in one minute. |
+| 502 | `no_answer` | The server gives an error or no answer. |
+| 503 | `busy` | 8 requests to the port are open. |
+| 503 | `harness_unavailable`, `audit_unavailable` | The machine harness or the audit log does not run. |
 
 ### Versions of a machine agent
 

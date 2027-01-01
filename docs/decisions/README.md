@@ -52,3 +52,4 @@ An Architecture Decision Record (ADR) captures an important architecture decisio
 - [Keep the default agent with the app](2026-12-29-keep-the-default-agent-with-the-app.md) (2026-12-29)
 - [Give agents plain rights on automations](2026-12-30-give-agents-plain-rights-on-automations.md) (2026-12-30)
 - [Ask a person for each change of a config file](2026-12-31-ask-a-person-for-each-config-file-change.md) (2026-12-31)
+- [Show views of agents in chat messages](2027-01-01-show-views-of-agents-in-chat-messages.md) (2027-01-01)
