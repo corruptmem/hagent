@@ -213,6 +213,12 @@ async def test_the_list_holds_no_secret(box: Box) -> None:
     assert "sk-" not in found
     assert len(found) <= MAX_PREVIEW
     assert preview("a \n\t b", []) == "a b"
+    # A draft that the app closed in the middle of one.
+    await box.env.post(agent.id, {"text": f"Key: {SECRET[:12]}", "draft": True})
+    messages = box.env.machine.messages
+    assert messages is not None
+    await messages.cut_drafts(agent.id)
+    assert (await box.chats())[agent.id]["newest"]["text"] == "Key:"
 
 
 def _message(conn: sqlite3.Connection, ident: str, **change: str) -> None:

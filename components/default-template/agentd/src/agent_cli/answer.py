@@ -4,10 +4,10 @@ In the chat, a text before a tool call is no answer. It becomes an **interim mes
 of its own before the step of the call (``Answer.split``), so the chat shows the work in
 its order. The text after the last call is the answer.
 
-A short answer goes out at once. A long answer goes out as a draft that
-grows, at most once each second. The final message has ``in_reply_to``, so
-the app takes it as the reply of the chat invocation. So the
-agent posts it before it acks the item.
+Each text goes out as a draft from its first words, and the chat shows each new part
+(TASK-310). With an older app, only a long text does, at most once each second. The
+final message has ``in_reply_to``, so the app takes it as the reply of the chat
+invocation. So the agent posts it before it acks the item.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterable, Callable, Sequence
+from functools import partial
 
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -32,6 +33,7 @@ from agent_cli.channel import (
     ChannelUnavailableError,
     Draft,
     Item,
+    Message,
 )
 from agent_cli.delivery import Delivery, Remark
 from agent_cli.journal import log_cause
@@ -43,8 +45,11 @@ MAX_TEXT = 64_000
 MAX_ROOM_TEXT = 8_000
 CUT = "\n\n[The agent cut this answer: it is too long for one message.]"
 NO_FILES = "[The files of this answer are gone. Ask for them again.]"
-# The length at which an answer becomes a draft, and the time between two
-# changes of a draft.
+# The time between two new parts of a draft, and the wait after a refusal.
+LIVE_SECONDS = 0.15
+REFUSED_SECONDS = 5.0
+# With an older app, each change of a draft writes its database. So a text becomes a
+# draft only at this length, and it changes only this often.
 DRAFT_FROM = 400
 DRAFT_SECONDS = 1.0
 # The waits of a call that must arrive, for example while the app restarts.
@@ -74,6 +79,15 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - len(CUT)] + CUT
 
 
+def _new_key() -> str:
+    return f"text:{uuid.uuid4().hex}"
+
+
+def _keys(key: str) -> tuple[str, str]:
+    """The key of a text, and the one for the case that the app closed its draft."""
+    return key, f"{key}:again"
+
+
 class Answer:
     """The answer to the item ``item_id``: the text that ends its turn.
     ``again`` is true when an earlier attempt can have posted the answer."""
@@ -95,18 +109,24 @@ class Answer:
         # True when the chat can hold the final answer already.
         self._unsure = again
         self._splits = splits
+        # The key of the text that the model writes now. Its draft and its final post
+        # have the same one, so the app never makes two messages of one text.
+        self._key = _new_key()
         # The interim messages of this turn, and the ones of them that can still be on
         # their way: the channel was gone before it confirmed them.
         self._said: list[str] = []
         self._open: list[Remark] = []
         # The interim messages of an earlier attempt that did not come again yet.
         self._old: list[str] = []
-        self._recalled = not (splits and again)
+        self._recalled = not again
         # One text for each text part since the last interim message. The answer joins
         # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
         self._draft: Draft | None = None
-        self._last = 0.0
+        # The time of the next change of the draft, and the text that the chat shows.
+        self._next = 0.0
+        self._shown = ""
+        self._refused = False
         # The IDs of the uploaded files that the answer shows (``files.show_file``).
         self.files: list[str] = []
 
@@ -126,7 +146,12 @@ class Answer:
                 if not self._parts:
                     self._parts.append("")
                 self._parts[-1] += event.delta.content_delta
+            elif self._shown == self.text:
+                continue
             else:
+                # The text ended, for example before a long tool call. Its last part
+                # must not wait for the end of the call.
+                await self._grow(ended=True)
                 continue
             await self._grow()
 
@@ -155,12 +180,12 @@ class Answer:
         if text in self._old:
             self._old.remove(text)
         else:
-            key = f"interim:{uuid.uuid4().hex}"
-            remark = Remark(text=text, key=key, draft=draft.id if draft else "")
-            self._open.append(remark)
+            ident = draft.id if draft else ""
+            self._open.append(Remark(text=text, key=self._key, draft=ident))
             self._draft = None
+            self._key = _new_key()
         self._said.append(text)
-        self._parts, self._last = [], 0.0
+        self._parts, self._next, self._shown = [], 0.0, ""
         try:
             while self._open:
                 await self._send(self._open[0])
@@ -178,7 +203,12 @@ class Answer:
         """The texts of ``refused``. The next message has them, in the first draft."""
         for remark in refused:
             if remark["draft"] and self._draft is None:
-                self._draft = Draft(remark["draft"], self._channel, can_split=True)
+                self._draft = Draft(
+                    remark["draft"],
+                    self._channel,
+                    can_split=True,
+                    live=self._channel.live,
+                )
         return [r["text"] for r in refused]
 
     async def _send(self, remark: Remark) -> None:
@@ -189,12 +219,14 @@ class Answer:
             draft = Draft(remark["draft"], self._channel)
             if await self._finish_draft(draft, text, interim=True):
                 return
-        await must_arrive(
-            lambda: self._channel.post(
-                text, started_by=self._item, key=remark["key"], interim=True
-            ),
-            limited=False,
-        )
+        post = partial(self._channel.post, text, started_by=self._item, interim=True)
+        for key in _keys(remark["key"]):
+            found = await must_arrive(partial(post, key=key), limited=False)
+            if found.state == "draft":
+                # The post of the draft arrived, and its response did not.
+                remark["draft"] = found.id
+            if await self._is_final(found, text, interim=True):
+                return
 
     @property
     def said(self) -> str:
@@ -210,29 +242,44 @@ class Answer:
         """Make ``text`` the whole text of the answer."""
         self._parts = [text]
 
-    async def _grow(self) -> None:
-        text = self.text
+    async def _grow(self, *, ended: bool = False) -> None:
+        text, draft = self.text, self._draft
         # A text that can still become a remark of an earlier attempt waits. So does one
         # after a remark that is not there yet, for the order.
         if self._open or any(old.startswith(text) for old in self._old):
             return
-        now = time.monotonic()
-        if not DRAFT_FROM <= len(text) <= MAX_TEXT or now - self._last < DRAFT_SECONDS:
+        # The first draft of this program tells if the app is an older one.
+        live = self._channel.live if draft is None else draft.live
+        if not (1 if live else DRAFT_FROM) <= len(text) <= MAX_TEXT:
             return
-        self._last = now
+        now = time.monotonic()
+        if now < self._next and not (live and ended and not self._refused):
+            return
+        self._next = now + (LIVE_SECONDS if live else DRAFT_SECONDS)
+        self._refused = False
         try:
-            if self._draft is None:
+            if draft is None:
                 self._draft = await asyncio.to_thread(
                     self._channel.draft,
                     text,
                     in_reply_to=self._item,
                     started_by=self._item,
+                    key=self._key if live else None,
                 )
+                self._channel.live = self._draft.live
+                self._shown = self._draft.sent
             else:
-                await asyncio.to_thread(self._draft.replace, text)
+                await asyncio.to_thread(draft.grow if live else draft.replace, text)
+                self._shown = text
         except ChannelError as err:
+            if draft is None and live and err.code == "bad_request":
+                # An older app takes no key with a draft.
+                self._channel.live, self._next = False, 0.0
+                return
             # The final message holds the whole text in any case.
             log.info("the draft did not grow: %s", log_cause(err))
+            if live:
+                self._refused, self._next = True, now + REFUSED_SECONDS
 
     def whole(self, *extra: str) -> str:
         """The text of the final answer. ``extra`` goes after the text of the
@@ -248,6 +295,11 @@ class Answer:
         if not self._unsure:
             return False
         return await must_arrive(lambda: self._channel.reply_to(self._item)) is not None
+
+    @property
+    def key(self) -> str:
+        """The key of the answer. Empty: its place has no drafts."""
+        return self._key
 
     @property
     def begun(self) -> bool:
@@ -277,6 +329,8 @@ class Answer:
                     raise
                 refused.append(remark)
         text = "\n\n".join([*self._take_back(refused), result.text])
+        # An earlier attempt can have left a draft.
+        await self._recall()
         try:
             await self._put(text, result.key, result.files)
         except ChannelError as err:
@@ -287,23 +341,42 @@ class Answer:
             text = _cut(text, self.limit - len(NO_FILES) - 2)
             await self._put(f"{text}\n\n{NO_FILES}", result.key, [])
 
-    async def _put(self, text: str, key: str, files: list[str]) -> None:
+    async def _put(self, text: str, key: str, files: Sequence[str]) -> None:
         text, draft = _cut(text, self.limit), self._draft
-        if draft is None or not await self._finish_draft(draft, text, files=files):
-            await must_arrive(lambda: self._post_answer(text, key, files))
-
-    def _post_answer(self, text: str, key: str, files: list[str]) -> None:
-        # A call that failed can have arrived: its response got lost.
-        if self._unsure and self._channel.reply_to(self._item) is not None:
+        if draft and await self._finish_draft(draft, text, files=files):
             return
+        for name in _keys(key):
+            found = await must_arrive(partial(self._post_answer, text, name, files))
+            if await self._is_final(found, text, files=files):
+                return
+
+    def _post_answer(self, text: str, key: str, files: Sequence[str]) -> Message:
+        # A call that failed can have arrived: its response got lost.
+        if self._unsure and (found := self._channel.reply_to(self._item)) is not None:
+            return found
         self._unsure = True
-        self._channel.post(
+        return self._channel.post(
             text,
             in_reply_to=self._item,
             started_by=self._item,
             key=key,
             files=files,
         )
+
+    async def _is_final(
+        self,
+        found: Message,
+        text: str,
+        *,
+        interim: bool = False,
+        files: Sequence[str] = (),
+    ) -> bool:
+        """True when ``found``, the answer to a post, is final now. An earlier post can
+        have made a draft. False for a draft that the app closed."""
+        if found.state != "draft":
+            return found.state != "cut"
+        draft = Draft(found.id, self._channel)
+        return await self._finish_draft(draft, text, interim=interim, files=files)
 
     async def _finish_draft(
         self,
@@ -340,11 +413,12 @@ class RoomAnswer(Answer):
 
     def __init__(self, channel: Channel, item: Item, *, again: bool = False) -> None:
         super().__init__(channel, item.id, again=again or item.attempt > 1)
+        self._recalled, self._key = True, ""
         self._room = item.room
         self.place = f"room:{item.room}"
         self._after = int(item.data.get("message_id") or 0)
 
-    async def _grow(self) -> None:
+    async def _grow(self, *, ended: bool = False) -> None:
         """A room has no drafts."""
 
     def _there(self, result: Delivery) -> bool:
