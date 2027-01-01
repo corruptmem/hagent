@@ -1,0 +1,1 @@
+- Chat panels can show live Home Assistant values and up to seven days of history. Agents can also send line, bar and area charts. Tap a point or use the arrow keys to read its value.

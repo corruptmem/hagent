@@ -23,7 +23,7 @@ A chat message can carry one view. An agent uses the first surface of this list 
 | Surface | Use it for | What it needs |
 |---|---|---|
 | Text | An answer, a table, code, a picture | Nothing |
-| Panel (A2UI) | A form, a choice, a button, values, a simple chart | Nothing. It works when the machine is off. |
+| Panel (A2UI) | A form, a choice, a button, live values of Home Assistant, a chart of the list | Nothing. It works when the machine is off. |
 | View (MCP Apps) | One thing in the chat that a panel cannot draw and that a person moves or explores | An MCP server in the machine that runs |
 | Page (`ui` port) | A tool or dashboard that a person opens again, needs the full screen, or works on for a longer time | A web server in the machine that runs |
 

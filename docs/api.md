@@ -1534,6 +1534,58 @@ The chat gives `panel_sender` from the agent record and `panel_enabled` from
 its current state. Show the summary `text` when the page cannot draw the
 panel. The view remains available when the agent is off.
 
+`WebSocket api/agents/{id}/machine/panel-values`
+
+The page opens one socket for the visible live components in this chat.
+The same session and agent checks apply as for the chat. Send a list of
+1 to 24 references. Each list replaces the previous subscription. Close
+the socket when the last component goes out of view.
+
+```json
+[{"message":"post-0123456789abcdef0123456789abcdef","revision":1,"component":"now"}]
+```
+
+The app reads the entity ID and period from the open panel on that post.
+The first frame gives all `refs` and their `values` in the same order.
+Later frames give only the references that changed and their new values.
+Match each by message, revision and component. Keep the other values.
+The app groups state changes for up to 300 ms and graph updates for up to
+three seconds. A `null` goes through at once. Each value has one of these
+forms.
+
+- `null` clears the display. This includes a missing or changed panel, an
+  unavailable entity or HA connection, and loss of read access.
+- `EntityState` gives `name`, `unit` and `state` as strings. HA state changes
+  update the display. A timestamp sensor also gives the home time zone
+  in `zone`. The page uses UTC if it cannot use the home time zone.
+- `EntityHistory` gives `name`, `unit`, `zone` (the home time zone), `end`
+  and up to 192 `points`. Each point is a pair of time and reading.
+  Times are milliseconds since the Unix epoch. A missing or nonnumeric
+  reading makes a gap. Up to 24 hours each reading holds until the next
+  one or the end. For a dense series the app keeps the gap boundaries and
+  the lowest, highest and last readings in each time interval. Too many
+  gaps give `fragmented: true`. Above 24 hours `measure` names the hourly
+  statistic. In order of preference it is `mean`, `state`, `change` or
+  `sum`. A missing hour breaks the line. While loading or after a failure
+  the object can give `loading: true` or `unavailable: true`.
+- `{"limit":true}` means that the page has more than six graphs or that
+  the cache has no free place.
+
+The app accepts 16 sockets in total and six per agent. It refuses more
+with HTTP 429. Each page can start 12 reads per minute. All pages of one
+agent share a limit of 24 per minute. These reads use a separate counter
+from the channel. At most four reads run at once, two per agent. Pages
+share a queue and a cache of 128 results. The app refreshes graphs every
+minute for periods below 24 hours and every five minutes for longer
+periods, including 24 hours. A failed read retries after one minute.
+A graph can stay on screen for up to one minute past its refresh time.
+After that the app sends `loading: true` until it has a result. It checks
+access again on each delivery.
+
+Five seconds after the last frame the app sends an empty text frame.
+Sensor events that leave the graph unchanged do not restart this timer.
+The page clears the display after 15 seconds of silence or on disconnect.
+
 `POST api/agents/{id}/machine/messages/{message_id}/panel-action`
 
 ```json
@@ -5820,7 +5872,9 @@ has `shadow`: `true` for an old would-be write of the removed code harness.
   JSON. It keeps short scalar fields (up to 255 characters), the first 20
   IDs per target list and the total (`target_count`) as space permits.
 - `origin` is `machine` for an HA call from a machine through its channel.
-  An old row can have `code` or `null`.
+  A history read for a visible chat panel has origin `panel` and tool
+  `panel.get_history` or `panel.get_statistics`. An old row can have
+  `code` or `null`.
 - `previous` is the previous version of the item of an `admin` change.
   `previous_note` says why `previous` is empty, if it is.
 

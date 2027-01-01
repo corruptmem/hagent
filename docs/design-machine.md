@@ -2313,6 +2313,24 @@ of an input or part of an input. Send the exact input path. Use `@index`
 only in a template.
 The catalog has no `@checks`. Use no secret data in a panel.
 
+For a live value, give `EntityState` a literal `entityId`. For a graph, give
+`EntityHistory` the same field and an integer `hours` from 1 to 168.
+Use graphs for numeric entities only. Up to 24 hours a step shows the
+state until the next change. Longer periods use hourly statistics from
+the HA recorder. The recorder stores past readings. The graph names the
+measure and uses the time zone of the home. A missing reading breaks the
+line. Each page can show six history graphs at a time.
+
+The app reads the entity for a visible component of an open panel.
+It checks the current read scope of the agent before each delivery.
+The page removes the value when access ends or HA disconnects. Live
+values stay out of the panel data model, actions and notices.
+
+Use `LineChart`, `BarChart` or `AreaChart` for a series of numbers. Set
+`points` to numbers or to objects with `label` and `value`. A null value
+makes a gap. Set `unit` for the whole series. An optional `target` draws
+a dashed reference line.
+
 A button press sends one `panel_action` item to the optional `inbox`
 (default `default`). Its data holds `message_id`, `revision`, `data_revision`,
 `user_id`, `user_name`, `context_untrusted: true` and `action` with
