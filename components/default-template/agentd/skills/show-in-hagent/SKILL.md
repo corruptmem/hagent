@@ -2,7 +2,7 @@
 name: show-in-hagent
 description: >-
   What the operator can see of you in hagent and in Home Assistant, and which way fits:
-  text, a picture, a file, a question, a pin, a page, a control or an entity. Load it
+  text, a picture, a file, a question, a pin, a page, a control or an entity. Read it
   before you show a picture, a chart, a table, a form, a dashboard or something
   interactive, when the operator asks what you can show, and before you say that hagent
   cannot show a thing. It also covers A2UI and MCP Apps.

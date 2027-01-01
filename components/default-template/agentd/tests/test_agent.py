@@ -2132,7 +2132,9 @@ async def test_a_history_with_a_loaded_skill_goes_on(settings: Settings) -> None
     model = await _do(settings, fake, lambda *_: "Hello.", *items)
     assert len(model.seen) == 2
     assert "Use the pump." in str(model.seen[1])
-    assert sorted(t.name for t in model.info[1].function_tools) == CHAT_TOOLS[:2]
+    assert sorted(t.name for t in model.info[1].function_tools) == sorted(
+        CHAT_TOOLS[:3]
+    )
     # The list of the skills is in the prompt cache.
     assert model.info[0].instructions == model.info[1].instructions
 
