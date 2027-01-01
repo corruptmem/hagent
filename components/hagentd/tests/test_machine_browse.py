@@ -203,6 +203,7 @@ class Disk:
                 target = self.get(path, follow=False).target
                 return 104, struct.pack(">I", 1) + _s(target) * 2 + struct.pack(">I", 0)
             case 11:
+                self.get(path, follow=True)  # OPENDIR fails for a missing directory.
                 self.open_dirs += 1
                 handles[handle] = iter(self._children(path))
                 return 102, _s(handle)

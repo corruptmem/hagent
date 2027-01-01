@@ -1,5 +1,5 @@
 /**
- * The state of the machine (TASK-210.25): on or off, the gauges, the ports, the
+ * The state of the machine (TASK-210.25): on or off, the gauges, the ports,
  * the processes and the last changes. The panel reads the app each
  * 2 s while it is open and the page is visible. All open panels of an agent
  * share one read of Incus.
@@ -18,6 +18,7 @@ import {
   type MachineAction,
   type MachineGauge,
   type MachinePort,
+  type ProcessGroup,
   type MachineRunState,
   type MachineState,
 } from "../../../api/machineState";
@@ -26,11 +27,9 @@ import { agentQuery } from "../../../api/queries";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Loading } from "../../../components/ui";
-import {
-  DefinitionRows,
-  OnOff,
-} from "../../../screens/definition/DefinitionView";
-import { useHarness } from "../../descriptors";
+import { OnOff } from "../../../screens/definition/DefinitionView";
+import { useMachineNav } from "../nav";
+import { ProcessEntry } from "./ProcessEntry";
 import { formatCpus, formatPercent, formatSince, formatSize } from "../amounts";
 import { MachineProblems } from "../MachineProblems";
 import { StateRecords } from "../StateRecords";
@@ -85,7 +84,7 @@ const CHANGES = 5;
 
 export default function StatusPanel({ agentId }: PanelProps) {
   const agent = useQuery(agentQuery(agentId));
-  const harness = useHarness(agent.data?.definition.kind);
+  const nav = useMachineNav();
   const state = useQuery(machineStateQuery(agentId));
   return (
     <div className="machine-status">
@@ -95,6 +94,7 @@ export default function StatusPanel({ agentId }: PanelProps) {
           data={state.data}
           now={state.dataUpdatedAt}
           late={state.isError}
+          toggle={agent.data ? <OnOff agent={agent.data} /> : null}
         />
       ) : state.error ? (
         <>
@@ -111,19 +111,37 @@ export default function StatusPanel({ agentId }: PanelProps) {
       ) : (
         <Loading />
       )}
-      <h3 className="machine-previous">Last changes</h3>
-      <StateRecords agentId={agentId} limit={CHANGES} />
-      <h3 className="machine-previous">Agent</h3>
       <ErrorMessage error={agent.error} />
-      {agent.data ? (
-        <div className="definition-view">
-          <div className="definition-status">
-            <OnOff agent={agent.data} />
-            <span className="muted">Version {agent.data.version}</span>
-          </div>
-          <DefinitionRows agent={agent.data} harness={harness} />
-        </div>
-      ) : null}
+      {!state.data && agent.data ? <OnOff agent={agent.data} /> : null}
+      <details className="machine-details">
+        <summary>Machine details</summary>
+        {state.data?.image ? (
+          <p className="meta machine-image">
+            {nameText(state.data.image.name ?? "", 60)}{" "}
+            {state.data.image.fingerprint
+              ? " · image " + nameText(state.data.image.fingerprint, 12)
+              : null}
+          </p>
+        ) : null}
+        <Origin agentId={agentId} />
+        {state.data?.processes?.groups ? (
+          <>
+            <h3 className="machine-previous">System processes</h3>
+            <Processes data={state.data} />
+          </>
+        ) : null}
+        <h3 className="machine-previous">Last changes</h3>
+        <StateRecords agentId={agentId} limit={CHANGES} />
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            nav.open("report");
+          }}
+        >
+          Open Report
+        </button>
+      </details>
     </div>
   );
 }
@@ -133,7 +151,9 @@ function Machine({
   data,
   now,
   late,
+  toggle,
 }: {
+  toggle: ReactNode;
   agentId: string;
   data: MachineState;
   /** The time of the read: the clock of the page only counts between two. */
@@ -151,8 +171,7 @@ function Machine({
           <span className="muted">up {formatSince(data.started_at, now)}</span>
         ) : null}
       </Steps>
-      <p className="meta machine-image">{aboutOf(data)}</p>
-      <Origin agentId={agentId} />
+      <div className="machine-enabled">Agent {toggle}</div>
       {late ? (
         <p className="meta" role="status">
           No new values: the app did not answer the last read.
@@ -168,17 +187,145 @@ function Machine({
       ) : null}
       {!data.enabled ? (
         <p className="meta">
-          The agent is off. Turn it on below to start its machine.
+          The agent is off. Turn it on above to start its machine.
         </p>
       ) : data.held ? (
         <p className="meta">{heldText(data)}</p>
       ) : null}
       <MachineProblems agentId={agentId} />
+      <Activity data={data} agentId={agentId} />
+      <h3 className="machine-previous">Machine</h3>
       <Gauges data={data} />
-      <h3 className="machine-previous">Ports</h3>
-      <Ports agentId={agentId} data={data} />
-      <h3 className="machine-previous">Processes</h3>
-      <Processes data={data} />
+    </>
+  );
+}
+
+function Activity({ agentId, data }: { agentId: string; data: MachineState }) {
+  const found = data.processes;
+  const groups = found?.groups;
+  const services = groups?.services ?? [];
+  const running = data.state === "running";
+  // Keep each port control in one place. A shared socket has a row at
+  // each owner, with the declaration and its controls below the services.
+  const owners = new Map<number, ProcessGroup[]>();
+  for (const entry of [
+    ...(groups?.commands ?? []),
+    groups?.program,
+    ...services,
+  ]) {
+    if (entry)
+      for (const port of entry.ports)
+        owners.set(port, [...(owners.get(port) ?? []), entry]);
+  }
+  const sole = (port: number) => {
+    const matches = owners.get(port);
+    return matches?.length === 1 ? matches[0] : undefined;
+  };
+  const other = data.ports.filter((port) => !sole(port.port));
+  function listeners(entry: ProcessGroup) {
+    return (
+      <>
+        <Ports
+          agentId={agentId}
+          running={running}
+          ports={data.ports.filter((port) => sole(port.port) === entry)}
+        />
+        {entry.ports
+          .filter(
+            (port) => !sole(port) || !data.ports.some((p) => p.port === port),
+          )
+          .map((port) => (
+            <div className="meta" key={port}>
+              Listening on :{port}
+            </div>
+          ))}
+      </>
+    );
+  }
+  return (
+    <>
+      <h3 className="machine-previous">
+        {groups ? "Under the agent" : "Processes"}
+      </h3>
+      {!groups ? (
+        <Processes data={data} />
+      ) : !groups.agent_known ? (
+        <p className="meta">The image does not identify the agent service.</p>
+      ) : (
+        <>
+          {groups.program_known === false ? (
+            <p className="meta">
+              The agent program is not identified. Stop is unavailable.
+            </p>
+          ) : null}
+          {groups.commands.map((entry) => (
+            <div key={String(entry.pid) + "-" + String(entry.started)}>
+              <ProcessEntry
+                agentId={agentId}
+                entry={entry}
+                stop={entry.stoppable ?? !found.more}
+              />
+              {listeners(entry)}
+            </div>
+          ))}
+          {groups.program ? (
+            <>
+              <ProcessEntry agentId={agentId} entry={groups.program} quiet />
+              {listeners(groups.program)}
+            </>
+          ) : (
+            <p className="meta">No agent program found.</p>
+          )}
+        </>
+      )}
+      {found?.more ? (
+        <p className="meta">Partial list. Some processes are missing.</p>
+      ) : null}
+      <h3 className="machine-previous">
+        {groups?.services_known ? "Its services" : "Services"}
+      </h3>
+      {groups && !groups.services_known ? (
+        <p className="meta">
+          The image list is unknown. This list can include system services.
+        </p>
+      ) : null}
+      {services.map((entry) => (
+        <section
+          className="machine-service"
+          aria-label={nameText(entry.title, 255)}
+          key={entry.title}
+        >
+          <ProcessEntry agentId={agentId} entry={entry} service />
+          {listeners(entry)}
+        </section>
+      ))}
+      {other.length ? (
+        <>
+          {groups
+            ? other
+                .filter((p) => p.listening)
+                .map((p) => {
+                  const matches = owners.get(p.port) ?? [];
+                  return (
+                    <p key={p.name} className="meta">
+                      :{p.port}{" "}
+                      {matches.length
+                        ? "shared by " +
+                          matches
+                            .map((owner) => nameText(owner.title, 255))
+                            .join(", ")
+                        : "owner unknown"}
+                    </p>
+                  );
+                })
+            : null}
+          <Ports agentId={agentId} running={running} ports={other} />
+        </>
+      ) : !groups ? (
+        <p className="meta">Running services are unknown.</p>
+      ) : services.length ? null : (
+        <p className="meta">No running services or declared ports.</p>
+      )}
     </>
   );
 }
@@ -195,22 +342,6 @@ function Origin({ agentId }: { agentId: string }) {
       SHA-256 <code>{sha256.slice(0, 12)}</code>
     </p>
   );
-}
-
-/** The image and the limits in one line. */
-function aboutOf({ image, cpu, memory, disk }: MachineState): string {
-  const parts = [
-    image?.name ? nameText(image.name, 60) : null,
-    cpu ? (cpu.limit === null ? "no CPU limit" : formatCpus(cpu.limit)) : null,
-    memory
-      ? memory.limit === null
-        ? "no memory limit"
-        : `${formatSize(memory.limit)} memory`
-      : null,
-    disk?.limit ? `${formatSize(disk.limit)} disk` : null,
-    image?.fingerprint ? `image ${image.fingerprint.slice(0, 7)}` : null,
-  ];
-  return parts.filter((p) => p !== null).join(" · ");
 }
 
 /** The line of the state with its buttons, and the question of a press. */
@@ -388,7 +519,15 @@ const OPT_IN: Record<MachinePort["state"], string> = {
   refused: "off",
 };
 
-function Ports({ agentId, data }: { agentId: string; data: MachineState }) {
+function Ports({
+  agentId,
+  ports,
+  running,
+}: {
+  agentId: string;
+  ports: MachinePort[];
+  running: boolean;
+}) {
   const client = useQueryClient();
   const turn = useMutation({
     mutationFn: ({ port, open }: { port: MachinePort; open: boolean }) =>
@@ -397,14 +536,12 @@ function Ports({ agentId, data }: { agentId: string; data: MachineState }) {
       await client.invalidateQueries({ queryKey: machineStateKey(agentId) });
     },
   });
-  if (data.ports.length === 0)
-    return <p className="meta">The agent declared no port.</p>;
-  const running = data.state === "running";
+  if (ports.length === 0) return null;
   return (
     <>
       <ErrorMessage error={turn.error} />
       <ul className="machine-rows machine-line" aria-label="Ports">
-        {data.ports.map((p) => {
+        {ports.map((p) => {
           const [tone, word] = !running
             ? ["off", "machine off"]
             : p.listening === null
@@ -470,7 +607,8 @@ function Processes({ data }: { data: MachineState }) {
           : "The machine does not run."}
       </p>
     );
-  const left = found.count - found.items.length;
+  const items = found.groups?.system ?? found.items;
+  const left = found.groups?.omitted ?? found.count - items.length;
   return (
     <>
       <table className="machine-processes">
@@ -488,7 +626,7 @@ function Processes({ data }: { data: MachineState }) {
           </tr>
         </thead>
         <tbody>
-          {found.items.map((p) => {
+          {items.map((p) => {
             const command = nameText(p.command, 300);
             return (
               <tr key={p.pid}>
@@ -502,12 +640,8 @@ function Processes({ data }: { data: MachineState }) {
           })}
         </tbody>
       </table>
-      {left > 0 || found.more ? (
-        <p className="meta">
-          {found.more
-            ? `The busiest of more than ${String(found.count)} processes.`
-            : `${String(left)} more processes use less.`}
-        </p>
+      {left > 0 ? (
+        <p className="meta">{`${String(left)} more processes use less.`}</p>
       ) : null}
     </>
   );

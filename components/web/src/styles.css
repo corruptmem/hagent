@@ -7952,6 +7952,61 @@ button.machine-again {
   margin: 4px 0 14px;
 }
 
+.machine-enabled {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+
+.machine-job,
+.machine-details {
+  margin: 0;
+  border-top: 1px solid var(--hg-color-divider);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.machine-details {
+  margin-top: 18px;
+}
+
+.machine-job > summary,
+.machine-details > summary {
+  min-height: 44px;
+  flex-wrap: wrap;
+}
+
+.machine-job-name {
+  flex: 1 1 100px;
+  min-width: 0;
+}
+
+.machine-job-cost {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-job.meta > summary {
+  color: var(--hg-color-text-muted);
+  font-weight: normal;
+}
+
+.machine-job-process {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.machine-status .machine-line li {
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.machine-service .machine-line {
+  margin: 0 0 8px 17px;
+}
+
 .machine-gauges {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

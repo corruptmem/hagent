@@ -3175,10 +3175,25 @@ good for 1.5 seconds.
   when Incus says that it is not known (a `total` of `null`). `limit` is
   `null` when the machine has no limit. `cpu`, `memory`, `disk` and `image` are
   `null` when the agent has no machine.
-- `processes` has the 50 processes with the most use, from at most 400. `count`
+- `processes.items` keeps the 50 processes with the most use. `count`
   is the number that the app read, and `more` is true when the machine has
   more. It is `null` when the app could not read them. The name of a kernel
   process is in brackets.
+- `processes.groups` has `program` (one entry or null), `commands` and
+  `services` (lists of entries), and `system` (up to 50 process rows).
+  `omitted` counts the other system rows. The 50-row limit does not apply
+  to commands or services. `agent_known` and `services_known` tell whether
+  the app knows the agent unit and the image list. Otherwise the service
+  list can include system units. `program_known` tells whether the agent
+  program matches the image. Only commands with `stoppable: true` allow Stop.
+  The app keeps up to 400 system processes and up to 5000 processes in all.
+  If the fixed reader fails, the app returns a flat list of up to 400
+  processes without `groups`.
+- Each entry has a text `title`, root `pid`, `started` (clock ticks since
+  boot), `age` (seconds or null), `cpu` (sum of known rates in CPUs or null), `memory`
+  (bytes), `ports` (listening TCP port numbers) and `items` (process rows
+  in the same format as `processes.items`). A service has the unit name in
+  `title` and a one-line `description` or null. All machine text is untrusted.
 - `listening` of a port tells that a program listens there on 127.0.0.1. It is
   `null` when the app does not know.
 - A port (TASK-210.6) has the fields of the channel path `/ports`
@@ -3201,6 +3216,18 @@ good for 1.5 seconds.
   else `null`.
 - `fault` is true when the machine is off after a crash or after a start that
   failed. The status sensor then shows `error`.
+
+`POST api/agents/{id}/machine/processes/stop` takes the root of a command
+from `processes.groups.commands`, for example `{"pid": 212, "started": 4312}`.
+Only the management API has this operation. The app audits the two numbers.
+It checks a fresh tree and sends TERM, then KILL after one second, to that
+tree inside the machine. The machine needs Python 3 with pidfd support.
+Success returns `{"stopped": true}`. A bad body gives 400. A changed
+identity or a protected target gives 409 (`command_changed`). A stopped
+machine gives 409 (`machine_not_running`). An unreadable list or unknown
+program gives 503 (`processes_unknown`). A machine that cannot run the
+stop command gives 503 (`stop_unavailable`). An unavailable audit log
+prevents the stop.
 
 `POST api/agents/{id}/machine/state` with `{"action": "stop"}`, `"start"` or
 `"restart"` starts the step and returns 202 with the action. The step goes on

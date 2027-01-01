@@ -583,7 +583,7 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   panel and the empty state read it. To give a panel its content, set
   `content` of its entry. A panel with no content shows its `empty` text.
 - The open panel is in the address (`?view=`). `aliases` of an entry keeps
-  the older names, for example `?view=definition` opens `/status`.
+  the older names, for example `?view=definition` opens `/history`.
 - A panel takes the focus when it opens, at each width. Escape or the close
   button closes it, and the focus goes back. Below 1000 px
   (`SIDE_PANEL_QUERY`) the panel covers the chat.

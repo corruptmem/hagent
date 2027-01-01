@@ -22,6 +22,8 @@ import { Fields } from "../../../history/ComparisonView";
 import { compareDefinitions } from "../../../history/definitionChanges";
 import { RestoreDialog } from "../../../history/RestoreDialog";
 import { useNames } from "../../../history/useNames";
+import { DefinitionRows } from "../../../screens/definition/DefinitionView";
+import { useHarness } from "../../descriptors";
 import { Actor } from "../PersonName";
 import type { PanelProps } from "./registry";
 
@@ -30,6 +32,7 @@ const SHOWN = 20;
 
 export default function HistoryPanel({ agentId }: PanelProps) {
   const agent = useQuery(agentQuery(agentId));
+  const harness = useHarness(agent.data?.definition.kind);
   const versions = useQuery(versionsQuery(agentId));
   const [open, setOpen] = useState<number | null>(null);
   const [restore, setRestore] = useState<number | null>(null);
@@ -100,6 +103,10 @@ export default function HistoryPanel({ agentId }: PanelProps) {
           }}
         />
       )}
+      <details className="definition-section">
+        <summary>Current definition</summary>
+        <DefinitionRows agent={agent.data} harness={harness} />
+      </details>
     </div>
   );
 }

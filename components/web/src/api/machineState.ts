@@ -29,6 +29,27 @@ export interface MachineProcess {
   memory: number;
 }
 
+export interface ProcessGroup extends Omit<MachineProcess, "command"> {
+  title: string;
+  description?: string | null;
+  stoppable?: boolean;
+  started: number;
+  age: number | null;
+  ports: number[];
+  items: MachineProcess[];
+}
+
+export interface ProcessGroups {
+  program: ProcessGroup | null;
+  commands: ProcessGroup[];
+  services: ProcessGroup[];
+  program_known?: boolean;
+  agent_known: boolean;
+  services_known: boolean;
+  system: MachineProcess[];
+  omitted: number;
+}
+
 export interface MachineState {
   state: MachineRunState;
   started_at: string | null;
@@ -37,7 +58,12 @@ export interface MachineState {
   cpu: MachineGauge | null;
   memory: MachineGauge | null;
   disk: MachineGauge | null;
-  processes: { items: MachineProcess[]; count: number; more: boolean } | null;
+  processes: {
+    groups?: ProcessGroups;
+    items: MachineProcess[];
+    count: number;
+    more: boolean;
+  } | null;
   /** The agent is on. */
   enabled: boolean;
   /** The machine is off after a crash or after a start that failed. */
@@ -254,3 +280,6 @@ export function readMachineLog(
     signal,
   );
 }
+
+export const stopCommand = (agentId: string, { pid, started }: ProcessGroup) =>
+  request("POST", `${base(agentId)}/processes/stop`, { pid, started });

@@ -567,7 +567,9 @@ class MachineComponent:
             changed=self._state_changed,
             watch=self.resources,
         )
-        self.monitor = MachineMonitor(self._incus, machines, self._moves.get)
+        self.monitor = MachineMonitor(
+            self._incus, machines, self._moves.get, manifest_of=self.images.manifest_of
+        )
         self.logs = MachineLogs(
             self._incus,
             self._running_machine,
@@ -1115,7 +1117,7 @@ class MachineComponent:
     def _status_parts(self) -> StatusParts | None:
         if self._reader is None or self.monitor is None or self.logs is None:
             return None
-        return StatusParts(self._reader, self, self.monitor, self.logs)
+        return StatusParts(self._reader, self, self.monitor, self.logs, self._audit)
 
     def _terminal_parts(self) -> TerminalParts | None:
         if self._reader is None or self._incus is None or self.machines is None:
