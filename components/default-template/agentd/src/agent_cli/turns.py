@@ -698,7 +698,7 @@ class Turns:
             await self._failed(answer, turn, run, text, history)
             return
         self.chats += 1
-        await answer.flush()
+        await answer.retry()
         speaks = True
         if not reply:
             answer.take(run.said or "")
@@ -974,6 +974,7 @@ class Turns:
         item, record = turn.item, turn.record
         prompt_id = f"{self._session.name}:{record.folder.name}"
         speaks = ending.speaks
+        answer.settle()
         result = record.sent = Delivery(
             prompt_id if item.kind == PROMPT else item.id,
             (answer.place if speaks else None) or NOWHERE,

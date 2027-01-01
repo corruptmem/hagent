@@ -424,6 +424,11 @@ class EgressRequest(PartRequest):
     def live(self, definition: AgentDefinition, now: datetime) -> AgentDefinition:
         return part_grants.live(definition, now)
 
+    def to_ask(
+        self, access: Parts, definition: AgentDefinition, view: HAView
+    ) -> Parts | None:
+        return part_grants.hosts_to_ask(access, definition, view.standard_hosts)
+
     def undo_plan_at(  # noqa: PLR0913 - the parts of one undo
         self,
         history: Sequence[undo.Version],
@@ -434,7 +439,9 @@ class EgressRequest(PartRequest):
         at: datetime,
         now: datetime,
     ) -> undo.Plan:
-        return part_grants.undo_hosts(history, granted, later, at=at, now=now)
+        return part_grants.undo_hosts(
+            history, granted, later, at=at, now=now, standard=view.standard_hosts
+        )
 
     def merge_until(  # noqa: PLR0913 - the parts of one grant
         self,

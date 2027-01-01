@@ -2148,15 +2148,15 @@ def _allow_hosts(world: World, agent: str, hosts: list[str]) -> None:
 
 
 def test_the_way_out_has_the_normal_rules(world: World) -> None:
-    """TASK-308, criterion 2: a new agent installs a package of Python, and one of the
-    system after the approval of the host."""
+    """TASK-308, criterion 2, and TASK-321: with the standard list, a new agent installs
+    a package of Python and one of the system, and clones a repository."""
     agent = world.agents[0]
     got = "uv venv -q /tmp/v && uv pip install -q --python /tmp/v idna 2>&1; echo $?"
     assert _login(world, agent, got).split() == ["0"]
     apt = "apt-get update 2>&1 && apt-get install -y sl 2>&1; echo exit $?"
-    assert _login(world, agent, apt).split()[-1] != "0"
-    _allow_hosts(world, agent, ["deb.debian.org:80"])
     assert _login(world, agent, apt).split()[-1] == "0"
+    clone = "git clone -q --depth 1 https://github.com/octocat/Hello-World /tmp/h 2>&1"
+    assert _login(world, agent, f"{clone}; echo exit $?").split()[-1] == "0"
     other = "curl -sS -m 20 https://example.com/ 2>&1; true"
     assert "403" in _login(world, agent, other)
 

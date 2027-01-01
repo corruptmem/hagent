@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { MachineWebRequest } from "../../api/machineState";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { renderApp } from "../../test/render";
+import { settingsBody } from "../../test/settings";
 
 const BASE = `/api/agents/${AGENT_ID}`;
 
@@ -33,6 +34,7 @@ function app(
   items: MachineWebRequest[],
   egress: string[] = [],
   ends: Record<string, string> = {},
+  standard: string[] | null = null,
 ) {
   const made = makeAgent();
   const state = { version: 2, egress, ends };
@@ -46,6 +48,7 @@ function app(
         notify_critical: false,
         egress: state.egress,
         egress_ends: state.ends,
+        egress_standard: standard !== null,
       },
     },
   });
@@ -72,6 +75,12 @@ function app(
     switch (path) {
       case BASE:
         return ok(agent());
+      case "/api/settings":
+        return ok(
+          settingsBody({
+            settings: { egress_standard_hosts: standard },
+          }),
+        );
       case `${BASE}/machine/egress`:
         return ok({ items, used_bytes: 0, limit_bytes: 1024 });
       case `${BASE}/machine/states`:
@@ -161,6 +170,19 @@ describe("a refused host of the web requests", () => {
         "api.example:443",
       ]);
     });
+  });
+
+  it("has no action for a host of the standard list (TASK-321)", async () => {
+    app(
+      [record("not_listed", "pypi.org"), record("not_listed", "other.example")],
+      [],
+      {},
+      ["pypi.org:443"],
+    );
+    const list = await rows();
+
+    await list.findByRole("button", { name: "Allow other.example:443" });
+    expect(allows(list)).toEqual(["Allow other.example:443"]);
   });
 
   it("warns that an IP address can be a device of the home", async () => {

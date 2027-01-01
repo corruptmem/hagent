@@ -15,7 +15,7 @@ import fnmatch
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
@@ -35,7 +35,12 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from hagent_app.common.egress_hosts import MAX_ENTRIES, HostError, parse_entry
+from hagent_app.common.egress_hosts import (
+    MAX_ENTRIES,
+    HostError,
+    parse_entry,
+    reachable,
+)
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import LEGACY_KIND, MACHINE
 from hagent_app.providers.provider_tools import ProviderTool
@@ -1089,6 +1094,10 @@ class MachineFields(_Model):
     operator can renew it, but it opens nothing. So each reader that decides uses
     ``open_egress``. The end of an entry goes away with the entry.
 
+    ``egress_standard`` is the switch for the standard list of developer hosts
+    (TASK-321). It is a reference: the hosts are in a setting, and no definition holds
+    a copy. ``reach`` gives all hosts that the machine can reach.
+
     ``notify_critical`` lets a message of the agent with
     ``notify: "critical"`` go out as a critical notice: it passes Do Not
     Disturb on the phone (section 5.7.5, decision D4). The default is
@@ -1110,6 +1119,7 @@ class MachineFields(_Model):
         ],
         Field(max_length=MAX_ENTRIES),
     ] = Field(default_factory=dict)
+    egress_standard: bool = False
     notify_critical: bool = False
     provider_tools: Annotated[
         tuple[ProviderTool, ...],
@@ -1152,6 +1162,15 @@ class MachineFields(_Model):
         """The entries of ``egress`` that did not end."""
         ends = self.egress_ends
         return tuple(e for e in self.egress if e not in ends or ends[e] > now)
+
+    def reach(self, now: datetime, standard: Sequence[str]) -> tuple[str, ...]:
+        """The entries that the machine can reach now. ``standard``: the standard
+        list of the setting."""
+        return reachable(
+            self.open_egress(now),
+            use_standard=self.egress_standard,
+            standard=standard,
+        )
 
 
 # The definition fields that the app removed. Stored definitions, old
@@ -1279,6 +1298,9 @@ class AgentDefinition(_Model):
         # No end: no key, so the dump of each agent with none stays the same.
         if isinstance(machine, dict) and not machine.get("egress_ends"):
             machine.pop("egress_ends", None)
+        # Off: no key, for the same reason.
+        if isinstance(machine, dict) and not machine.get("egress_standard"):
+            machine.pop("egress_standard", None)
         if isinstance(machine, dict) and not DESCRIPTORS.takes(self, "machine.limits"):
             machine.pop("limits", None)
         # No repository settings: no key, so the dump of each agent with
@@ -1331,6 +1353,11 @@ class AgentDefinition(_Model):
             raise ValueError(msg)
         if self.machine.egress and not DESCRIPTORS.takes(self, "machine.egress"):
             msg = _not_a_field("machine.egress", self.kind)
+            raise ValueError(msg)
+        if self.machine.egress_standard and not DESCRIPTORS.takes(
+            self, "machine.egress_standard"
+        ):
+            msg = _not_a_field("machine.egress_standard", self.kind)
             raise ValueError(msg)
         if self.machine.limits.custom and not DESCRIPTORS.takes(self, "machine.limits"):
             msg = _not_a_field("machine.limits", self.kind)
@@ -1401,10 +1428,10 @@ class AgentDefinition(_Model):
 
 
 def fill_new_agent(raw: dict[str, Any]) -> dict[str, Any]:
-    """``raw``, the definition data of a new agent, with the egress hosts of its
-    harness when it names none (TASK-261.2). An empty list stays empty: the
-    person removed the hosts. The field default stays empty, so a stored
-    definition gets no host."""
+    """``raw``, the definition data of a new agent, with the standard list of
+    developer hosts on (TASK-321). Data that names hosts or the switch stays as it is:
+    the person chose. The field default is off, so a stored definition never gets the
+    list."""
     kind = raw.get("kind")
     machine = raw.get("machine", {})
     if (
@@ -1412,10 +1439,11 @@ def fill_new_agent(raw: dict[str, Any]) -> dict[str, Any]:
         or kind not in DESCRIPTORS
         or not isinstance(machine, dict)
         or "egress" in machine
+        or "egress_standard" in machine
+        or not DESCRIPTORS.get(kind).takes("machine.egress_standard")
     ):
         return raw
-    hosts = DESCRIPTORS.get(kind).new_agent_egress
-    return {**raw, "machine": {**machine, "egress": list(hosts)}} if hosts else raw
+    return {**raw, "machine": {**machine, "egress_standard": True}}
 
 
 def default_definition_data(kind: str | None = None) -> dict[str, Any]:
