@@ -2,7 +2,7 @@
 name: own-context
 description: >-
   How to read the meter at the end of each call, and how to make your own context smaller.
-  Load it when the meter shows more than about 40,000 tokens of messages, when your cost of
+  Read it when the meter shows more than about 40,000 tokens of messages, when your cost of
   today is high, before a new long task after another one, or when the operator speaks of
   your context, your history, your memory or your cost.
 metadata:
@@ -70,10 +70,10 @@ message 12: `.[12].parts[0]` in jq. The kind of a part says what you can shorten
 
 | Kind | Do |
 |---|---|
-| `tool-return` | Replace its `content` by one sentence. These are mostly the largest parts |
+| `tool-return` | Replace its `content` by one sentence. These are mostly the largest parts. The text of a skill is one too: shorten it when its work is done, and read the file again when you need it |
 | `tool-call` | Its text is in `args`. Shorten only a long one, for example a file that you wrote |
 | `user-prompt`, `text` | Remove old ones only as whole turns (below) |
-| `instruction-…` | Keep it: your instructions and the skills that you loaded |
+| `instruction-…`, `capability-…` | Leave it. An older version of your program wrote it |
 | `thinking` | Leave it. Nobody can read it |
 
 ```sh

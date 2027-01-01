@@ -1,9 +1,10 @@
 ---
 id: TASK-270
 title: Chat panels with A2UI
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25 21:44'
+updated_date: '2027-01-01 01:48'
 labels:
   - machine
   - web
