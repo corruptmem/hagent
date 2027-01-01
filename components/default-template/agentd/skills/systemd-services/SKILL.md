@@ -143,4 +143,4 @@ systemctl daemon-reload && systemctl reset-failed
 ```
 
 Write a line about each service into `/srv/jobs/README.md`: what it does, who asked for it
-and how to test it. After a compaction of your history, this file is what you know.
+and how to test it. When your history gets shorter, this file is what you know.

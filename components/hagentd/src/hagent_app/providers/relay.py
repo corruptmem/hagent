@@ -286,10 +286,12 @@ def _price_row(rates: Rates) -> dict[str, float]:
 
 class RelayRefusal(Exception):  # noqa: N818 - a refusal, not a fault
     """The relay refused the call before any byte went to the provider.
-    ``code`` is a code of design-machine section 4.2."""
+    ``code`` is a code of design-machine section 4.2. ``never``: no day can pay the
+    call (``BudgetExceededError``)."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, never: bool = False) -> None:
         super().__init__(message)
+        self.never = never
         self.code = code
         self.message = message
 
@@ -1318,7 +1320,9 @@ class ModelRelay:
             if self.on_budget_refused is not None and spec.agent_id and err.payer:
                 self.on_budget_refused(spec.agent_id, err.payer, needed)
             text = _budget_text(spec.agent_id, err)
-            raise RelayRefusal("budget_spent", text) from None
+            # Not for a budget that it shares: the flag would tell its size.
+            never = err.never and err.payer == spec.agent_id
+            raise RelayRefusal("budget_spent", text, never=never) from None
         except PriceUnknownError:
             msg = f"no price is known for {spec.provider}/{spec.model}"
             raise RelayRefusal("model_not_allowed", msg) from None

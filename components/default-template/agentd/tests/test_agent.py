@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import itertools
 import json
 import os
 import re
@@ -37,7 +38,6 @@ from pydantic_ai.messages import (
     ModelResponse,
     TextContent,
     TextPart,
-    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -47,7 +47,6 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import LocalWorkspaceBackend
-from pydantic_ai_harness.compaction import pin
 
 from agent_cli import __main__ as program
 from agent_cli import answer, metadata, telemetry, worker
@@ -56,11 +55,8 @@ from agent_cli.args import parse
 from agent_cli.channel import Channel, ChannelError
 from agent_cli.history import (
     NO_HISTORY,
-    NO_REASONING,
-    ONLY_NEWEST,
     EndedItems,
     History,
-    smaller,
 )
 from agent_cli.models import (
     BlockedError,
@@ -117,7 +113,7 @@ def without_meter(messages: list[ModelMessage]) -> tuple[list[ModelMessage], str
 
 class CountingModel(FunctionModel):
     """Reports the input tokens of a streamed call, as a real provider does.
-    The compaction measures the history with them."""
+    The meter measures the context with them."""
 
     @asynccontextmanager
     async def request_stream(
@@ -133,8 +129,8 @@ class CountingModel(FunctionModel):
 
 class FakeModel:
     """A model with a script: text, text in pieces, ``{tool: arguments}`` or
-    an error. The tool ``TEXT`` is the text beside the calls. It records each
-    request without its meter, and the meters apart."""
+    an error, also as the last piece. The tool ``TEXT`` is the text beside the
+    calls. It records each request without its meter, and the meters apart."""
 
     def __init__(self, script: Script) -> None:
         self.script = script
@@ -145,7 +141,7 @@ class FakeModel:
 
     def _next(
         self, messages: list[ModelMessage], info: AgentInfo
-    ) -> str | list[str] | dict[str, Any]:
+    ) -> str | list[Any] | dict[str, Any]:
         messages, meter = without_meter(messages)
         self.meters.append(meter)
         self.seen.append(messages)
@@ -172,6 +168,8 @@ class FakeModel:
                 }
             return
         for piece in [reply] if isinstance(reply, str) else reply:
+            if isinstance(piece, Exception):
+                raise piece
             yield piece
             await asyncio.sleep(0)
 
@@ -975,14 +973,15 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
     wakes = [fake.put("peer", {"text": f"{n}"}) for n in range(10)]
     async with _running(settings, fake, model):
         await _until(lambda: all(_leases(fake, i).count(600) > 2 for i in wakes))
-        # One call found the cause. Nothing goes to the chat.
-        assert len(model.seen) == 1
+        # One item found the cause: with the same call again, and with no prompt.
+        # Nothing goes to the chat.
+        assert len(model.seen) == 3
         assert fake.posted() == []
         # The operator gets the cause as the answer, and the items still wait.
         message = fake.put("message", {"text": "Hi"})
         await _until(lambda: fake.state(message) == "acked")
         (answer,) = fake.posted()
-        assert "failed (400): Use /v1/responses" in answer["text"]
+        assert "the model provider refuses the content" in answer["text"]
         assert {fake.state(i) for i in wakes} == {"leased"}
 
         model.script = lambda *_: SILENT
@@ -1006,12 +1005,10 @@ NO_CREDIT = ModelHTTPError(402, "m", {"error": {"message": "Insufficient credits
 
 
 @pytest.mark.usefixtures("_rounds")
-@pytest.mark.parametrize("cause", [REFUSED_CALL, NO_CREDIT])
 async def test_a_refusal_after_a_good_call_counts_as_an_attempt(
     settings: Settings,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    cause: ModelHTTPError,
 ) -> None:
     """Each run pays and uses its tools again, so the attempts must end."""
     monkeypatch.setattr(worker, "REFUSED_SECONDS", 0.02)
@@ -1020,7 +1017,7 @@ async def test_a_refusal_after_a_good_call_counts_as_an_attempt(
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is not None:
-            return cause
+            return NO_CREDIT
         return {"shell": {"command": f"echo run >> {log}"}}
 
     fake = FakeChannel(ends=1)
@@ -1035,55 +1032,7 @@ async def test_a_refusal_after_a_good_call_counts_as_an_attempt(
     assert fake.posted() == []
 
 
-# --------------------------------------------- a history that the model refuses
-
-
-def _talk(settings: Settings) -> Path:
-    """Save a chat history with reasoning. Return its file."""
-    thought = ThinkingPart("", signature="encrypted", provider_name="openai")
-    History(main_folder(settings)).save(
-        [
-            ModelRequest(parts=[UserPromptPart("Old question")]),
-            ModelResponse(parts=[thought, TextPart("Old answer")]),
-        ]
-    )
-    return main_folder(settings) / "context.json"
-
-
-def _thinks(messages: list[ModelMessage]) -> bool:
-    return any(isinstance(p, ThinkingPart) for m in messages for p in m.parts)
-
-
-@pytest.mark.parametrize("kind", ["message", "peer"])
-@pytest.mark.parametrize("bad", ["reasoning", "history"])
-async def test_a_refused_history_gets_smaller_and_the_operator_reads_it_once(
-    settings: Settings, kind: str, bad: str
-) -> None:
-    file = _talk(settings)
-    old = file.read_bytes()
-
-    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        found = _thinks(messages) if bad == "reasoning" else "Old" in str(messages)
-        if found:
-            return REFUSED_CALL
-        return SILENT if _quiet(messages) else "Hello."
-
-    fake = FakeChannel()
-    item = fake.put(kind, {"text": "Hi"})
-    model = await _do(settings, fake, script, item)
-    assert len(model.seen) == (2 if bad == "reasoning" else 3)
-    note = NO_REASONING if bad == "reasoning" else NO_HISTORY
-    (message,) = fake.posted()
-    assert message["text"] == (note if kind == "peer" else f"Hello.\n\n{note}")
-    assert message["in_reply_to"] == item
-    assert file.with_suffix(".bad").read_bytes() == old
-    assert ("Old question" in file.read_text()) == (bad == "reasoning")
-
-    # The next turns have the new history, and no second note.
-    items = [fake.put(k, {"text": "More"}) for k in ("peer", "message")]
-    model = await _do(settings, fake, script, *items)
-    assert len(model.seen) == 2
-    assert [m["text"] for m in fake.posted()[1:]] == ["Hello."]
+# ---------------------------------------------------- the save of the history
 
 
 def _turns(count: int, size: int = 1000) -> list[ModelMessage]:
@@ -1102,103 +1051,6 @@ def _turns(count: int, size: int = 1000) -> list[ModelMessage]:
 
 def _hello(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
     return SILENT if _quiet(messages) else "Hello."
-
-
-async def test_a_history_that_is_too_long_keeps_its_newest_turns(
-    settings: Settings,
-) -> None:
-    History(main_folder(settings)).save(_turns(10))
-
-    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
-        if sum(len(p) for p in _prompts(messages)) > 9000:
-            return REFUSED_CALL
-        return _hello(messages, info)
-
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "Hi"})
-    model = await _do(settings, fake, script, item)
-    assert len(model.seen) == 3
-    (message,) = fake.posted()
-    assert message["text"] == f"Hello.\n\n{ONLY_NEWEST}"
-    prompts = _prompts(History(main_folder(settings)).load())
-    assert [p.split(" x")[0] for p in prompts[:-1]] == [
-        f"question {n}" for n in range(5, 10)
-    ]
-
-
-def test_each_smaller_history_starts_with_a_prompt() -> None:
-    history = _turns(4)
-    same, newest, none = smaller(history)
-    assert _prompts(same[0]) == _prompts(history)
-    assert same[1] == ""
-    assert [type(p) for p in newest[0][0].parts] == [UserPromptPart]
-    assert newest[1] == ONLY_NEWEST
-    assert none == ([], NO_HISTORY)
-    # A last turn that is larger than the rest stays. One turn has no half.
-    (_, (last, _), _) = smaller([*_turns(1), *_turns(1, 9000)])
-    assert len(_prompts(last)) == 1
-    assert len(smaller(_turns(1))) == 2
-
-
-async def test_a_refused_message_does_not_cost_the_old_talk(
-    settings: Settings,
-) -> None:
-    _talk(settings)
-
-    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
-        return REFUSED_CALL if "POISON" in str(messages) else _hello(messages, info)
-
-    fake = FakeChannel()
-    bad = fake.put("message", {"text": "POISON"})
-    model = await _do(settings, fake, script, bad)
-    assert len(model.seen) == 3
-    assert "Use /v1/responses" in fake.posted()[0]["text"]
-
-    good = fake.put("message", {"text": "Normal"})
-    model = await _do(settings, fake, script, good)
-    (seen,) = model.seen
-    assert _thinks(seen)
-    prompts = _prompts(seen)
-    assert prompts[0] == "Old question"
-    assert f"refused the text of this inbox item (message {bad})" in prompts[1]
-    assert fake.posted()[-1]["text"] == "Hello."
-
-
-@pytest.mark.usefixtures("_rounds")
-@pytest.mark.parametrize("kind", ["message", "peer"])
-async def test_a_refused_tool_output_does_not_cost_the_old_talk(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    monkeypatch.setattr(worker, "RETRY_LEASE", 1)
-    _talk(settings)
-
-    def script(messages: list[ModelMessage], info: AgentInfo) -> Reply:
-        outputs = [
-            p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)
-        ]
-        if "POISON" in str(outputs):
-            return REFUSED_CALL
-        if "work" in _prompts(messages)[-1]:
-            return {"shell": {"command": "echo POI''SON"}}
-        return _hello(messages, info)
-
-    fake = FakeChannel(ends=1)
-    bad = fake.put(kind, {"text": "work"})
-    model = FakeModel(script)
-    attempts = 1 if kind == "message" else 5
-    async with _running(settings, fake, model):
-        await _until(lambda: fake.state(bad) in {"acked", "failed"})
-    # No attempt needed a smaller history.
-    assert len(model.seen) == 2 * attempts
-
-    good = fake.put("message", {"text": "Normal"})
-    model = await _do(settings, fake, script, good)
-    (seen,) = model.seen
-    assert _thinks(seen)
-    assert _prompts(seen)[0] == "Old question"
-    assert len(_prompts(seen)) == attempts + 2
-    assert "I can have used tools" in str(seen)
-    assert fake.posted()[-1]["text"] == "Hello."
 
 
 class _StopError(BaseException):
@@ -1222,6 +1074,7 @@ def test_a_stop_at_any_step_of_the_save_loses_nothing(
 
         return call
 
+    lost = "A new context."
     while True:
         last += 1
         history = History(tmp_path / str(last))
@@ -1231,64 +1084,22 @@ def test_a_stop_at_any_step_of_the_save_loses_nothing(
         with monkeypatch.context() as patch:
             for owner, name in (
                 (Path, "write_bytes"),
-                (Path, "hardlink_to"),
                 (os, "replace"),
             ):
                 patch.setattr(owner, name, stopping(getattr(owner, name)))
             try:
-                history.save(new, NO_HISTORY)
+                history.save(new, lost)
             except _StopError:
                 pass
             else:
                 break
         assert history.load() == old
         # The next save has no problem with the files of the stopped one.
-        history.save(new, NO_HISTORY)
+        history.save(new, lost)
         assert history.load() == new
-        assert history.lost == NO_HISTORY
-        assert "question 2" in (tmp_path / f"{last}/context.bad").read_text()
-    # The new file, the link and its name, the note and its name, the new name.
-    assert last == 7
-
-
-async def test_a_new_history_never_runs_a_tool_again(
-    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The smaller history works, then a later call of the same run fails. The
-    note comes with the next turn that ends."""
-    monkeypatch.setattr(worker, "RETRY_LEASE", 1)
-    file = _talk(settings)
-    log = tmp_path / "log"
-    fail = True
-
-    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if _thinks(messages):
-            return REFUSED_CALL
-        if not fail:
-            return SILENT
-        if _returned(messages) is not None:
-            return REFUSED_CALL
-        return {"shell": {"command": f"echo run >> {log}"}}
-
-    fake = FakeChannel()
-    item = fake.put("peer", {"text": "Hi"})
-    model = FakeModel(script)
-    async with _running(settings, fake, model):
-        await _until(lambda: 1 in _leases(fake, item))
-    assert len(model.seen) == 3
-    assert log.read_text() == "run\n"
-    assert fake.posted() == []
-    assert file.with_suffix(".bad").exists()
-    # The history that worked is the new one, not the refused one.
-    saved = History(main_folder(settings)).load()
-    assert not _thinks(saved)
-    assert _prompts(saved)[0] == "Old question"
-
-    # After a restart.
-    fail = False
-    later = fake.put("peer", {"text": "Later"})
-    await _do(settings, fake, script, later)
-    assert [m["text"] for m in fake.posted()] == [NO_REASONING]
+        assert history.lost == lost
+    # The new file, the note and its name, the new name.
+    assert last == 5
 
 
 # ----------------------------------------------------------- one faulty item
@@ -1299,9 +1110,9 @@ async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None
     """The call of one item fails each time, for example for its content."""
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if not _quiet(messages):
-            return "Hello"
-        return REFUSED_CALL if "poison" in _prompts(messages)[-1] else SILENT
+        if f"item {bad}" in _prompts(messages)[-1]:
+            return REFUSED_CALL
+        return SILENT if _quiet(messages) else "Hello"
 
     fake = FakeChannel()
     model = FakeModel(script)
@@ -1309,20 +1120,22 @@ async def test_one_bad_item_does_not_stop_the_others(settings: Settings) -> None
     good = [fake.put("peer", {"text": f"{n}"}) for n in range(3)]
     async with _running(settings, fake, model):
         await _until(lambda: all(600 in _leases(fake, i) for i in (bad, *good)))
-        assert len(model.seen) == 1
+        assert len(model.seen) == 3
         # A run that works lets the items go on. The bad one goes last.
         fake.put("message", {"text": "Hi"})
         await _until(lambda: all(fake.state(i) == "acked" for i in good))
         later = fake.put("peer", {"text": "later"})
         await _until(lambda: fake.state(later) == "acked")
-        # The second run had a history, so it also tried the same history again,
-        # the newest half and no history.
-        refused = [len(_prompts(s)) for s in model.seen if "poison" in _prompts(s)[-1]]
-        assert len(refused) == 5
-        assert refused[0] == refused[4] == 1
-        assert refused[1] == refused[2] > refused[3] > 1
+        # Each run made the same call again, and one with no text of the item. The
+        # second run had a history, so it also tried a new context.
+        sizes = [
+            len(_prompts(s)) for s in model.seen if f"item {bad}" in _prompts(s)[-1]
+        ]
+        assert sizes[:3] == [1, 1, 1]
+        assert sizes[3] == sizes[4] == sizes[5] > 1
+        assert sizes[6:] == [1]
         # No history was the cause, so the chat keeps its history.
-        assert not (main_folder(settings) / "context.bad").exists()
+        assert "Hi" in str(History(main_folder(settings)).load())
         # Now the item waits for its next attempt in the inbox of the app.
         # There it fails after 5 attempts, and it stops no other item.
         leases = len(_leases(fake, bad))
@@ -1999,10 +1812,7 @@ async def test_a_model_call_sends_its_trace_context(
             )
             agent = Agent(build_model(key, settings, http))
             with pytest.raises(ModelHTTPError):
-                # The pinned form of a prompt, as ``Turns`` sends it.
-                await agent.run(pin("Pinned text").content)
-        assert b"Pinned text" in seen[-1].content
-        assert b"pin.v1" not in seen[-1].content
+                await agent.run("Hi")
         chat = _named(spans, "chat ")
         assert chat.context is not None
         ids = f"{chat.context.trace_id:032x}-{chat.context.span_id:016x}"
@@ -2039,11 +1849,10 @@ async def test_no_turn_forces_a_tool_call(settings: Settings, key: str) -> None:
         with pytest.raises(BlockedError):
             await turns.chat(quiet, reply=False)
         await turns.chat(reply, reply=True)
-    choices = [body.get("tool_choice") for body in seen]
-    assert choices in (["auto"] * 2, [{"type": "auto"}] * 2)
+    assert all(body["tool_choice"] in ("auto", {"type": "auto"}) for body in seen)
     names = [(tool.get("function") or tool)["name"] for tool in seen[0]["tools"]]
     assert names == CHAT_TOOLS
-    assert seen[0]["tools"] == seen[1]["tools"]
+    assert seen[0]["tools"] == seen[-1]["tools"]
 
 
 # --------------------------------------------------- the brief and the skills
@@ -2198,48 +2007,24 @@ async def test_a_history_with_a_loaded_skill_goes_on(settings: Settings) -> None
 # ------------------------------------------------------------------- history
 
 
-async def test_a_long_chat_stays_below_the_history_size(settings: Settings) -> None:
-    """A long chat stays below the limit of the history."""
-    small = Settings(
-        instructions=settings.instructions,
-        state=settings.state,
-        metadata=settings.metadata,
-        workspace=settings.workspace,
-        history_tokens=4000,
-    )
+async def test_no_program_shortens_a_long_chat(settings: Settings) -> None:
+    """Each call has all that the one before had."""
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is not None:
             return "answer " * 100
-        return {"shell": {"command": "seq 1500"}}
+        return {"shell": {"command": "seq 3000"}}
 
     fake = FakeChannel()
-    items = [fake.put("message", {"text": f"Message {n}"}) for n in range(20)]
-    model = await _do(small, fake, script, *items)
-    sizes = [
-        sum(len(str(getattr(p, "content", ""))) for m in seen for p in m.parts)
-        for seen in model.seen
-    ]
-    # 4 characters for each token, and the newest tool result is always there.
-    assert max(sizes) < 4 * 4000 + 8000
-    # The prompt of the turn stays, also when its tool output is large.
-    for index, seen in enumerate(model.seen):
-        found = [p.splitlines()[-1] for p in _prompts(seen)]
-        assert found[-1] == f"Message {index // 2}"
-        assert len(found) == len(set(found))
-    assert "Message 0" not in found
-    # The bound keeps each tool result with its tool call: no kept history
-    # starts with an orphan tool result.
-    for seen in model.seen:
-        calls: set[str] = set()
-        for message in seen:
-            for part in message.parts:
-                if isinstance(part, ToolCallPart):
-                    calls.add(part.tool_call_id)
-                elif isinstance(part, ToolReturnPart):
-                    assert part.tool_call_id in calls
-    saved = (main_folder(settings) / "context.json").stat().st_size
-    assert saved < 60_000
+    # An operator can still have the old setting.
+    (settings.metadata).mkdir()
+    saved = {"settings": {"AGENTD_HISTORY_TOKENS": "20000"}}
+    (settings.metadata / "template.json").write_text(json.dumps(saved))
+    items = [fake.put("message", {"text": f"Message {n}"}) for n in range(8)]
+    model = await _do(settings, fake, script, *items)
+    for before, after in itertools.pairwise(model.seen):
+        assert [m.parts for m in after[: len(before)]] == [m.parts for m in before]
+    assert len(str(model.seen[-1])) > 4 * 20_000
 
 
 def test_a_history_that_does_not_parse_never_stops_the_agent(tmp_path: Path) -> None:
@@ -2602,7 +2387,6 @@ def test_settings_from_the_environment() -> None:
             "OPENAI_BASE_URL": "http://o",
             "ANTHROPIC_BASE_URL": "http://a",
             "AGENTD_MAX_TOKENS": "1024",
-            "AGENTD_HISTORY_TOKENS": "9000",
             "AGENTD_CACHE": "5m",
         }
     )
@@ -2611,7 +2395,6 @@ def test_settings_from_the_environment() -> None:
     assert settings.openai_base_url == "http://o"
     assert settings.anthropic_base_url == "http://a"
     assert settings.max_tokens == 1024
-    assert settings.history_tokens == 9000
     assert settings.cache == "5m"
     assert Settings.from_env({"AGENTD_CACHE": "2h"}).cache == "1h"
     assert Settings.from_env({}) == Settings()

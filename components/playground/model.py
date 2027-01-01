@@ -9,6 +9,11 @@ a few fixed answers, so a chat costs nothing and a test gets the same result eac
 - ``turn on the kitchen light`` and ``turn off the kitchen light`` do that with
   hagent-cli. With no access to the light, the agent asks for it, and it does the
   work after the approval;
+- ``small window: 6000 tokens`` gives the model this context window, as long as the text
+  is in the context. A longer call then fails, as with a real model;
+- ``block: <word>`` makes the model refuse each later call with ``<word>!`` in it;
+- ``shrink: yes`` makes the model shorten its old results when its program asks for it.
+  ``ignore: <command>`` makes it run this command then, and shorten nothing;
 - each other text gets a short help text.
 
 A command can hold ``{shutdown_id}``: the model puts in the ID of the item that it
@@ -65,6 +70,19 @@ SHUTDOWN_ID = "{shutdown_id}"
 _SHUTDOWN = re.compile(r'"shutdown_id": *"([\w-]+)"')
 _PROCESS = re.compile(r"^PID: \d+ ", re.MULTILINE)
 _LIGHT = re.compile(r"\bturn (on|off) the kitchen lights?\b", re.IGNORECASE)
+
+# The faults of a real model that the agent must survive (agent_cli/rescue.py).
+_WINDOW = re.compile(r"\bsmall window: (\d+) tokens")
+_BLOCK = re.compile(r"\bblock: (\w+)")
+_IGNORE = re.compile(r"^ignore: (.+)$", re.MULTILINE)
+# Each note of the attempt has it.
+ATTEMPT = "When this happens again, this turn goes on in a new"
+SHRINK = """# Make the context smaller
+jq '(.[:-1][].parts[] | select(.part_kind == "tool-return") | .content) = "(removed)"' \
+  "$AGENTD_CONTEXT" > "$AGENTD_CONTEXT.draft" \
+  && agent-cli context --largest 1 "$AGENTD_CONTEXT.draft" \
+  && mv "$AGENTD_CONTEXT.draft" "$AGENTD_CONTEXT"
+"""
 
 type Json = dict[str, Any]
 
@@ -170,6 +188,37 @@ def _after(items: list[Json], quiet: bool) -> Answer:
     return Answer(f"The command gave:\n\n```\n{text}\n```")
 
 
+def fault_of(body: Json) -> Json | None:
+    """The error for a call that is too long or has a blocked word."""
+    text = "\n".join(_strings(body["input"]))
+    size = len(text) // 4
+    error = None
+    if (found := _WINDOW.findall(text)) and size > int(found[-1]):
+        message = f"Your input has {size} tokens. The context window is {found[-1]}."
+        error = message, "context_length_exceeded"
+    elif any(f"{word}!" in text for word in _BLOCK.findall(text)):
+        error = "Invalid prompt: the text is against the usage policy", "invalid_prompt"
+    if error is None:
+        return None
+    return {
+        "error": {
+            "type": "invalid_request_error",
+            "message": error[0],
+            "code": error[1],
+        }
+    }
+
+
+def _attempt(items: list[Json]) -> str | None:
+    """The command for a context that did not go through."""
+    text = "\n".join(_strings(items))
+    if found := _IGNORE.findall(text):
+        return str(found[-1])
+    calls = [i["arguments"] for i in items if i.get("type") == "function_call"]
+    done = any(json.loads(call).get("command") == SHRINK for call in calls)
+    return SHRINK if "shrink: yes" in text and not done else None
+
+
 def decide(body: Json) -> Answer:
     """The answer to one model call."""
     items = body["input"]
@@ -186,6 +235,8 @@ def decide(body: Json) -> Answer:
     # The newest inbox item can have more than one prompt.
     newest = next((p for p in reversed(prompts) if "[inbox item " in p), prompt)
     quiet = any(mark in newest for mark in QUIET)
+    if ATTEMPT in prompt and (step := _attempt(items)):
+        return Answer(tool="shell", arguments={"command": step})
     if items and items[-1].get("type") == "function_call_output":
         return _after(items, quiet)
     command = command_of(newest)
@@ -348,6 +399,9 @@ class Model:
             return refusal
         body = await request.json()
         self._number += 1
+        if error := fault_of(body):
+            LOG.info("call %d: refused, %s", self._number, error["error"]["code"])
+            return web.json_response(error, status=400)
         found = decide(body)
         LOG.info("call %d: %s", self._number, found.tool or "a text")
         whole = response(body, found, self._number)

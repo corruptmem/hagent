@@ -18,7 +18,10 @@ from pydantic_ai.messages import (
     ToolCallPart,
     UserPromptPart,
 )
+from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import estimate_token_count
+
+from agent_cli.files import media_tokens
 
 MAX_BYTES = 50 * 1024 * 1024
 
@@ -55,12 +58,21 @@ def prompt_at(messages: Sequence[ModelMessage], prompt: str) -> int | None:
 def size_of(messages: Sequence[ModelMessage]) -> int:
     """About how many tokens ``messages`` have, with no instructions: the file does not
     have them. The meter, the check and the command all use this size."""
-    return estimate_token_count(
+    texts = estimate_token_count(
         [
             replace(m, instructions=None) if isinstance(m, ModelRequest) else m
             for m in messages
         ]
     )
+    return texts + media_tokens(messages)
+
+
+def unmeasured(message: ModelMessage) -> ModelMessage:
+    """``message`` with no usage, for a context that changed. The meter would take the
+    old size of the context from it."""
+    if isinstance(message, ModelResponse) and message.usage.input_tokens:
+        return replace(message, usage=RequestUsage())
+    return message
 
 
 def parse(data: bytes) -> list[ModelMessage]:
@@ -76,11 +88,9 @@ def parse(data: bytes) -> list[ModelMessage]:
         raise BadContextError(msg[:500]) from None
 
 
-def check(
-    messages: Sequence[ModelMessage], *, prompt: str | None, limit: int | None
-) -> None:
+def check(messages: Sequence[ModelMessage], *, prompt: str | None) -> None:
     """Raise ``BadContextError`` when no call can use ``messages``. ``prompt`` is the
-    fingerprint of the prompt of the current turn, and ``limit`` the most tokens."""
+    fingerprint of the prompt of the current turn."""
     if not messages:
         msg = "the file has no message"
         raise BadContextError(msg)
@@ -93,10 +103,6 @@ def check(
     check_pairs(messages)
     if prompt is not None and prompt_at(messages, prompt) is None:
         msg = "the prompt of the current turn is not there, or its text changed"
-        raise BadContextError(msg)
-    size = size_of(messages)
-    if limit is not None and size > limit:
-        msg = f"the messages have about {size} tokens, and the limit is {limit}"
         raise BadContextError(msg)
 
 

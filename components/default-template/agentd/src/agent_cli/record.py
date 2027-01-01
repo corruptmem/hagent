@@ -7,6 +7,8 @@ An **event** is one JSON object with a ``type``. The same events go into
 - ``message``: a text of the model;
 - ``tool_call`` and ``tool_result``: with the same ``id``. A large result has its
   first and its last part and the ``path`` of the file with all of it;
+- ``rescue``: the provider did not take the context. ``step`` is ``attempt`` or
+  ``reset``, with the ``reason`` and the ``path`` of the old context after a reset;
 - ``turn_finished``: the answer, its ``destination``, the tokens and the cost. The
   answer is the whole text of the turn, also when the chat has it in more messages;
 - ``turn_failed``: the reason, and the same numbers. ``answer`` is the text that the
@@ -71,7 +73,6 @@ MAX_PASTE = 16_000
 PART = 3000
 # The time for all files of one item.
 DOWNLOAD_SECONDS = 120.0
-KEPT = "Kept in: "
 _LOG = re.compile(r"^Output: (/.+)$", re.MULTILINE)
 
 
@@ -99,6 +100,8 @@ class Record:
     open: dict[str, str] = field(default_factory=dict)
     # The calls that can end a turn (``end_silently``). A good one has no result.
     last_calls: set[str] = field(default_factory=set)
+    # The file with the whole result of a call, by the ID of the call.
+    kept: dict[str, Path] = field(default_factory=dict)
 
     @property
     def patience(self) -> float:
@@ -228,7 +231,7 @@ def end_event(result: Delivery) -> dict[str, Any]:
 
 
 def kept_line(path: Path) -> str:
-    return f"{KEPT}{path}"
+    return f"Kept in: {path}"
 
 
 @dataclass
@@ -335,6 +338,7 @@ class Recorder[T](AbstractCapability[T]):
             start=text[:PART],
             end=text[-PART:],
         )
+        self.record.kept[call.tool_call_id] = path
         return f"{text}\n{kept_line(path)}"
 
     def _keep_files(self, call: ToolCallPart, result: list[Any]) -> list[Any]:
@@ -349,6 +353,8 @@ class Recorder[T](AbstractCapability[T]):
                 continue
             if path := self.record.folder.keep_output(source.name, part.data):
                 paths.append(path)
+        if paths:
+            self.record.kept[call.tool_call_id] = paths[0]
         extra = {"path": str(paths[0])} if paths else {}
         self.record.result(call, ok=True, text="\n".join(shown), **extra)
         return [*result, *(kept_line(p) for p in paths)]
