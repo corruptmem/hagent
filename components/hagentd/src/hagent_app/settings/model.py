@@ -15,6 +15,7 @@ the API never returns their value (see ``keys.py``).
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ from hagent_app.providers.allowed_models import (
 from hagent_app.providers.cache import CacheLifetime, RequestForm, entry_from_data
 from hagent_app.skills.fetch import FetchError, check_source
 
+_LOG = logging.getLogger(__name__)
 USER_ID = re.compile(r"[0-9a-f]{32}")
 # A notify service of HA, without the ``notify.`` domain (TASK-158).
 NOTIFY_SERVICE = re.compile(r"[a-z0-9_]{1,128}")
@@ -480,6 +482,23 @@ class SettingsPatch:
     def changes(self) -> dict[str, Any]:
         """The settings that the request named, as JSON values."""
         return dict(self.values)
+
+
+def readable(name: str, value: Any) -> Any:
+    """A value of the database, as each reader gets it. The list of
+    ``egress_standard_hosts`` opens hosts, so a bad one counts as an empty list
+    (TASK-321), and the operator can write a new one. The other settings check
+    their value at each read."""
+    if split_name(name)[1] != "egress_standard_hosts":
+        return value
+    try:
+        if not isinstance(value, list):
+            msg = "it is not a list"
+            raise HostError(msg)  # noqa: TRY301 - one log line for each bad value
+        return list(parse_standard(map(str, value)))
+    except HostError as err:
+        _LOG.warning("the setting %s is not valid and counts as empty: %s", name, err)
+        return []
 
 
 class SettingsPatchError(ValueError):

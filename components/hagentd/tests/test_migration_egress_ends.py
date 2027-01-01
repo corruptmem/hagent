@@ -23,8 +23,18 @@ def test_the_revert_of_the_standard_list_keeps_the_own_hosts(tmp_path: Path) -> 
     migrate(conn)
     machine = {"egress": HOSTS, "egress_standard": True}
     agent = old_agent(conn, definition(name="On", kind="machine", machine=machine))
+    bad = old_agent(conn, definition(name="Bad", kind="machine"))
+    with conn:
+        conn.execute(
+            "UPDATE agent_versions SET definition = '{bad' WHERE agent_id = ?",
+            (bad.id,),
+        )
     revert = REVERT.with_name("20270101184258_egress_standard.sql")
     conn.executescript(revert.read_text())
+    kept = "SELECT definition FROM agent_versions WHERE agent_id = ?"
+    assert conn.execute(kept, (bad.id,)).fetchone()[0] == "{bad"
+    marker = "SELECT 1 FROM schema_migrations WHERE version = 20270101184258"
+    assert conn.execute(marker).fetchone() is None
     (found,) = conn.execute(
         "SELECT json_extract(definition, '$.machine') FROM agent_versions"
         " WHERE agent_id = ?",

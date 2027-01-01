@@ -4,7 +4,10 @@
 import { useState } from "react";
 import type { ScopedSettings } from "../../../api/types";
 import { helpId } from "../../../components/helpProps";
-import { SETTINGS_SECTIONS as SECTION } from "../../../help";
+import {
+  SETTINGS_SECTIONS as SECTION,
+  STANDARD_HOSTS_TEXT,
+} from "../../../help";
 import { has } from "../model";
 import { SelfSaving, SettingCard } from "../parts";
 import { usePatch } from "../usePatch";
@@ -28,6 +31,7 @@ export function NetworkPage({ data }: { data: ScopedSettings }) {
         defaultText="the built-in list"
         rows={12}
         placeholder="pypi.org:443"
+        source={STANDARD_HOSTS_TEXT.source}
       />
       <ListField
         data={data}
@@ -40,20 +44,23 @@ export function NetworkPage({ data }: { data: ScopedSettings }) {
   );
 }
 
-/** A list with one entry on each line. A list that equals the default stores null,
- * so a later default applies. */
+/** A list with one entry on each line. A save stores the list, also when it equals
+ * the default. Only "Revert to default" stores null, so a later default applies. */
 function ListField({
   data,
   name,
   defaultText,
   rows,
   placeholder,
+  source,
 }: {
   data: ScopedSettings;
   name: Name;
   defaultText: string;
   rows: number;
   placeholder: string;
+  /** Says if the field shows the default or a stored list. */
+  source?: { default: string; stored: string };
 }) {
   const patch = usePatch();
   const [draft, setDraft] = useState<string | null>(null);
@@ -63,7 +70,7 @@ function ListField({
   const value = draft ?? current;
   const send = (next: string[] | null) => {
     patch.mutate(
-      { [name]: next?.join("\n") === normal ? null : next },
+      { [name]: next },
       {
         onSuccess: () => {
           setDraft(null);
@@ -77,7 +84,7 @@ function ListField({
       controlId={name}
       defaultText={defaultText}
       dirty={draft !== null && entries(draft).join("\n") !== current}
-      modified={current !== normal}
+      modified={data.settings[name] != null}
       busy={patch.isPending}
       error={patch.error}
       onSave={() => {
@@ -101,6 +108,11 @@ function ListField({
           setDraft(e.target.value);
         }}
       />
+      {source ? (
+        <span className="meta">
+          {data.settings[name] == null ? source.default : source.stored}
+        </span>
+      ) : null}
     </SelfSaving>
   );
 }

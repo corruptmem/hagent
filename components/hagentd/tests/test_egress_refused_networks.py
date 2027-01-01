@@ -10,9 +10,12 @@ closes the open connections to a refused address (``test_machine_egress.py``).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from ipaddress import ip_network
 from pathlib import Path
 
@@ -28,6 +31,7 @@ from hagent_app.machine.component import (
 )
 from hagent_app.machine.component import STANDARD_HOSTS as STANDARD_SETTING
 from hagent_app.settings import SettingsComponent
+from hagent_app.settings.api import settings_view
 from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
     Actor,
@@ -121,21 +125,43 @@ async def test_only_the_operator_changes_the_setting(tmp_path: Path) -> None:
 class _Stored:
     """A settings component with one stored value, which no save checked."""
 
-    loaded = True
-
-    def __init__(self, value: object, name: str = REFUSED_NETWORKS) -> None:
+    def __init__(self, value: object) -> None:
         self.value = value
-        self.name = name
 
     def stored(self, name: str) -> object:
-        return self.value if name == self.name else None
+        return self.value if name == REFUSED_NETWORKS else None
 
 
-@pytest.mark.parametrize("value", ["a.example:443", ["a.example:443", "192.0.2.7:443"]])
-def test_a_bad_stored_standard_list_opens_nothing(value: object) -> None:
-    store = _Stored(value, STANDARD_SETTING)
-    machine = HarnessSettings(store, "machine")  # type: ignore[arg-type]
-    assert machine.egress_standard_hosts() == ()
+def _execute(conn: sqlite3.Connection, sql: str, value: str) -> None:
+    conn.execute(sql, (value,))
+
+
+async def test_a_bad_stored_standard_list_is_empty_for_each_reader(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """TASK-321: after a load and after a restore. A save repairs it."""
+    async with _settings(tmp_path) as settings:
+        service, machine = settings.service(), settings.harness("machine")
+        for bad in ("a.example:443", None, ["a.example:443", "192.0.2.7:443"]):
+            raw = json.dumps(bad)
+            await service.update({STANDARD_SETTING: ["b.example:443"]}, PERSON)
+            sql = partial(_execute, sql="UPDATE app_settings SET value = ?", value=raw)
+            await service._db.run(sql)
+            caplog.clear()
+            await service.load()
+            assert "counts as empty" in caplog.text
+            assert machine.egress_standard_hosts() == ()
+            assert settings_view(settings)["settings"][STANDARD_SETTING] == []
+        entry = await service.update({STANDARD_SETTING: ["b.example:443"]}, PERSON)
+        assert machine.egress_standard_hosts() == ("b.example:443",)
+        await service._db.run(
+            lambda c: c.execute(
+                "UPDATE app_settings_history SET before = ?",
+                (json.dumps({STANDARD_SETTING: "a.example:443"}),),
+            )
+        )
+        await service.restore(entry, to="before", actor=PERSON)
+        assert machine.egress_standard_hosts() == ()
 
 
 def test_a_bad_stored_value_logs_one_warning(

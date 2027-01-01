@@ -550,6 +550,27 @@ describe("fields that save themselves", () => {
     });
   });
 
+  it("keeps the reset of an own list that equals the built-in list (TASK-321)", async () => {
+    const same = { egress_standard_hosts: ["pypi.org:443"] };
+    const api = settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(makeSettings({ settings: same, defaults: same }))
+        : undefined,
+    );
+    await openSettings("machine", "network");
+    expect(screen.getByText(/^Your own list/)).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Revert to default: Common developer sites",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        api.calls.filter((c) => c.method !== "GET").map((c) => c.body),
+      ).toEqual([{ "machine.egress_standard_hosts": null }]);
+    });
+  });
+
   it("shows the error of a save at its field and keeps the text", async () => {
     settingsApi((call) =>
       call.method === "PATCH"

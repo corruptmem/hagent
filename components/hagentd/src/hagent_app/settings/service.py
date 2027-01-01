@@ -29,6 +29,7 @@ from hagent_app.settings.model import (
     HistoryAction,
     HistoryEntry,
     operator_only,
+    readable,
     setting_names,
 )
 from hagent_app.storage import transaction
@@ -142,7 +143,7 @@ class SettingsService:
                     keys[provider] = Secret(json.loads(raw))
                     saved[provider] = updated_at
             elif name in known:
-                values[name] = json.loads(raw)
+                values[name] = readable(name, json.loads(raw))
             else:
                 _LOG.warning("ignoring unknown setting %r", name)
         self._values = values
@@ -333,7 +334,8 @@ class SettingsService:
         entry = await self.history_entry(entry_id)
         if entry is None:
             raise KeyError(entry_id)
-        target = entry.before if to == "before" else entry.after
+        found = entry.before if to == "before" else entry.after
+        target = {n: readable(n, v) for n, v in found.items() if v is not None}
         async with self._lock:
             if base_id is not None:
                 newest = (await self.history(limit=1))[0].id

@@ -29,6 +29,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -869,11 +870,15 @@ class MachineComponent:
             return
         steps = [self.egress.check_again()]
         if STANDARD_HOSTS in names:
-            steps.append(self.check_metadata())
+            steps.append(self.check_metadata(wait=True))
         for step in steps:
-            task = asyncio.create_task(step, name="egress-settings")
-            self._after.add(task)
-            task.add_done_callback(self._after.discard)
+            self._run_after(step, "egress-settings")
+
+    def _run_after(self, step: Coroutine[Any, Any, None], name: str) -> None:
+        """Run ``step`` in the background, until the stop of the component."""
+        task = asyncio.create_task(step, name=name)
+        self._after.add(task)
+        task.add_done_callback(self._after.discard)
 
     async def stop(self) -> None:
         try:
@@ -2377,10 +2382,11 @@ class MachineComponent:
             await asyncio.sleep(METADATA_SECONDS)
             await self.check_metadata()
 
-    async def check_metadata(self) -> None:
+    async def check_metadata(self, *, wait: bool = False) -> None:
         """One check of ``_metadata_upkeep``. It skips an agent with a held
         lock: a long Incus operation of one machine must not delay the
-        others. The next check sees that agent again."""
+        others. The next check sees that agent again. With ``wait``, a task of its
+        own waits for that lock and then reads the newest state (TASK-321)."""
         if self._reader is None:
             return
         try:
@@ -2393,10 +2399,14 @@ class MachineComponent:
             if not agent.enabled or not MACHINE.owns(agent.definition):
                 continue
             lock = self._agent_lock(agent.id)
-            if lock.locked():
-                continue
-            async with lock:
-                await self._refresh_metadata(agent.id)
+            if not lock.locked():
+                await self._refresh_when_free(agent.id)
+            elif wait:
+                self._run_after(self._refresh_when_free(agent.id), "metadata")
+
+    async def _refresh_when_free(self, agent_id: str) -> None:
+        async with self._agent_lock(agent_id):
+            await self._refresh_metadata(agent_id)
 
     async def _run_machine(self, agent_id: str) -> None:
         """Make the machine run. The caller holds the lock of the agent."""

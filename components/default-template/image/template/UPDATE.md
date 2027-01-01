@@ -80,7 +80,8 @@ back everything since then.
 ## What an update does not change
 
 - The Debian packages. Newer agents use ripgrep: `apt-get update && apt-get install
-  --yes ripgrep`. It needs the Debian hosts in the allowlist, so ask the operator for them.
+  --yes ripgrep`. It needs the Debian hosts in the allowlist. A new agent has them. An older one asks
+  the operator for them.
 - `/etc/hagent-image`: the version of the image that the machine started from. The version of
   the program is in `git log`.
 - `agent-origin.service`: it only gives a new machine its git origin.

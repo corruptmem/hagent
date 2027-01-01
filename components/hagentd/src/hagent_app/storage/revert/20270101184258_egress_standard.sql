@@ -6,7 +6,7 @@
 -- stops it.
 --
 -- The older release refuses the definition field machine.egress_standard. This file
--- removes it from each version.
+-- removes it from each version. A version that is no JSON stays as it is.
 --
 -- Limits: an agent then reaches only the hosts of its own list. The older release
 -- ignores the setting machine.egress_standard_hosts, so the row of it stays.
@@ -15,7 +15,8 @@ BEGIN;
 
 UPDATE agent_versions
 SET definition = json_remove(definition, '$.machine.egress_standard')
-WHERE json_type(definition, '$.machine.egress_standard') IS NOT NULL;
+WHERE CASE WHEN json_valid(definition)
+    THEN json_type(definition, '$.machine.egress_standard') END IS NOT NULL;
 
 DELETE FROM schema_migrations WHERE version = 20270101184258;
 

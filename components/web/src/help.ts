@@ -1700,6 +1700,10 @@ export const STANDARD_HOSTS_TEXT = {
   count: (n: number) => (n === 1 ? "Show 1 host" : `Show ${String(n)} hosts`),
   list: "Common developer sites",
   change: "Change the list for all agents",
+  source: {
+    default: "The built-in list. New versions of hagent can change it.",
+    stored: "Your own list. New versions of hagent do not change it.",
+  },
 } as const;
 
 /** The action that allows a refused host (TASK-293.8). */

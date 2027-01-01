@@ -132,6 +132,10 @@ async def test_the_channel_cannot_change_the_list(env: Env) -> None:
     assert not now.definition.machine.egress_standard
 
 
+def _waiting(env: Env) -> int:
+    return [t.get_name() for t in env.machine._after].count("metadata")
+
+
 async def test_a_changed_standard_list_reaches_a_running_machine(env: Env) -> None:
     """TASK-321: ``GET /self``, ``permissions.json`` and the provider tools follow
     the setting, with no new version and no wake of the agent."""
@@ -156,6 +160,14 @@ async def test_a_changed_standard_list_reaches_a_running_machine(env: Env) -> No
     env.machine.settings_changed({STANDARD_HOSTS})
     await asyncio.gather(*env.machine._after)
     assert await shown() == {"allow": ["b.example:443", "c.example:443"], "ends": end}
+    # A busy machine gets the newest list when its step ends.
+    async with env.machine._agent_lock(agent.id):
+        for hosts in (["d.example:443"], ["e.example:443"]):
+            env.standard[:] = hosts
+            env.machine.settings_changed({STANDARD_HOSTS})
+            await wait_until(lambda: _waiting(env) > 0)
+    await asyncio.gather(*env.machine._after)
+    assert (await shown())["allow"] == ["b.example:443", "e.example:443"]
     assert (await env.h.agents.get(agent.id)).version == 1
     wakes = await env.h.db.run(
         lambda c: c.execute("SELECT COUNT(*) FROM machine_inbox").fetchone()[0]

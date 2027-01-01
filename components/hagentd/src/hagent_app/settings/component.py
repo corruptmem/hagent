@@ -34,7 +34,6 @@ from hagent_app.common.egress_hosts import (
     HostError,
     IPNetwork,
     parse_network,
-    parse_standard,
 )
 from hagent_app.harness.descriptor import (
     BUDGET_SETTINGS,
@@ -291,13 +290,6 @@ def _usd(value: Any) -> float | None:
     return None
 
 
-def _standard_hosts(stored: Any) -> tuple[str, ...]:
-    if not isinstance(stored, list):
-        msg = "it is not a list"
-        raise HostError(msg)
-    return parse_standard(map(str, stored))
-
-
 class HarnessSettings:
     """The harness settings of one harness (TASK-208.4), as the harness
     and the surface read them.
@@ -315,9 +307,6 @@ class HarnessSettings:
         # each check.
         self._networks_key: tuple[bool, tuple[str, ...]] = (True, ())
         self._networks: tuple[IPNetwork, ...] = ()
-        # The last checked ``egress_standard_hosts``, for the same reason.
-        self._standard_key: object = None
-        self._standard: tuple[str, ...] = ()
 
     def _names(self) -> tuple[str, ...]:
         try:
@@ -392,25 +381,12 @@ class HarnessSettings:
 
     def egress_standard_hosts(self) -> tuple[str, ...]:
         """The ``egress_standard_hosts`` setting (TASK-321): the stored list, else
-        the built-in one. Before the settings load, and for a stored value that the
-        app cannot read, it is empty: the list opens hosts, so it fails closed."""
+        the built-in one. Before the settings load, it is empty: the list opens hosts,
+        so it fails closed. ``readable`` checked the stored value."""
         if not self._component.loaded:
             return ()
         stored = self.stored("egress_standard_hosts")
-        if stored is None:
-            return STANDARD_HOSTS
-        if stored != self._standard_key:
-            try:
-                self._standard = _standard_hosts(stored)
-            except HostError as err:
-                _LOG.warning(
-                    "the setting egress_standard_hosts is not valid, and the"
-                    " standard list is empty: %s",
-                    err,
-                )
-                self._standard = ()
-            self._standard_key = stored
-        return self._standard
+        return STANDARD_HOSTS if stored is None else tuple(stored)
 
     def trace_limits(self) -> dict[str, int]:
         """The ``trace_limits`` setting (TASK-210.18): each field of the
