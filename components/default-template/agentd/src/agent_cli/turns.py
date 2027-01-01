@@ -72,6 +72,7 @@ from agent_cli.models import (
     call_cause,
     call_refused,
     call_state,
+    error_text,
     has_cap,
     portable,
     run_settings,
@@ -202,19 +203,27 @@ class CutError(Exception):
 
 
 def cause_of(err: BaseException) -> str:
-    """The cause of a failed run, for the operator and for the history. The text of a
-    provider can have what the provider blocks. So its errors have a text of this
-    program here, and the folder of the turn has the real one (``Rescue``)."""
-    if fault := fault_of(err):
-        return CAUSES[fault]
+    """The cause of a failed run, for the trace and the state of the agent. It can have
+    the text of a provider, so no answer and no history gets it (``_told_cause``)."""
     if isinstance(err, TurnOverError):
         return "the turn took too long"
     if isinstance(err, TimeoutError):
         return f"one step took too long: {err}".rstrip(": ")[:MAX_CAUSE]
+    if isinstance(err, ModelHTTPError):
+        text = error_text(err) or err
+        return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
+    return f"{err or type(err).__name__}"[:MAX_CAUSE]
+
+
+def _told_cause(err: BaseException) -> str:
+    """The cause for the operator and for the history. The text of a provider can quote
+    what the provider blocks, so each of its errors has a text of this program."""
+    if fault := fault_of(err):
+        return CAUSES[fault]
     call = err.__cause__ if isinstance(err, BlockedError) else err
     if isinstance(call, ModelHTTPError):
         return f"the model call failed ({call.status_code}): {call_cause(call)}"
-    return f"{err or type(err).__name__}"[:MAX_CAUSE]
+    return cause_of(err)
 
 
 def build_agent() -> Agent[Turn, str]:
@@ -720,7 +729,7 @@ class Turns:
                     if more is None:
                         return ChatRun(None, seen, turn.lost, err)
                     step = more
-                    about = rescue.about(step)
+                    about = {**rescue.about(step), "reason": cause_of(err)}
                     log.warning("a rescue of the context: %s", about["step"])
                     turn.record.add("rescue", **about)
                 else:
@@ -1232,7 +1241,7 @@ class Turns:
 def _failure(err: BaseException, what: str = "this") -> str:
     if above_budget(err.__cause__ or err):
         return SMALL_BUDGET.format(what=what)
-    return f"I could not finish {what}. Cause: {cause_of(err)}."
+    return f"I could not finish {what}. Cause: {_told_cause(err)}."
 
 
 def _is_response(message: ModelMessage) -> TypeIs[ModelResponse]:

@@ -403,7 +403,7 @@ too. The rescue has two steps (`rescue.py`):
 
 **The cause is a fixed text** for each kind of error. The text of a provider can quote what the
 provider blocks, and each later call would send it again. So no context and no answer has it.
-It is in `inputs/` in the folder of the turn, as `model-error.txt`.
+It is in `turn.jsonl` in the folder of the turn, as the `reason`.
 
 | Error | The attempt | The reset |
 |---|---|---|

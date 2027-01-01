@@ -275,7 +275,6 @@ class Rescue:
     # Also a call with no old context costs more than the budget of a day.
     small_budget: bool = field(default=False, init=False)
     _reset: bool = field(default=False, init=False)
-    _fault: Fault | None = field(default=None, init=False)
     # The kinds that had their attempt, as ``fault in LONG``.
     _tried: set[bool] = field(default_factory=set, init=False)
     _attempts: int = field(default=0, init=False)
@@ -321,9 +320,7 @@ class Rescue:
         """The next step after a run that failed with ``err``. ``None``: there is none.
         ``seen`` has the messages of the run, ``past`` its history and ``text`` its
         prompt. ``taken`` is the last input of the turn that the provider took."""
-        fault = self._fault = fault_of(err, seen)
-        # No note and no answer has this text: it can have what the provider blocks.
-        self.folder.keep_text("model-error.txt", str(err.__cause__ or err))
+        fault = fault_of(err, seen)
         if fault is None or (self.careful and not taken):
             self.small_budget = fault is Fault.TOO_DEAR
             return None
@@ -502,7 +499,6 @@ class Rescue:
         new = bool(step.lost)
         return {
             "step": "reset" if new else "attempt",
-            "reason": CAUSES[self._fault] if self._fault else "",
             **({"path": str(old)} if new else {}),
         }
 

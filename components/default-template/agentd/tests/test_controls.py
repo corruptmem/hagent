@@ -251,14 +251,17 @@ async def test_a_choice_that_the_provider_refuses_keeps_the_whole_history(
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Any:
         # The other model takes only a call with no history.
         if len(messages) > 1 and "Next" not in str(messages[-1]):
-            return ModelHTTPError(status, "m", {"error": {"message": "too long"}})
+            return ModelHTTPError(
+                status, "m", {"error": {"message": "too long and private"}}
+            )
         return "Hello."
 
     item = fake.put("message", {"text": "Hi", "options": choice})
     model = await _do(settings, fake, script, item)
     assert len(model.seen) == 1
     (answer,) = fake.posted()
-    assert "too long" in answer["text"]
+    assert "Cause: the " in answer["text"]
+    assert "PRIVATE" not in answer["text"]
     assert HISTORY_STAYS in answer["text"]
     assert "lost" not in answer["text"]
     history = History(main_folder(settings))
