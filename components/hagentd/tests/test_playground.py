@@ -4,6 +4,7 @@ container. ``mise run playground:test`` tests the whole of it.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import json
@@ -95,6 +96,19 @@ def test_incus_loses_only_what_a_playground_made(
 def _call(prompt: str, *more: dict[str, Any]) -> dict[str, Any]:
     first = {"role": "user", "content": [{"type": "input_text", "text": prompt}]}
     return {"model": "gpt-test", "input": [first, *more]}
+
+
+def test_the_scripted_model_knows_the_texts_of_the_default_agent() -> None:
+    """With an old text, the agent does nothing after an approval (TASK-326)."""
+    source = FOLDER.parent / "default-template/agentd/src/agent_cli"
+    texts = [
+        node.value
+        for file in source.glob("*.py")
+        for node in ast.walk(ast.parse(file.read_text()))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    for mark in model.AGENT_MARKS:
+        assert any(mark in text for text in texts), mark
 
 
 async def test_the_scripted_model_refuses_a_real_key() -> None:
