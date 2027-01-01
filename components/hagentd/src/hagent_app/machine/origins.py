@@ -87,7 +87,8 @@ _ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]{1,255}")
 # Browsers do not know the directive ``webrtc``, so ``GUARD`` removes WebRTC. A
 # ``srcdoc`` frame would give a view a new window with WebRTC, and ``frame-src``
 # does not stop such a frame. Trusted Types do: each text that a script turns into
-# HTML passes the policy of ``GUARD`` first.
+# HTML passes the policy of ``GUARD`` first. The proxy page shows no view in a browser
+# that does not keep to these two rules (``safe``).
 VIEW_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data: blob:; font-src data:; media-src data: blob:; "
@@ -99,7 +100,7 @@ VIEW_CSP = (
 GUARD = """
 delete window.RTCPeerConnection;
 delete window.webkitRTCPeerConnection;
-window.trustedTypes?.createPolicy("default", {
+window.trustedTypes.createPolicy("default", {
   createHTML: (text, _type, sink) => {
     if (/srcdoc/i.test(text) || /srcdoc/i.test(sink)) throw new TypeError("no frames");
     return text;
@@ -120,7 +121,25 @@ iframe{border:0;width:100%;height:100%;display:block}</style></head>
 const UI = __UI_ORIGIN__;
 const CSP = __VIEW_CSP__;
 const GUARD = __GUARD__;
-window.trustedTypes?.createPolicy("default", { createHTML: (text) => text });
+// The test is the behaviour, not the name of the browser: this page has the same
+// policy as a view. Without a default policy, a text must not become HTML here.
+function safe() {
+  try {
+    delete window.RTCPeerConnection;
+    delete window.webkitRTCPeerConnection;
+  } catch {
+    return false;
+  }
+  if (window.RTCPeerConnection || window.webkitRTCPeerConnection) return false;
+  try {
+    document.createElement("iframe").srcdoc = "x";
+    return false;
+  } catch {
+    return Boolean(window.trustedTypes);
+  }
+}
+const SAFE = safe();
+if (SAFE) window.trustedTypes.createPolicy("default", { createHTML: (text) => text });
 let inner = null;
 function toUi(message) { window.parent.postMessage(message, UI); }
 function withPolicy(html) {
@@ -133,7 +152,7 @@ window.addEventListener("message", (event) => {
   const data = event.data;
   if (!data || data.jsonrpc !== "2.0") return;
   if (event.source === window.parent) {
-    if (event.origin !== UI) return;
+    if (event.origin !== UI || !SAFE) return;
     if (data.method === "ui/notifications/sandbox-resource-ready") {
       if (inner) inner.remove();
       inner = document.createElement("iframe");
@@ -153,7 +172,8 @@ window.addEventListener("message", (event) => {
     toUi(data);
   }
 });
-toUi({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {} });
+const state = SAFE ? "sandbox-proxy-ready" : "sandbox-unsafe";
+toUi({ jsonrpc: "2.0", method: "ui/notifications/" + state, params: {} });
 </script></body></html>
 """
 

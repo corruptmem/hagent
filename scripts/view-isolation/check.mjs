@@ -34,6 +34,27 @@ const results = await page.evaluate(() => window.results);
 const foreign = await page.evaluate(() => window.foreign);
 const hits = (await (await fetch(`${ui}/hits`)).json()).hits;
 await page.screenshot({ path: out });
+
+// A browser that does not keep to Trusted Types gets no view: the proxy page says so.
+// The check takes the rule out of the policy, which gives the same behaviour.
+const old = await browser.newPage();
+await old.route("**/view-proxy**", async (route) => {
+  const answer = await route.fetch();
+  const headers = answer.headers();
+  const name = "content-security-policy";
+  headers[name] = headers[name].replace(/require-trusted-types-for 'script';?/, "");
+  await route.fulfill({ response: answer, headers });
+});
+await old.addInitScript(() => {
+  window.said = [];
+  window.addEventListener("message", (e) => window.said.push(e.data?.method));
+});
+await old.goto(ui);
+await old
+  .waitForFunction(() => window.said.length >= 2, null, { timeout: 15000 })
+  .catch(() => undefined);
+const said = await old.evaluate(() => window.said);
+const inner = old.frames().filter((f) => f.parentFrame()?.parentFrame()).length;
 await browser.close();
 
 const failures = [];
@@ -63,6 +84,8 @@ console.log(JSON.stringify({ results, foreign, hits, popups }, null, 1));
 // report comes from the proxy window; the forged request does not.
 console.log(`messages from a window that is not a proxy: ${foreign}`);
 if (foreign < 2) failures.push("the forged requests did not arrive as foreign");
+if (inner || said.length !== 2 || said.some((m) => !m?.endsWith("/sandbox-unsafe")))
+  failures.push(`an unsafe browser got a view: ${inner} frames, ${said.join(", ")}`);
 if (failures.length) {
   console.log("FAIL\n" + failures.join("\n"));
   process.exit(1);
