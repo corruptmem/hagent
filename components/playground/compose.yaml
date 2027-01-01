@@ -1,8 +1,9 @@
 # The playground: the real app, UI, hagent-cli and agent with a throwaway Home
-# Assistant, in ordinary containers. Start it with `mise run playground`: play.py sets
-# the variables. README.md describes it.
+# Assistant. Start it with `mise run playground`: play.py sets the variables. README.md
+# describes it. The machines of the agents are no containers of this file: the real Incus
+# of this computer runs them (machines.py).
 #
-# **No container reaches the network of the computer.** A home can have a real Home
+# **No part of it reaches the network of the computer.** A home can have a real Home
 # Assistant, and the playground must never find it:
 #
 # - The network `inside` is internal: it has no route out, also not to this computer.
@@ -11,11 +12,18 @@
 #   `homeassistant` can lead to a real one. No network has a name below `.invalid`
 #   (RFC 6761). `dns_search: .` adds no domain to a name, and `dns` names no server.
 # - The programs prove that Home Assistant is the one of this start (net.py).
+# - A machine has no network at all. Its way out is the egress proxy of the app.
 #
-# Two containers are also in another network: `door` takes the connections of the
-# person, on 127.0.0.1 only. This network leads to this computer (its gateway), and
-# only the program door.py keeps the door away from it. `way-out` exists only with a real key, and it leads only
-# to the model providers.
+# Three containers also have another network. A filter in the kernel (filter.sh) closes it
+# before they start. The container with the filter has the network, and the other one uses
+# it:
+#
+# - `door-net` takes the connections of the person, on 127.0.0.1 only, for `door`. The
+#   filter lets only the answers out.
+# - `net` is the network of the app. The app needs the internet and its names for the
+#   egress proxy. The filter refuses each address that is not on the internet.
+# - `way-out-net` is the network of `way-out`, which exists only with a real key. The
+#   filter lets it reach only port 443 of an address on the internet.
 
 x-closed: &closed
   dns: [127.0.0.1]
@@ -29,40 +37,27 @@ x-program: &program
   healthcheck: { disable: true }
   stop_grace_period: 1s
 
-# A machine: the container of one agent. It has no network, and it mounts only the
-# folders of its own slot, read-only.
-#
-# Its image is read-only too. The agent writes only to the folders below `tmpfs`. They
-# are in memory and end with the container. When a person deletes the agent, runner.py
-# ends the container and Docker starts it again. So the next agent finds no file, no
-# process and no log of the one before.
-x-machine: &machine
-  image: ${PLAYGROUND_PROJECT}-machine:${PLAYGROUND_TAG}
+# The network of another container, and the filter on its way out (filter.sh).
+x-filter: &filter
+  image: ${PLAYGROUND_PROJECT}-tools:${PLAYGROUND_TAG}
   pull_policy: never
-  command: ["/usr/bin/python3", "-u", "/playground/runner.py"]
-  working_dir: /
+  entrypoint: ["sh", "/playground/filter.sh"]
   init: true
-  network_mode: none
+  environment:
+    PLAYGROUND_REFUSED: ${PLAYGROUND_REFUSED}
+  volumes:
+    - ./filter.sh:/playground/filter.sh:ro
+  tmpfs: [/run]
   read_only: true
-  tmpfs:
-    - /srv:exec,mode=755
-    - /root:exec,mode=700
-    - /home:exec,mode=755
-    - /opt:exec,mode=755
-    - /var:exec,mode=755
-    - /run:exec,mode=755
-    - /tmp:exec,mode=1777
-  # The limits that app.py names to the app. The page of the machine shows what the
-  # kernel says (use.py). The memory is also for the files in these folders. With no
-  # swap, the limit holds for both together.
-  mem_limit: 2g
-  memswap_limit: 2g
-  cpus: 1
-  pids_limit: 2000
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: ["no-new-privileges:true"]
   stop_grace_period: 1s
-  restart: unless-stopped
-  depends_on:
-    pristine: { condition: service_completed_successfully }
+  healthcheck:
+    test: ["CMD", "test", "-e", "/run/closed"]
+    start_period: 60s
+    start_interval: 200ms
+    interval: 1h
 
 services:
   ha:
@@ -83,12 +78,28 @@ services:
       - ./entity_notes:/config/custom_components/entity_notes:ro
     stop_grace_period: 1s
 
+  # The network of the app, and the filter on its way out. The app can start again and
+  # again, and the filter stays.
+  net:
+    <<: *filter
+    build: { context: ., target: tools }
+    command: [app]
+    # Not `closed`: the app looks for the names of the internet. A name of the home finds
+    # an address, and the filter refuses it.
+    dns_search: .
+    networks: { inside: { aliases: [app.playground.invalid] }, outside: {} }
+
   # Only this container starts with the keys of the model providers. The recorder sees
   # them in the calls.
   hagentd:
-    <<: [*program, *closed]
-    networks: { inside: { aliases: [app.playground.invalid] } }
-    depends_on: [door, ha, incus, recorder]
+    <<: *program
+    network_mode: service:net
+    depends_on:
+      net: { condition: service_healthy }
+      door: { condition: service_started }
+      ha: { condition: service_started }
+      incus: { condition: service_started }
+      recorder: { condition: service_started }
     build: ../../build/playground/hagent
     entrypoint: ["python", "-u", "/playground/app.py"]
     init: true
@@ -103,8 +114,11 @@ services:
       PLAYGROUND_SCRIPTED: ${PLAYGROUND_SCRIPTED}
       PLAYGROUND_HOST: ${PLAYGROUND_HOST}
       PLAYGROUND_PORT: ${PLAYGROUND_PORT}
-      PLAYGROUND_ROOT: /var/lib/hagent-machines
-      PLAYGROUND_INCUS_SOCKET: /run/incus/unix.socket
+      PLAYGROUND_PROJECT: ${PLAYGROUND_PROJECT}
+      PLAYGROUND_ROOT: ${PLAYGROUND_ROOT}
+      PLAYGROUND_POOL: ${PLAYGROUND_POOL}
+      PLAYGROUND_IDMAP_FIRST: ${PLAYGROUND_IDMAP_FIRST}
+      PLAYGROUND_IDMAP_SLOTS: ${PLAYGROUND_IDMAP_SLOTS}
       PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
       PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
       PYTHONDONTWRITEBYTECODE: "1"
@@ -115,26 +129,16 @@ services:
       - data:/data
       - secrets:/playground/secrets:ro
       - ui:/ui:ro
-      - incus:/run/incus
-      - root:/var/lib/hagent-machines
-      - bin:/var/lib/hagent-machines/tools
-      - ipc-1:/var/lib/hagent-machines/slots/1/ipc
-      - ipc-2:/var/lib/hagent-machines/slots/2/ipc
-      - ipc-3:/var/lib/hagent-machines/slots/3/ipc
-      - ipc-4:/var/lib/hagent-machines/slots/4/ipc
-      - run-1:/var/lib/hagent-machines/slots/1/run
-      - run-2:/var/lib/hagent-machines/slots/2/run
-      - run-3:/var/lib/hagent-machines/slots/3/run
-      - run-4:/var/lib/hagent-machines/slots/4/run
+      - incus:/run/incus:ro
+      # Incus reads the paths of the machine folder and of the pool as paths of this
+      # computer. So they are the same in the container.
+      - ${PLAYGROUND_ROOT}:${PLAYGROUND_ROOT}
+      - ${PLAYGROUND_POOL_DIR}:${PLAYGROUND_POOL_DIR}:ro
 
-  door:
-    <<: [*program, *closed]
-    entrypoint: ["python", "-u", "/playground/door.py"]
-    init: true
+  door-net:
+    <<: [*filter, *closed]
+    command: [door]
     networks: { inside: { aliases: [door.playground.invalid] }, door: {} }
-    environment:
-      PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
-      PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
     ports:
       - "127.0.0.1:${PLAYGROUND_PORT}:8099"
       - "127.0.0.1:${PLAYGROUND_HA_PORT}:8123"
@@ -142,6 +146,17 @@ services:
       # The own pages of the agents. The UI names these ports, so they are the same
       # on the host.
       - "127.0.0.1:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}:${PLAYGROUND_PAGE_PORT_FIRST}-${PLAYGROUND_PAGE_PORT_LAST}"
+
+  door:
+    <<: *program
+    entrypoint: ["python", "-u", "/playground/door.py"]
+    init: true
+    network_mode: service:door-net
+    depends_on:
+      door-net: { condition: service_healthy }
+    environment:
+      PLAYGROUND_PAGE_PORT_FIRST: ${PLAYGROUND_PAGE_PORT_FIRST}
+      PLAYGROUND_PAGE_PORT_LAST: ${PLAYGROUND_PAGE_PORT_LAST}
     volumes:
       - ./door.py:/playground/door.py:ro
     read_only: true
@@ -172,14 +187,22 @@ services:
     mem_limit: 2g
 
   # The way to the model providers. play.py starts it only with a real key.
-  way-out:
-    <<: *program
+  way-out-net:
+    <<: *filter
+    command: [way-out]
     # Not `closed`: it needs the name server of the computer for the three hosts.
     dns_search: .
     profiles: [real]
+    networks: { inside: { aliases: [way-out.playground.invalid] }, outside: {} }
+
+  way-out:
+    <<: *program
+    profiles: [real]
+    network_mode: service:way-out-net
+    depends_on:
+      way-out-net: { condition: service_healthy }
     entrypoint: ["python", "-u", "/playground/way_out.py"]
     init: true
-    networks: { inside: { aliases: [way-out.playground.invalid] }, outside: {} }
     volumes:
       - ./door.py:/playground/door.py:ro
       - ./way_out.py:/playground/way_out.py:ro
@@ -200,7 +223,8 @@ services:
     command:
       - sh
       - -c
-      - cp -r dist/. /ui/ && exec npx vite build --watch --outDir /ui --emptyOutDir false
+      # The volume of the service has the files of the version before.
+      - find /ui -mindepth 1 -delete; cp -r dist/. /ui/ && exec npx vite build --watch --outDir /ui --emptyOutDir false
     network_mode: none
     volumes:
       - ../web/src:/src/components/web/src:ro
@@ -208,38 +232,86 @@ services:
       - ui:/ui
     stop_grace_period: 1s
 
-  # The stand-in for Incus.
+  # The gate to Incus: the app reaches only the project of this playground.
   incus:
-    <<: [*program, *closed]
-    networks: { inside: { aliases: [incus.playground.invalid] } }
-    entrypoint: ["python", "-u", "/playground/incus.py"]
+    <<: *program
+    network_mode: none
+    entrypoint: ["python", "-u", "/playground/incus_gate.py"]
     init: true
     environment:
-      PLAYGROUND_ROOT: /var/lib/hagent-machines
-      PLAYGROUND_INCUS_SOCKET: /run/incus/unix.socket
-      PLAYGROUND_STATE: /state
-      PLAYGROUND_SOURCE: /source
-      PLAYGROUND_MIRROR: /mirror
+      PLAYGROUND_INCUS_CERTIFICATE: ${PLAYGROUND_INCUS_CERTIFICATE:-}
     volumes:
-      - ./incus.py:/playground/incus.py:ro
-      # The machines get only the program files of this folder (`Mirror`).
-      - ${HAGENT_AGENT_DIR}/agentd/src:/source:ro
-      - source:/mirror
-      - state:/state
+      - ./incus_gate.py:/playground/incus_gate.py:ro
       - incus:/run/incus
-      - root:/var/lib/hagent-machines
-      - ipc-1:/var/lib/hagent-machines/slots/1/ipc
-      - ipc-2:/var/lib/hagent-machines/slots/2/ipc
-      - ipc-3:/var/lib/hagent-machines/slots/3/ipc
-      - ipc-4:/var/lib/hagent-machines/slots/4/ipc
-      - run-1:/var/lib/hagent-machines/slots/1/run
-      - run-2:/var/lib/hagent-machines/slots/2/run
-      - run-3:/var/lib/hagent-machines/slots/3/run
-      - run-4:/var/lib/hagent-machines/slots/4/run
-      - ctl-1:/var/lib/hagent-machines/slots/1/ctl
-      - ctl-2:/var/lib/hagent-machines/slots/2/ctl
-      - ctl-3:/var/lib/hagent-machines/slots/3/ctl
-      - ctl-4:/var/lib/hagent-machines/slots/4/ctl
+      # The folder, as on a real installation: a new socket of Incus shows here too. Not
+      # recursive, so the pools below it do not show.
+      - type: bind
+        source: /var/lib/incus
+        target: /var/lib/incus
+        read_only: true
+        bind: { recursive: disabled }
+    tmpfs: [/run]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # It serves the files of the machine image, as a release does. The app reads them for
+  # each new agent.
+  image:
+    <<: *closed
+    image: ${PLAYGROUND_PROJECT}-image:${PLAYGROUND_TAG}
+    pull_policy: never
+    build:
+      context: .
+      target: image
+      additional_contexts:
+        app: service:hagentd
+        machine: service:machine
+    networks: { inside: { aliases: [image.playground.invalid] } }
+    entrypoint: ["python", "-m", "http.server", "8080", "--directory", "/image"]
+    init: true
+    healthcheck: { disable: true }
+    stop_grace_period: 1s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The root file system of the machines. This container does nothing: the image is a
+  # part of the one above.
+  machine:
+    image: ${PLAYGROUND_PROJECT}-machine:${PLAYGROUND_TAG}
+    pull_policy: never
+    build:
+      context: ${HAGENT_AGENT_DIR}
+      dockerfile: image/Dockerfile
+      args: { VERSION: playground, COMMIT: playground, SOURCE_DATE_EPOCH: 1767225600 }
+    command: ["/usr/bin/true"]
+    network_mode: none
+
+  # The quota service of a real host (deploy/machine/README.md, section 6), for the pool
+  # of the machines. It needs rights of root on this computer, and it has no network.
+  quota:
+    image: ${PLAYGROUND_PROJECT}-tools:${PLAYGROUND_TAG}
+    pull_policy: never
+    entrypoint: ["sh", "/playground/check.sh", "--watch"]
+    init: true
+    network_mode: none
+    environment:
+      POOL_PATH: ${PLAYGROUND_POOL_DIR}
+      STATUS: /machines/qgroup-status.json
+    volumes:
+      - ../../deploy/machine/hagent-qgroup-check.sh:/playground/check.sh:ro
+      - /sys/fs/btrfs:/sys/fs/btrfs
+      # findmnt reads the ID of the pool here.
+      - /run/udev:/run/udev:ro
+      - ${PLAYGROUND_POOL_DIR}:${PLAYGROUND_POOL_DIR}
+      - ${PLAYGROUND_ROOT}:/machines
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, SYS_RESOURCE]
+    # The profile of Docker refuses each write below /sys/fs/btrfs.
+    security_opt: ["no-new-privileges:true", "apparmor:unconfined"]
+    stop_grace_period: 1s
 
   # The scripted model. play.py starts it only when the playground has no key.
   model:
@@ -257,7 +329,7 @@ services:
     <<: *program
     entrypoint: ["python", "-u", "/playground/setup.py"]
     init: true
-    network_mode: service:hagentd
+    network_mode: service:net
     depends_on: [hagentd]
     environment:
       PLAYGROUND_PROOF: ${PLAYGROUND_PROOF}
@@ -268,80 +340,19 @@ services:
       - ./net.py:/playground/net.py:ro
       - secrets:/playground/secrets
 
-  # It copies the folders that an agent can write to out of the image, then it ends.
-  # A machine cannot see them in its own image: its empty folders are above them.
-  pristine:
-    image: ${PLAYGROUND_PROJECT}-machine:${PLAYGROUND_TAG}
+  # The data of the service, for an update (data.sh). play.py starts it alone.
+  copy:
+    image: ${PLAYGROUND_PROJECT}-tools:${PLAYGROUND_TAG}
     pull_policy: never
-    build:
-      context: ${HAGENT_AGENT_DIR}
-      dockerfile: image/Dockerfile
-      args: { VERSION: playground, COMMIT: playground, SOURCE_DATE_EPOCH: 1767225600 }
-    command: ["/usr/bin/cp", "-a", "/srv", "/root", "/home", "/opt", "/var", "/pristine/"]
-    working_dir: /
+    profiles: [copy]
     network_mode: none
+    entrypoint: ["sh", "/playground/data.sh"]
     volumes:
-      - pristine:/pristine
-
-  machine-1:
-    <<: *machine
-    environment: { PLAYGROUND_SLOT: "1" }
-    volumes:
-      - ./runner.py:/playground/runner.py:ro
-      - ./wire.py:/playground/wire.py:ro
-      - ./files.py:/playground/files.py:ro
-      - ./use.py:/playground/use.py:ro
-      - source:/playground/agentd:ro
-      - pristine:/playground/pristine:ro
-      - ctl-1:/playground/ctl:ro
-      - ipc-1:/hagent/ipc:ro
-      - run-1:/hagent/run:ro
-      - bin:/hagent/bin:ro
-
-  machine-2:
-    <<: *machine
-    environment: { PLAYGROUND_SLOT: "2" }
-    volumes:
-      - ./runner.py:/playground/runner.py:ro
-      - ./wire.py:/playground/wire.py:ro
-      - ./files.py:/playground/files.py:ro
-      - ./use.py:/playground/use.py:ro
-      - source:/playground/agentd:ro
-      - pristine:/playground/pristine:ro
-      - ctl-2:/playground/ctl:ro
-      - ipc-2:/hagent/ipc:ro
-      - run-2:/hagent/run:ro
-      - bin:/hagent/bin:ro
-
-  machine-3:
-    <<: *machine
-    environment: { PLAYGROUND_SLOT: "3" }
-    volumes:
-      - ./runner.py:/playground/runner.py:ro
-      - ./wire.py:/playground/wire.py:ro
-      - ./files.py:/playground/files.py:ro
-      - ./use.py:/playground/use.py:ro
-      - source:/playground/agentd:ro
-      - pristine:/playground/pristine:ro
-      - ctl-3:/playground/ctl:ro
-      - ipc-3:/hagent/ipc:ro
-      - run-3:/hagent/run:ro
-      - bin:/hagent/bin:ro
-
-  machine-4:
-    <<: *machine
-    environment: { PLAYGROUND_SLOT: "4" }
-    volumes:
-      - ./runner.py:/playground/runner.py:ro
-      - ./wire.py:/playground/wire.py:ro
-      - ./files.py:/playground/files.py:ro
-      - ./use.py:/playground/use.py:ro
-      - source:/playground/agentd:ro
-      - pristine:/playground/pristine:ro
-      - ctl-4:/playground/ctl:ro
-      - ipc-4:/hagent/ipc:ro
-      - run-4:/hagent/run:ro
-      - bin:/hagent/bin:ro
+      - ./data.sh:/playground/data.sh:ro
+      - data:/now/data
+      - ha:/now/ha
+      - secrets:/now/secrets
+      - before:/before
 
 networks:
   inside:
@@ -351,31 +362,16 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   door:
     driver_opts:
-      # A connection to another computer gets no answer. This does not stop one to
-      # the gateway, which is this computer.
+      # A connection to another computer gets no answer, also without the filter.
       com.docker.network.bridge.enable_ip_masquerade: "false"
+  # IPv4 only, so the app and the way out have no IPv6 address at all.
   outside:
+    enable_ipv6: false
 
 volumes:
   ha:
   data:
   secrets:
   ui:
-  state:
   incus:
-  root:
-  bin:
-  source:
-  pristine:
-  ipc-1:
-  ipc-2:
-  ipc-3:
-  ipc-4:
-  run-1:
-  run-2:
-  run-3:
-  run-4:
-  ctl-1:
-  ctl-2:
-  ctl-3:
-  ctl-4:
+  before:

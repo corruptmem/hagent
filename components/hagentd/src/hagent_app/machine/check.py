@@ -162,7 +162,8 @@ def _meta(status: int, body: Any) -> dict[str, Any] | None:
 
 def _warn_root_disk(name: str, pool: dict[str, Any]) -> None:
     """``pool_on_root_disk`` is a warning only (section 14)."""
-    source = str(pool.get("config", {}).get("source", ""))
+    # Incus hides the config from a client with a restricted certificate.
+    source = str((pool.get("config") or {}).get("source", ""))
     if source.startswith("/") and not source.startswith("/dev/"):
         _LOG.warning(
             "pool_on_root_disk: the machine pool %r is a file on the host "

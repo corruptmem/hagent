@@ -4898,6 +4898,10 @@ Tests on the VM (kernel 6.12) gave these results for the other candidates:
 - Incus has no storage option that stops a subvolume
   (`btrfs.mount_options` and `size` do not).
 
+On a host where AppArmor stops systemd, the option `machine.nesting` adds
+`security.nesting` (`deploy/machine/README.md`, section 8). It is off by default, and
+the allowlist then refuses the key.
+
 The outer shell sets the filter in the Incus key `raw.seccomp`. The allowlist
 accepts only this text. The key replaces the whole seccomp policy of Incus,
 so the text also holds the lines of the Incus 6.0 default policy for an
@@ -6473,7 +6477,7 @@ Decided on 2026-12-09:
     `other_limit` into the status file. The app then shows no fault for quotas
     that it cannot see. The file must be fresh, as for each other state. Quotas
     that the app can see still count. `hagent-qgroup-check.sh` never writes this
-    state. The playground uses it.
+    state.
 - (b) LVM-thin on a second virtual disk. Hard size limit for each
   machine. `/mnt/broken` needs a host-side activation and mount outside
   the Incus API. Version disk use comes from the thin volume data. The

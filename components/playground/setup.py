@@ -28,7 +28,7 @@ LOG = logging.getLogger("playground.setup")
 HA = f"http://{HA_HOST}:{HA_PORT}"
 # This container shares the network of the app.
 APP = "http://127.0.0.1:8099"
-IMAGE = "http://incus.playground.invalid:8080/machine.tar.xz"
+IMAGE = "http://image.playground.invalid:8080/machine.tar.xz"
 TOKEN = Path("/playground/secrets/ha_token")
 CLIENT = f"{HA}/"
 WAIT_SECONDS = 240
@@ -50,13 +50,15 @@ async def call(
         return await answer.json()
 
 
-async def wait_for(http: aiohttp.ClientSession, url: str, name: str) -> Any:
+async def wait_for(
+    http: aiohttp.ClientSession, url: str, name: str, **options: Any
+) -> Any:
     LOG.info("waiting for %s", name)
     async with asyncio.timeout(WAIT_SECONDS):
         while True:
             try:
                 async with asyncio.timeout(5):
-                    return await call(http, "GET", url)
+                    return await call(http, "GET", url, **options)
             except aiohttp.ClientError, OSError, RuntimeError:
                 await asyncio.sleep(0.3)
 
@@ -143,8 +145,12 @@ async def main() -> None:
     except NotOursError as err:
         sys.exit(f"playground: {err}")
     async with aiohttp.ClientSession() as http:
-        steps = await wait_for(http, f"{HA}/api/onboarding", "Home Assistant")
-        if not TOKEN.exists():
+        if TOKEN.exists():
+            # Also after a restart of the service: then HA has no onboarding any more.
+            headers = {"Authorization": f"Bearer {TOKEN.read_text()}"}
+            await wait_for(http, f"{HA}/api/", "Home Assistant", headers=headers)
+        else:
+            steps = await wait_for(http, f"{HA}/api/onboarding", "Home Assistant")
             if any(step["step"] == "user" and step["done"] for step in steps):
                 sys.exit("Home Assistant has a user but no token: stop the playground")
             token = await make_user(http)
@@ -162,7 +168,7 @@ async def main() -> None:
             json=await settings(http, os.environ["PLAYGROUND_MODELS"].split()),
         )
         await wait_for(http, f"{APP}/api/machine/new", "the machines")
-        await wait_for(http, IMAGE + ".sha256", "the first machine")
+        await wait_for(http, IMAGE + ".sha256", "the image of the machines")
     LOG.info("done (%s)", os.environ.get("PLAYGROUND_URL", APP))
 
 

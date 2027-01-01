@@ -674,6 +674,11 @@ async def test_the_allowlist_refuses_another_metadata_device(
         "devices": machines._devices(paths, reserve=False),
     }
     check_create(body, paths, machines.config, TEST_IMAGE)
+    # Only the option of a computer that needs it permits nesting (TASK-308).
+    nested = {**body, "config": {**body["config"], "security.nesting": "true"}}
+    with pytest.raises(ForbiddenConfigError, match="nesting"):
+        check_create(nested, paths, machines.config, TEST_IMAGE)
+    check_create(nested, paths, replace(machines.config, nesting=True), TEST_IMAGE)
     del body["devices"][RUN_DEVICE]
     with pytest.raises(ForbiddenConfigError, match="exactly"):
         check_create(body, paths, machines.config, TEST_IMAGE)
