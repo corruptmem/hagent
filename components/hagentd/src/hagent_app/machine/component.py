@@ -29,6 +29,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -77,7 +78,7 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.evidence import note_machine
 from hagent_app.machine.export_control import ExportParts
 from hagent_app.machine.files import Files, Limits
-from hagent_app.machine.grants import RequestError
+from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.header import HeaderLinks
@@ -240,6 +241,8 @@ _LOG = logging.getLogger(__name__)
 LIMITS_WAIT_SECONDS = 15.0
 # The scoped name of the refused networks of the egress proxy (TASK-210.40).
 REFUSED_NETWORKS = "machine.egress_refused_networks"
+# The scoped name of the standard list of developer hosts (TASK-321).
+STANDARD_HOSTS = "machine.egress_standard_hosts"
 
 # The time between two log checks of the machine pool.
 POOL_CHECK_SECONDS = 3600.0
@@ -302,6 +305,7 @@ class MachineComponent:
         default_budget: Callable[[], float] | None = None,
         trace_limits: Callable[[], Mapping[str, int]] | None = None,
         refused_networks: Callable[[], Collection[IPNetwork]] = tuple,
+        standard_hosts: Callable[[], tuple[str, ...]] = tuple,
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
         events: ChangeEvents | None = None,
@@ -398,6 +402,8 @@ class MachineComponent:
         self._trace_limits = trace_limits
         # The refused networks of the egress proxy (TASK-210.40).
         self._refused_networks = refused_networks
+        # The standard list of developer hosts (TASK-321).
+        self._standard_hosts = standard_hosts
         self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
@@ -510,6 +516,7 @@ class MachineComponent:
             self._skills,
             self._daily_usd,
             self.images.manifest_of,
+            self._standard_hosts,
         )
         self.restores = MachineRestores(
             self._incus, data_dir / RESTORE_DIR, Path(config.pool_dir)
@@ -614,7 +621,7 @@ class MachineComponent:
             ),
         )
         self.requests = Requests(
-            ctx.db, self._reader, self.messages, self.inbox, self.ha.view
+            ctx.db, self._reader, self.messages, self.inbox, self._request_view
         )
         self.requests.machine = self.machine_view
         self.requests.turn = self.limits_turn
@@ -847,16 +854,33 @@ class MachineComponent:
             EgressLimits(day_bytes=config.egress_day_gib * 1024**3),
             protected=frozenset(protected),
             refused=self._refused_networks,
+            standard=self._standard_hosts,
         )
 
+    def _request_view(self) -> HAView:
+        """What the app knows now, for the harness requests."""
+        if self.ha is None:
+            msg = "the machine harness is not running"
+            raise RuntimeError(msg)
+        return replace(self.ha.view(), standard_hosts=self._standard_hosts())
+
     def settings_changed(self, names: Collection[str]) -> None:
-        """A settings listener. A change of ``egress_refused_networks`` closes
-        the open connections to an address that the setting refuses now
-        (TASK-210.40). New connections read the setting at once."""
-        egress = self.egress
-        if egress is None or REFUSED_NETWORKS not in names:
+        """A settings listener. A change of ``egress_refused_networks``
+        (TASK-210.40) or ``egress_standard_hosts`` (TASK-321) closes the open
+        connections that the settings do not permit now. New connections read the
+        settings at once. The files of the machines get a changed standard list. No
+        agent wakes: its definition did not change."""
+        if self.egress is None or not {REFUSED_NETWORKS, STANDARD_HOSTS} & set(names):
             return
-        task = asyncio.create_task(egress.refuse_again(), name="egress-refuse")
+        steps = [self.egress.check_again()]
+        if STANDARD_HOSTS in names:
+            steps.append(self.check_metadata(wait=True))
+        for step in steps:
+            self._run_after(step, "egress-settings")
+
+    def _run_after(self, step: Coroutine[Any, Any, None], name: str) -> None:
+        """Run ``step`` in the background, until the stop of the component."""
+        task = asyncio.create_task(step, name=name)
         self._after.add(task)
         task.add_done_callback(self._after.discard)
 
@@ -2432,10 +2456,11 @@ class MachineComponent:
             await asyncio.sleep(METADATA_SECONDS)
             await self.check_metadata()
 
-    async def check_metadata(self) -> None:
+    async def check_metadata(self, *, wait: bool = False) -> None:
         """One check of ``_metadata_upkeep``. It skips an agent with a held
         lock: a long Incus operation of one machine must not delay the
-        others. The next check sees that agent again."""
+        others. The next check sees that agent again. With ``wait``, a task of its
+        own waits for that lock and then reads the newest state (TASK-321)."""
         if self._reader is None:
             return
         try:
@@ -2448,10 +2473,14 @@ class MachineComponent:
             if not agent.enabled or not MACHINE.owns(agent.definition):
                 continue
             lock = self._agent_lock(agent.id)
-            if lock.locked():
-                continue
-            async with lock:
-                await self._refresh_metadata(agent.id)
+            if not lock.locked():
+                await self._refresh_when_free(agent.id)
+            elif wait:
+                self._run_after(self._refresh_when_free(agent.id), "metadata")
+
+    async def _refresh_when_free(self, agent_id: str) -> None:
+        async with self._agent_lock(agent_id):
+            await self._refresh_metadata(agent_id)
 
     async def _run_machine(self, agent_id: str) -> None:
         """Make the machine run. The caller holds the lock of the agent."""
@@ -2740,7 +2769,12 @@ class MachineComponent:
         fields = await self._machine_fields(agent_id)
         return ProviderAccess(
             frozenset(fields.provider_tools),
-            tuple(map(parse_entry, fields.open_egress(datetime.now(UTC)))),
+            tuple(
+                map(
+                    parse_entry,
+                    fields.reach(datetime.now(UTC), self._standard_hosts()),
+                )
+            ),
         )
 
     def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
@@ -3123,7 +3157,9 @@ class MachineComponent:
                 or (use is not None and use.full),
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
-            "egress": egress_facts(definition.machine, datetime.now(UTC)),
+            "egress": egress_facts(
+                definition.machine, datetime.now(UTC), self._standard_hosts()
+            ),
             "provider_tools": list(definition.machine.provider_tools),
             "ports": [],
             "peers": {

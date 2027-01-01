@@ -526,6 +526,51 @@ describe("fields that save themselves", () => {
     },
   );
 
+  it("shows the built-in developer sites and saves an empty list (TASK-321)", async () => {
+    const built = ["pypi.org:443", "github.com:443"];
+    const api = settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(makeSettings({ defaults: { egress_standard_hosts: built } }))
+        : undefined,
+    );
+    await openSettings("machine", "network");
+    const field = screen.getByRole("textbox", {
+      name: "Common developer sites",
+    });
+    expect(field).toHaveValue(built.join("\n"));
+    const sent = () =>
+      api.calls.filter((c) => c.method !== "GET").map((c) => c.body);
+
+    await userEvent.clear(field);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Save: Common developer sites" }),
+    );
+    await waitFor(() => {
+      expect(sent()).toEqual([{ "machine.egress_standard_hosts": [] }]);
+    });
+  });
+
+  it("keeps the reset of an own list that equals the built-in list (TASK-321)", async () => {
+    const same = { egress_standard_hosts: ["pypi.org:443"] };
+    const api = settingsApi((call) =>
+      call.path === "/api/settings"
+        ? ok(makeSettings({ settings: same, defaults: same }))
+        : undefined,
+    );
+    await openSettings("machine", "network");
+    expect(screen.getByText(/^Your own list/)).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Revert to default: Common developer sites",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        api.calls.filter((c) => c.method !== "GET").map((c) => c.body),
+      ).toEqual([{ "machine.egress_standard_hosts": null }]);
+    });
+  });
+
   it("shows the error of a save at its field and keeps the text", async () => {
     settingsApi((call) =>
       call.method === "PATCH"

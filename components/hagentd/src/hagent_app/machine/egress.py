@@ -18,8 +18,11 @@ Safety. The program in the machine is hostile:
   each request, and ``end_entries`` closes the open connections after it. The end is a
   time and not a wait, so it also holds after a restart.
 - The operator can refuse more networks (the setting ``egress_refused_networks``,
-  TASK-210.40). Each check reads the setting, and ``refuse_again`` closes the
+  TASK-210.40). Each check reads the setting, and ``check_again`` closes the
   open connections after a change.
+- An agent with the switch ``machine.egress_standard`` also reaches the standard list
+  of a setting (TASK-321). The list in memory is valid only for the standard list that
+  it has, and ``check_again`` closes the open connections after a change.
 - One connection to a host carries one request or one tunnel. The proxy writes
   each request again from its checked parts (``egress_http.py``).
 - No log and no record has a path, a query or a header.
@@ -60,6 +63,7 @@ from hagent_app.common.egress_hosts import (
     host_text,
     may_connect,
     parse_entry,
+    reachable,
 )
 from hagent_app.machine import egress_log
 from hagent_app.machine.egress_http import (
@@ -93,6 +97,7 @@ type Lookup = Callable[[str], Collection[IPAddress]]
 type Connect = Callable[[IPAddress, int, int], Awaitable[Stream]]
 type Networks = Callable[[], Awaitable[Collection[IPNetwork] | None]]
 type Refused = Callable[[], Collection[IPNetwork]]
+type Standard = Callable[[], tuple[str, ...]]
 
 _OK = 200
 _SWITCH = 101
@@ -287,6 +292,8 @@ class _Site:
     # The allowlist in memory, and the time of its read. One read runs at a time.
     entries: tuple[Entry, ...] | None = None
     entries_at: float = 0.0
+    # The standard list of the setting at that time.
+    standard: tuple[str, ...] = ()
     # The first end of an entry in ``entries``, in seconds since 1970.
     next_end: float = math.inf
     entries_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -321,30 +328,36 @@ async def connect(address: IPAddress, port: int, head_bytes: int) -> Stream:
 
 
 def read_entries(
-    conn: sqlite3.Connection, agent_id: str, now: float
+    conn: sqlite3.Connection, agent_id: str, now: float, standard: tuple[str, ...]
 ) -> tuple[tuple[Entry, ...], float]:
     """The allowlist of the saved definition with no ended entry, and the time of the
-    next end. An agent that is off or deleted has no entry."""
+    next end. ``standard`` is the standard list: it counts when the switch of the
+    definition is on. An agent that is off or deleted has no entry."""
     row = conn.execute(
         "SELECT json_extract(v.definition, '$.machine.egress'),"
-        " json_extract(v.definition, '$.machine.egress_ends') FROM agents AS a"
+        " json_extract(v.definition, '$.machine.egress_ends'),"
+        " json_type(v.definition, '$.machine.egress_standard') FROM agents AS a"
         " JOIN agent_versions AS v"
         " ON v.agent_id = a.id AND v.version = a.current_version"
         " WHERE a.id = ? AND a.deleted_at IS NULL AND a.enabled = 1",
         (agent_id,),
     ).fetchone()
-    if row is None or row[0] is None:
+    if row is None:
         return (), math.inf
     # The definition wrote both in one form, so a name in ``ends`` is the entry.
     ends = {
         str(text): datetime.fromisoformat(end).timestamp()
         for text, end in json.loads(row[1] or "{}").items()
     }
+    own = [
+        text
+        for text in map(str, json.loads(row[0] or "[]"))
+        if ends.get(text, math.inf) > now
+    ]
     found = []
-    for text in json.loads(row[0]):
-        if ends.get(str(text), math.inf) > now:
-            with contextlib.suppress(HostError):
-                found.append(parse_entry(str(text)))
+    for text in reachable(own, use_standard=row[2] == "true", standard=standard):
+        with contextlib.suppress(HostError):
+            found.append(parse_entry(text))
     return tuple(found), min((e for e in ends.values() if e > now), default=math.inf)
 
 
@@ -393,7 +406,8 @@ class Egress:
     proxy (TASK-210.6). It has no default, so that no caller drops it.
 
     ``refused`` gives the refused networks of the setting (TASK-210.40). Each
-    check reads it. It has no default either."""
+    check reads it. ``standard`` gives the standard list of the setting (TASK-321).
+    They have no default either."""
 
     def __init__(  # noqa: PLR0913 - the parts that a test replaces
         self,
@@ -404,6 +418,7 @@ class Egress:
         *,
         protected: Container[int],
         refused: Refused,
+        standard: Standard,
         lookup: Lookup = lookup,
         connect: Connect = connect,
         clock: Callable[[], float] = time.time,
@@ -411,6 +426,7 @@ class Egress:
         self._db = db
         self.protected = protected
         self._refused = refused
+        self._standard = standard
         self._networks = networks
         self._today = today
         self.limits = limits or EgressLimits()
@@ -517,14 +533,16 @@ class Egress:
             if site.next_end <= self._clock():
                 await self.apply(agent_id)
 
-    async def refuse_again(self) -> None:
-        """The refused networks of the setting changed: close each connection
-        of each agent to an address that they refuse now (TASK-210.40).
+    async def check_again(self) -> None:
+        """The refused networks (TASK-210.40) or the standard list (TASK-321) of the
+        settings changed: close each connection of each agent that they do not permit
+        now.
 
         A flow during its connect checks again after it, because the
         generation of its site changed (``_check_again``)."""
         for site in list(self._sites.values()):
             site.generation += 1
+            site.entries = None
         for site in list(self._sites.values()):
             entries = await self._entries(site)
             refused = self._refused()
@@ -537,17 +555,23 @@ class Egress:
         the next request reads again."""
         async with site.entries_lock:
             while True:
-                now = self._clock()
+                now, standard = self._clock(), self._standard()
                 fresh = (
                     time.monotonic() - site.entries_at < self.limits.entries_seconds
                     and now < site.next_end
+                    and site.standard == standard
                 )
                 if site.entries is not None and fresh:
                     return site.entries
                 generation = site.generation
                 try:
                     found, end = await self._db.run(
-                        partial(read_entries, agent_id=site.agent_id, now=now)
+                        partial(
+                            read_entries,
+                            agent_id=site.agent_id,
+                            now=now,
+                            standard=standard,
+                        )
                     )
                 except Exception:
                     _LOG.exception(
@@ -555,7 +579,8 @@ class Egress:
                     )
                     return ()
                 # A change during the read: the result can be the old list.
-                if generation == site.generation:
+                if generation == site.generation and standard == self._standard():
+                    site.standard = standard
                     site.entries, site.entries_at = found, time.monotonic()
                     site.next_end = end
                     return found

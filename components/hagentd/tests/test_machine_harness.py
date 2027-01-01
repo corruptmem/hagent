@@ -12,7 +12,7 @@ import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -49,6 +49,8 @@ class Env:
     fake: FakeIncus | None
     root: Path
     ctx: AppContext
+    # The standard list of developer hosts (TASK-321).
+    standard: list[str] = field(default_factory=list)
 
     async def restart_machine(self) -> None:
         """Stop the outer shell and start a new one (an app restart)."""
@@ -164,15 +166,17 @@ async def _env(
         ctx = AppContext(config, h.db, h.client, h.states, "test-installation")
         router = make_router()
         router.agent_events = h.agents._events
+        standard: list[str] = []
         machine = MachineComponent(
             router.harnesses,
             providers=cast("Any", _Providers(models)),
             tools=cast("Any", _Tools(h)),
+            standard_hosts=lambda: tuple(standard),
         )
         await machine.start(ctx)
         await router.start(ctx)
         try:
-            env = Env(h, router, machine, fake, root, ctx)
+            env = Env(h, router, machine, fake, root, ctx, standard)
             yield env
         finally:
             await router.stop()

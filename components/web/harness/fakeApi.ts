@@ -195,7 +195,8 @@ const GET: Route[] = [
         // TASK-293.6: what a restore gives and takes.
         changes: [
           { path: "budget.daily_usd", old: 0.5, new: 2 },
-          { path: "machine.egress", old: ["pypi.org:443"], new: [] },
+          { path: "machine.egress", old: ["api.example.org:443"], new: [] },
+          { path: "machine.egress_standard", old: null, new: true },
           {
             path: "operator_instructions",
             old: "Keep the rooms warm.",

@@ -23,10 +23,11 @@ import type { Agent, AgentDefinition, ProviderTool } from "../../../api/types";
 import { ErrorMessage } from "../../../components/ErrorMessage";
 import { nameText } from "../../../components/plainText";
 import { Dialog, Icon, Loading } from "../../../components/ui";
-import { INTEGRATION } from "../../../help";
+import { INTEGRATION, STANDARD_HOSTS_TEXT } from "../../../help";
 import { chatTime } from "../../../screens/inspect/format";
 import { useSave, type Change, type Saving } from "../useSave";
 import { HOST_TIMES, withHost, withoutHost, type HostTime } from "../hostTime";
+import { StandardHosts } from "../StandardHosts";
 import { useNow } from "../useNow";
 import {
   AccessError,
@@ -1353,6 +1354,7 @@ function HostTimes() {
 
 function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
   const hosts = agent.definition.machine.egress ?? [];
+  const standard = agent.definition.machine.egress_standard ?? false;
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [time, setTime] = useState<HostTime>("always");
@@ -1377,6 +1379,42 @@ function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
       title="Network"
       aside={<span className="machine-rows-muted">Only these hosts</span>}
     >
+      <ul className="machine-permission-rows" aria-label="Network">
+        <li
+          className="machine-permission-row standard-hosts-row"
+          aria-busy={saving.busy === "egress standard"}
+        >
+          <div className="machine-permission-name">
+            {STANDARD_HOSTS_TEXT.name}
+            <span className="machine-permission-limit">
+              {STANDARD_HOSTS_TEXT.note}
+            </span>
+            <StandardHosts />
+            <Link
+              to="/settings/$scope/$page"
+              params={{ scope: "machine", page: "network" }}
+              className="machine-permission-link"
+            >
+              {STANDARD_HOSTS_TEXT.change}
+            </Link>
+          </div>
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={STANDARD_HOSTS_TEXT.allow}
+              checked={standard}
+              disabled={saving.busy !== null}
+              onChange={() => {
+                void saving.save("egress standard", (d) => ({
+                  ...d,
+                  machine: { ...d.machine, egress_standard: !standard },
+                }));
+              }}
+            />
+          </label>
+        </li>
+      </ul>
       {hosts.length ? (
         <ul className="machine-permission-rows" aria-label="Allowed hosts">
           {hosts.map((host) => (
@@ -1424,7 +1462,7 @@ function Network({ agent, saving }: { agent: Agent; saving: Saving }) {
             </li>
           ))}
         </ul>
-      ) : (
+      ) : standard ? null : (
         <p className="machine-rows-muted">The machine can reach no host.</p>
       )}
       {open ? (

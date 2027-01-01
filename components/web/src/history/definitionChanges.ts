@@ -127,6 +127,7 @@ const SWITCHES: Record<string, string> = {
   "tools.config_files": P.configFiles,
   "assist.enabled": P.assist,
   "machine.notify_critical": P.critical,
+  "machine.egress_standard": P.standardHosts,
 };
 
 type Kind = keyof typeof P.targets;

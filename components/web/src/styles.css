@@ -6387,6 +6387,29 @@ button.ghost.machine-skill-bin {
   font-size: 12px;
 }
 
+/* The fold with the standard list of developer hosts (TASK-321). */
+.standard-hosts-row {
+  align-items: flex-start;
+}
+
+.standard-hosts {
+  font-size: 12px;
+}
+
+.standard-hosts ul {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.standard-hosts code {
+  overflow-wrap: anywhere;
+}
+
+.new-machine-group > .standard-hosts {
+  margin-left: 25px;
+}
+
 .machine-permission-name {
   flex: 1;
   min-width: 0;

@@ -502,6 +502,8 @@ class HAView:
     # The machine of the agent, only for a request for limits (TASK-301). ``None``:
     # the app cannot read it.
     machine: MachineView | None = None
+    # The standard list of developer hosts, for a request for hosts (TASK-321).
+    standard_hosts: tuple[str, ...] = ()
 
 
 # A grant and an undo compare whole scopes, so they wait until nothing is in
