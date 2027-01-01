@@ -6,8 +6,10 @@ order. Which text is a remark:
 
 - The OpenAI Responses API can label a text (``phase``): ``commentary`` is a remark, and
   ``final_answer`` is the answer, also beside a tool call.
-- With no label, a text before a tool call is a remark, and the text after the last call
-  is the answer.
+- With the tool ``reply`` (``ways``), each plain text is a remark. ``Answer.say`` brings
+  a message to the chat while the work goes on, and ``Answer.close`` takes the last one.
+- Else a text before a tool call is a remark, and the text after the last call is the
+  answer.
 
 A turn that ends with a remark and no answer gives this text as the answer.
 
@@ -34,7 +36,10 @@ from pydantic_ai.messages import (
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ToolCallPart,
+    ToolCallPartDelta,
 )
+from pydantic_core import from_json
 
 from agent_cli.channel import (
     Channel,
@@ -46,6 +51,7 @@ from agent_cli.channel import (
 )
 from agent_cli.delivery import Delivery, Remark
 from agent_cli.journal import log_cause
+from agent_cli.ways import REPLY
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +120,33 @@ class Part:
         self.label = str((details or {}).get("phase") or self.label)
 
 
+@dataclass(slots=True)
+class Call:
+    """A call of ``reply`` that the model writes now: the part ``index`` of its
+    response."""
+
+    index: int
+    args: str | dict[str, Any]
+
+    def add(self, more: str | Mapping[str, Any] | None) -> None:
+        if isinstance(self.args, str) and isinstance(more, str):
+            self.args += more
+        elif isinstance(more, Mapping):
+            self.args = {**(self.args if isinstance(self.args, dict) else {}), **more}
+
+    @property
+    def text(self) -> str:
+        """The start of the text that is there already."""
+        args: Any = self.args
+        if isinstance(args, str):
+            try:
+                args = from_json(args, allow_partial="trailing-strings")
+            except ValueError:
+                return ""
+        text = args.get("text") if isinstance(args, dict) else None
+        return text.strip() if isinstance(text, str) else ""
+
+
 class Answer:
     """The answer to the item ``item_id``: the text that ends its turn.
     ``again`` is true when an earlier attempt can have posted the answer."""
@@ -148,6 +181,12 @@ class Answer:
         # One text for each text part since the last interim message. The answer joins
         # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[Part] = []
+        # True: the model answers with the tool ``reply``. ``turns`` sets it.
+        self.by_tool = False
+        # The call of ``reply`` that the stream brings, and the messages that the
+        # operator got in this turn with such a call.
+        self._call: Call | None = None
+        self._told: list[str] = []
         # How many of them are from before the stream that runs now.
         self._before = 0
         self._draft: Draft | None = None
@@ -162,7 +201,7 @@ class Answer:
     def text(self) -> str:
         """The text of the answer so far."""
         parts = self._parts
-        if self._splits and any(p.label == FINAL for p in parts):
+        if (self._splits or self.by_tool) and any(p.label == FINAL for p in parts):
             parts = [p for p in parts if p.label != COMMENTARY]
         return _joined(parts)
 
@@ -170,9 +209,11 @@ class Answer:
         """Take the text of a run as the model writes it."""
         await self._recall()
         self._before = len(self._parts)
+        # A call that is still here did not work, so its text comes again.
+        self._call = None
         async for event in events:
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-                new = Part("")
+                new = Part("", COMMENTARY if self.by_tool else "")
                 new.named(event.part.provider_details)
                 if new.label == FINAL and any(
                     p.label == COMMENTARY for p in self._parts
@@ -189,7 +230,25 @@ class Answer:
                 details = event.delta.provider_details
                 self._parts[-1].named(details if isinstance(details, dict) else None)
                 self._parts[-1].text += event.delta.content_delta
-            elif self._shown == self.text:
+            elif (
+                self.by_tool
+                and isinstance(event, PartStartEvent)
+                and isinstance(event.part, ToolCallPart)
+                and event.part.tool_name == REPLY
+            ):
+                # The chat shows one draft. A second call goes out as a whole.
+                if self._call is None:
+                    await self.split()
+                    self._call = Call(event.index, "")
+                    self._call.add(event.part.args)
+            elif (
+                isinstance(event, PartDeltaEvent)
+                and isinstance(event.delta, ToolCallPartDelta)
+                and self._call is not None
+                and self._call.index == event.index
+            ):
+                self._call.add(event.delta.args_delta)
+            elif self._shown == self._now:
                 continue
             else:
                 # The text ended, for example before a long tool call. Its last part
@@ -208,7 +267,8 @@ class Answer:
             raw = message.raw
             if raw.get("started_by") != self._item:
                 continue
-            if raw.get("interim"):
+            told = self.by_tool and not raw.get("in_reply_to")
+            if raw.get("interim") or (told and message.state == "final"):
                 self._old.append(str(raw["text"]))
             elif message.state == "draft" and raw.get("in_reply_to") == self._item:
                 self._draft = self._channel.draft_of(message)
@@ -225,22 +285,75 @@ class Answer:
         text = _cut(_joined([p for p in self._parts if p.label != FINAL]), self.limit)
         if not self._splits or not text:
             return
-        if stays:
+        busy = bool(stays) or self._call is not None
+        if busy:
             # The draft and its key belong to the answer.
             draft = None
         if text in self._old:
             self._old.remove(text)
         else:
             ident = draft.id if draft else ""
-            key = _new_key() if stays else self._key
+            key = _new_key() if busy else self._key
             self._open.append(Remark(text=text, key=key, draft=ident))
-            if not stays:
-                self._draft = None
-                self._key = _new_key()
+            if not busy:
+                self._new_draft()
         self._said.append(text)
         self._parts = stays
-        if not stays:
-            self._next, self._shown = 0.0, ""
+        await self.flush()
+
+    def _new_draft(self) -> None:
+        """The draft is a message of its own. The next text starts another one."""
+        self._draft, self._key = None, _new_key()
+        self._next, self._shown = 0.0, ""
+
+    async def say(self, text: str, files: Sequence[str] = ()) -> bool:
+        """Send ``text`` as a message while the work goes on. False when its place takes
+        only one complete text: the answer then starts with it."""
+        self._call = None
+        if self._draft and not self._draft.can_split:
+            self._splits = False
+        if not self._splits:
+            self._parts.append(Part(text, FINAL))
+            self.files += files
+            return False
+        # A message that the app refused goes out with this one.
+        late = [p for p in self._parts if p.label == FINAL]
+        self._parts = [p for p in self._parts if p.label != FINAL]
+        text = _cut(_joined([*late, Part(text)]), self.limit)
+        files = [*self.files, *files]
+        self.files.clear()
+        if text in self._old:
+            self._old.remove(text)
+        else:
+            ident = self._draft.id if self._draft else ""
+            self._open.append(
+                Remark(text=text, key=self._key, draft=ident, message=True, files=files)
+            )
+            self._new_draft()
+        self._said.append(text)
+        self._told.append(text)
+        await self.flush()
+        return True
+
+    def close(self, text: str, files: Sequence[str] = ()) -> None:
+        """Take ``text`` as the last message of the turn."""
+        self._call = None
+        self._parts.append(Part(text, FINAL))
+        self.files += files
+
+    @property
+    def done(self) -> bool:
+        """True when the operator has each message of the turn already, so no answer
+        must follow."""
+        text = self.text
+        return (
+            bool(self._told)
+            and not self._open
+            and (not text or (text in self._told and not self.files))
+        )
+
+    async def flush(self) -> None:
+        """Bring the messages of their own to the chat."""
         try:
             while self._open:
                 await self._send(self._open[0])
@@ -250,7 +363,7 @@ class Answer:
             log.info("nobody knows if a text arrived: %s", log_cause(err))
         except ChannelError as err:
             log.info("the text before a call waits: %s", log_cause(err))
-            self._parts = [Part(t) for t in self._take_back(self._open)] + stays
+            self._parts = self._take_back(self._open) + self._parts
             del self._said[-len(self._open) :]
             self._open = []
         self._before = len(self._parts)
@@ -259,8 +372,9 @@ class Answer:
         """The last stream failed, and another call follows: its text goes. The messages
         and the files of this turn stay. The next text replaces the one in the draft."""
         del self._parts[self._before :]
+        self._call = None
 
-    def _take_back(self, refused: list[Remark]) -> list[str]:
+    def _take_back(self, refused: list[Remark]) -> list[Part]:
         """The texts of ``refused``. The next message has them, in the first draft."""
         for remark in refused:
             if remark["draft"] and self._draft is None:
@@ -270,23 +384,41 @@ class Answer:
                     can_split=True,
                     live=self._channel.live,
                 )
-        return [r["text"] for r in refused]
+        found = []
+        for remark in refused:
+            message = remark.get("message", False)
+            self.files += remark.get("files", ())
+            if message:
+                self._told.remove(remark["text"])
+            found.append(Part(remark["text"], FINAL if message else ""))
+        return found
 
     async def _send(self, remark: Remark) -> None:
         """Bring ``remark`` to the chat. A second call never makes a second message: the
         state of the draft and the key of the post tell if the first one arrived."""
-        text = remark["text"]
+        text, interim = remark["text"], not remark.get("message", False)
+        files = remark.get("files", [])
+        end = partial(self._finish_draft, answers=False, interim=interim, files=files)
         if remark["draft"]:
             draft = Draft(remark["draft"], self._channel)
-            if await self._finish_draft(draft, text, interim=True):
+            if await end(draft, text):
                 return
-        post = partial(self._channel.post, text, started_by=self._item, interim=True)
+        post = partial(
+            self._channel.post,
+            text,
+            started_by=self._item,
+            interim=interim,
+            files=files,
+        )
         for key in _keys(remark["key"]):
-            found = await must_arrive(partial(post, key=key), limited=False)
+            found = await must_arrive(partial(post, key=key), limited=not interim)
             if found.state == "draft":
                 # The post of the draft arrived, and its response did not.
                 remark["draft"] = found.id
-            if await self._is_final(found, text, interim=True):
+            if found.state != "draft":
+                if found.state != "cut":
+                    return
+            elif await end(Draft(found.id, self._channel), text):
                 return
 
     @property
@@ -303,11 +435,21 @@ class Answer:
         """Make ``text`` the whole text of the answer."""
         self._parts = [Part(text)]
 
+    @property
+    def _now(self) -> str:
+        """The text for the draft."""
+        if self._call is None:
+            return self.text
+        return _joined(
+            [*(p for p in self._parts if p.label == FINAL), Part(self._call.text)]
+        )
+
     async def _grow(self, *, ended: bool = False) -> None:
-        text, draft = self.text, self._draft
-        # A text that can still become a remark of an earlier attempt waits. So does one
+        text, draft = self._now, self._draft
+        # A text that can still become one that the chat has already waits. So does one
         # after a remark that is not there yet, for the order.
-        if self._open or any(old.startswith(text) for old in self._old):
+        known = [*self._old, *self._told]
+        if self._open or any(old.startswith(text) for old in known):
             return
         # The first draft of this program tells if the app is an older one.
         live = self._channel.live if draft is None else draft.live
@@ -389,7 +531,8 @@ class Answer:
                 if isinstance(err, ChannelUnavailableError) or err.code == "stopped":
                     raise
                 refused.append(remark)
-        text = "\n\n".join([*self._take_back(refused), result.text])
+        late = [p.text for p in self._take_back(refused)]
+        text = "\n\n".join([*late, result.text])
         # An earlier attempt can have left a draft.
         await self._recall()
         try:
@@ -429,7 +572,6 @@ class Answer:
         found: Message,
         text: str,
         *,
-        interim: bool = False,
         files: Sequence[str] = (),
     ) -> bool:
         """True when ``found``, the answer to a post, is final now. An earlier post can
@@ -437,20 +579,24 @@ class Answer:
         if found.state != "draft":
             return found.state != "cut"
         draft = Draft(found.id, self._channel)
-        return await self._finish_draft(draft, text, interim=interim, files=files)
+        return await self._finish_draft(draft, text, files=files)
 
     async def _finish_draft(
         self,
         draft: Draft,
         text: str,
         *,
+        answers: bool = True,
         interim: bool = False,
         files: Sequence[str] = (),
     ) -> bool:
-        """Make the draft final. Return false when the app closed it."""
+        """Make the draft final. Return false when the app closed it. ``answers``: it is
+        the answer to the item. Else it is a message while the work goes on."""
         try:
             await must_arrive(
-                lambda: draft.finish(text, interim=interim, files=files),
+                lambda: draft.finish(
+                    text, answers=answers, interim=interim, files=files
+                ),
                 limited=not interim,
             )
         except ChannelError as err:
@@ -458,11 +604,11 @@ class Answer:
                 raise
             if err.code == "not_found":
                 return False
-            # An earlier try can have worked although its answer got lost. An interim
-            # message answers nothing, so the item shows what the draft became.
+            # An earlier try can have worked although its answer got lost. A message
+            # before the end answers nothing, so the item shows what the draft became.
             found = await must_arrive(lambda: self._channel.message(draft.id))
-            answers = found.raw.get("in_reply_to") == self._item
-            return found.state == "final" and answers != interim
+            named = found.raw.get("in_reply_to") == self._item
+            return found.state == "final" and named == answers
         return True
 
 

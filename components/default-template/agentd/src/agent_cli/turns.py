@@ -33,6 +33,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import UsageLimits
 
 from agent_cli import metadata
@@ -49,7 +50,7 @@ from agent_cli.check import must_read
 from agent_cli.context import FILE_VAR, ContextFile
 from agent_cli.controls import chosen, pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
-from agent_cli.files import attach_file, show_file
+from agent_cli.files import attach_file, reply, show_file
 from agent_cli.history import (
     Briefs,
     RoomReads,
@@ -126,6 +127,7 @@ from agent_cli.tools import (
     workspace,
 )
 from agent_cli.waits import last_write
+from agent_cli.ways import instructions_of, way_of
 
 log = logging.getLogger(__name__)
 
@@ -226,12 +228,28 @@ def _told_cause(err: BaseException) -> str:
     return cause_of(err)
 
 
+def _only(
+    *, tool: bool
+) -> Callable[[RunContext[Any], ToolDefinition], ToolDefinition | None]:
+    """Offer a tool only with the way ``tool``, or only with the other ones. Each turn
+    of a session offers the same tools, so the prompt cache stays."""
+
+    def prepare(ctx: RunContext[Any], found: ToolDefinition) -> ToolDefinition | None:
+        return found if (ctx.deps.way == "tool") is tool else None
+
+    return prepare
+
+
 def build_agent() -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
         # One file after the other: the answer keeps their order and their limit.
-        tools=[attach_file, Tool(show_file, sequential=True)],
+        tools=[
+            attach_file,
+            Tool[Turn](show_file, sequential=True, prepare=_only(tool=False)),
+            Tool[Turn](reply, sequential=True, prepare=_only(tool=True)),
+        ],
         retries=2,
         capabilities=[SHELL, Steps(), EmptyEnd()],
     )
@@ -449,7 +467,13 @@ class Turns:
         # turn, so it does not end the prompt cache inside a turn.
         path = self._settings.instructions
         starter = await asyncio.to_thread(starter_instructions, path)
-        extra = [f"{starter.rstrip()}\n\n{RULE}".lstrip()]
+        alone = turn.answer is None
+        # The output of an invocation is its result, in each way.
+        turn.way = "rule" if alone else way_of(key)
+        if turn.answer is not None:
+            turn.answer.by_tool = turn.way == "tool"
+        how = "" if alone else instructions_of(turn.way)
+        extra = ["\n\n".join(t for t in (starter.rstrip(), how, RULE) if t)]
         extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
         extra += [skills] if skills else []
 
@@ -462,7 +486,6 @@ class Turns:
             if answer is not None:
                 await answer.stream(events)
 
-        alone = turn.answer is None
         window = context_window(basis.facts, key, model.context_window)
         folder = turn.record.folder.name
         # An invocation runs beside the chat, and no session keeps its messages.
@@ -675,12 +698,15 @@ class Turns:
             await self._failed(answer, turn, run, text, history)
             return
         self.chats += 1
+        await answer.flush()
         speaks = True
         if not reply:
             answer.take(run.said or "")
             speaks = run.said is not None
         elif room and not answer.text:
             # A reaction can be the whole answer, and a room needs no filler.
+            speaks = False
+        elif answer.done:
             speaks = False
         ending = Ending(speaks, messages=run.messages, lost=run.lost)
         if cut_off(run.messages):

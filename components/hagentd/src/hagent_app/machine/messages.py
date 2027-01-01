@@ -1016,6 +1016,11 @@ class Messages:
             msg = "title, pin, choices, notify and to go with final"
             raise _bad(msg)
         interim = _interim(body, final=final)
+        # The agent wrote it before the end of its work, and its answer comes later.
+        early = "in_reply_to" in body
+        if early and (not final or body["in_reply_to"] is not None):
+            msg = "in_reply_to can only become null, with final"
+            raise _bad(msg)
         fields.panel = await _panel(body, allowed=final and not interim)
         fields.view = view
         fields.people = self._named(fields.to)
@@ -1042,11 +1047,12 @@ class Messages:
                     raise MessageError("rate_limited", _pin_limit_text())
                 if interim:
                     _interim_limit(conn, agent_id, now_dt)
+                if interim or early:
                     # The draft began as the answer, and it is none.
                     conn.execute(
-                        "UPDATE machine_messages SET interim = 1, in_reply_to = NULL"
+                        "UPDATE machine_messages SET interim = ?, in_reply_to = NULL"
                         " WHERE id = ? AND agent_id = ?",
-                        (row_id, agent_id),
+                        (interim, row_id, agent_id),
                     )
                 conn.execute(
                     "UPDATE code_chat_posts SET text = ? WHERE id = ? AND agent_id = ?",
@@ -1600,16 +1606,19 @@ class Messages:
         await self._db.run(run)
 
     async def reply_text(self, agent_id: str, ident: str) -> str | None:
-        """The text of the first final agent message with ``in_reply_to``
-        the item ``ident``, or ``None`` (the reply of a chat invocation,
-        section 7.1)."""
+        """The reply of a chat invocation (section 7.1): the text of the first final
+        agent message with ``in_reply_to`` the item ``ident``. Without one, it is the
+        newest message that the turn sent before its end. ``None``: there is none."""
         row = await self._db.run(
             lambda c: c.execute(
                 "SELECT p.text FROM machine_messages m JOIN code_chat_posts p"
-                " ON p.id = m.id WHERE m.agent_id = ? AND m.in_reply_to = ?"
+                " ON p.id = m.id WHERE m.agent_id = ?"
+                " AND (m.in_reply_to = ? OR (m.started_by = ? AND m.interim = 0))"
                 " AND m.state = 'final' AND m.kind = 'text'"
-                " ORDER BY m.updated_at, m.id LIMIT 1",
-                (agent_id, ident),
+                " ORDER BY m.in_reply_to IS NOT ?,"
+                " CASE WHEN m.in_reply_to IS ? THEN m.updated_at END,"
+                " m.updated_at DESC, m.id LIMIT 1",
+                (agent_id, ident, ident, ident, ident),
             ).fetchone()
         )
         return None if row is None else str(row[0])

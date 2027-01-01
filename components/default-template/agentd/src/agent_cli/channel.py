@@ -196,15 +196,20 @@ class Draft:
         self,
         text: str | None = None,
         *,
+        answers: bool = True,
         interim: bool = False,
         files: Sequence[str] = (),
     ) -> Message:
-        """Make the message final. With ``interim``, it is no answer any more."""
+        """Make the message final. Without ``answers``, it does not answer its item any
+        more: an interim message, or a message before the end of the work. An older app
+        knows only the first one, and the second one stays an answer there."""
         body: dict[str, Any] = {"final": True}
         if files:
             body["attachments"] = list(files)
         if interim:
             body["interim"] = True
+        elif not answers:
+            body["in_reply_to"] = None
         if text is not None:
             body["text"] = text
         return self.channel.patch(self.id, body)

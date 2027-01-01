@@ -1,5 +1,6 @@
-"""The tools ``attach_file``, with which the model looks at an image or a PDF, and
-``show_file``, which shows a file to the operator in the answer.
+"""The tools ``attach_file``, with which the model looks at an image or a PDF,
+``show_file``, which shows a file to the operator in the answer, and ``reply``, which
+sends a message (``ways``).
 
 The shell gives only text. A file stays in the history until its turn ends, and
 then the history keeps only its name. hagent reserves the budget of a model call
@@ -128,7 +129,16 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
     Args:
         path: The absolute path of the file, at most 25 MB.
     """
-    turn = ctx.deps
+    _takes_files(ctx.deps, 1)
+    found, real = await _upload(ctx.deps, path)
+    ctx.deps.answer.files.append(str(found["id"]))
+    how = "a picture" if found.get("content_type") in PICTURES else "a download"
+    name = Path(path).name
+    return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
+
+
+def _takes_files(turn: Any, count: int) -> None:
+    """Refuse ``count`` more files when the answer does not take them."""
     answer = turn.answer
     if not turn.reply or answer is None or answer.place != "operator":
         msg = (
@@ -137,9 +147,13 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
             " takes no files."
         )
         raise ModelRetry(msg)
-    if len(answer.files) >= MAX_FILES:
-        msg = f"The answer has {MAX_FILES} files already, the limit."
+    if len(answer.files) + count > MAX_FILES:
+        msg = f"A message takes {MAX_FILES} files at most."
         raise ModelRetry(msg)
+
+
+async def _upload(turn: Any, path: str) -> tuple[dict[str, Any], Path]:
+    """Store the file for one message. Return its reference and its real path."""
     name = Path(path).name
     real = await asyncio.to_thread(Path(path).resolve)
     data = await asyncio.to_thread(_read, real, MAX_SHOWN)
@@ -155,9 +169,54 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
     except ChannelError as err:
         msg = f"hagent refused the file: {err}"
         raise ModelRetry(msg) from err
-    answer.files.append(str(found["id"]))
-    how = "a picture" if found.get("content_type") in PICTURES else "a download"
-    return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
+    return found, real
+
+
+async def reply(
+    ctx: RunContext[Any],
+    text: str,
+    files: list[str] | None = None,
+    *,
+    end_turn: bool,
+) -> str:
+    """Send a message to the person, the room or the program that waits for your answer.
+    They see only what you send with this tool. All plain text that you write is a
+    working remark, and it is hidden by default.
+
+    Args:
+        text: The message, in Markdown, with all that the person needs.
+        files: The absolute paths of files of this machine that the message shows, at
+            most 10 files of 25 MB. The chat shows an image (PNG, JPEG, GIF, WebP) as a
+            picture, and each other file as a download. Only for the operator.
+        end_turn: true: this is your last message, and the turn ends. Call no other tool
+            beside it. false: the message goes out now, and your work goes on.
+    """
+    turn = ctx.deps
+    answer, text = turn.answer, text.strip()
+    if not turn.reply or answer is None:
+        msg = (
+            "Nobody waits for an answer in this turn. When the operator must know"
+            " something new, use `hagent-cli message post` in the shell. Then call"
+            " `end_silently`."
+        )
+        raise ModelRetry(msg)
+    if not text:
+        msg = "The text is empty. Write the message into `text`."
+        raise ModelRetry(msg)
+    if files:
+        _takes_files(turn, len(files))
+    found = [str((await _upload(turn, path))[0]["id"]) for path in files or ()]
+    if ctx.tool_call_id == turn.closing:
+        answer.close(text, found)
+        return "This is your answer."
+    now = await answer.say(text, found)
+    told = "The message is sent." if now else "Your answer starts with this text."
+    if not end_turn:
+        return f"{told} Go on with the work. Do not send the same text again."
+    return (
+        f"{told} The turn goes on, because you called another tool too. Look at its"
+        " result. When it changes nothing for the person, call `end_silently`."
+    )
 
 
 def without_files(message: ModelMessage) -> ModelMessage:

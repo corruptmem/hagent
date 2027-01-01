@@ -58,6 +58,7 @@ from agent_cli.rescue import Rescue, filtered
 from agent_cli.rooms import TALK_MESSAGES, RoomView, is_agent
 from agent_cli.trace import traceparent
 from agent_cli.waits import one_cancel
+from agent_cli.ways import REPLY, Way
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +80,8 @@ class Turn:
     ``lost`` is the text for the operator about a new context, while no file tells it
     yet. ``rescue`` is the help for a context that the provider does not take.
     ``deadline`` is the end of the turn (``time.monotonic``), with all its checks and
-    repairs."""
+    repairs. ``way`` is how the model tells its answer from a remark. ``closing`` is the
+    ID of the call of ``reply`` that ends the turn."""
 
     channel: Channel
     item: Item
@@ -99,6 +101,8 @@ class Turn:
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
+    way: Way = "rule"
+    closing: str | None = None
     # The IDs of the messages that the commands of this attempt posted.
     receipts: set[str] = field(default_factory=set)
     # The IDs of the texts that the chat had at the start of a repeated attempt.
@@ -377,14 +381,13 @@ def end_silently(ctx: RunContext[Turn]) -> None:
     nothing new: nothing changed for them, or you sent it already with
     `hagent-cli message post`. In a room, use it after a post or a reaction, or
     when you have nothing to add. When nobody waits for an answer, the chat shows
-    nothing, also not a text that you write beside this call. When the operator
-    waits for an answer, write the answer first: the text of the turn is the
-    answer.
+    nothing, also not a text that you write beside this call. When somebody waits
+    for an answer, give the answer first.
     """
     turn = ctx.deps
     # A text that is there is the answer. A refusal makes the model write it
     # a second time.
-    if turn.reply and turn.answer and turn.answer.text:
+    if turn.reply and turn.answer and (turn.answer.text or turn.answer.done):
         return
     if turn.item.kind == "room":
         # A mention asks for a response. One reminder is enough: the agent can
@@ -399,13 +402,16 @@ def end_silently(ctx: RunContext[Turn]) -> None:
         if turn.reminded and turn.answer and turn.answer.begun:
             return
         turn.reminded = True
-        msg = "The operator waits for an answer. End the turn with a text."
+        how = (
+            "Send it with `reply`" if turn.way == "tool" else "End the turn with a text"
+        )
+        msg = f"The operator waits for an answer. {how}."
         raise ModelRetry(msg)
 
 
 def _reminder(turn: Turn) -> str:
     answer = (
-        "answer with a text"
+        ("answer with `reply`" if turn.way == "tool" else "answer with a text")
         if turn.reply
         else f"answer with `{room_post(turn.item, turn.view)}` in the shell"
     )
@@ -519,6 +525,31 @@ class EmptyEnd(AbstractCapability[Turn]):
         return replace(response, parts=[*response.parts, call])
 
 
+def _ends_turn(call: ToolCallPart) -> bool:
+    try:
+        return call.args_as_dict(raise_if_invalid=True).get("end_turn") is True
+    except (ValueError, AssertionError, TypeError):
+        # The model gets the error and calls again.
+        return False
+
+
+def _close(turn: Turn, response: ModelResponse, ends: set[str]) -> ModelResponse:
+    """End the turn after the calls of ``reply`` in ``response``, with no more call of
+    the model, when one of them asks for it. Beside another tool, the turn goes on: the
+    model must see its result. The chat then has the message already."""
+    calls = [p for p in response.parts if isinstance(p, ToolCallPart)]
+    replies = [p for p in calls if p.tool_name == REPLY]
+    silent = any(p.tool_name in ends for p in calls)
+    alone = all(p.tool_name == REPLY or p.tool_name in ends for p in calls)
+    turn.closing = None
+    if not alone or not (silent or any(map(_ends_turn, replies))):
+        return response
+    turn.closing = replies[-1].tool_call_id
+    if silent:
+        return response
+    return replace(response, parts=[*response.parts, ToolCallPart("end_silently", {})])
+
+
 @dataclass
 class Steps(AbstractCapability[Turn]):
     """Hold back a post when the room has newer messages (``Turn.late``). Post the text
@@ -536,10 +567,13 @@ class Steps(AbstractCapability[Turn]):
         turn = ctx.deps
         ends = {t.name for t in request_context.model_request_parameters.output_tools}
         calls = {p.tool_name for p in response.parts if isinstance(p, ToolCallPart)}
-        # A text beside the call that ends the turn is the answer.
-        if turn.steps and turn.reply and turn.answer and calls and not calls & ends:
+        if not turn.reply or turn.answer is None:
+            return response
+        # A text beside the call that ends the turn is the answer, when the turn has no
+        # other one.
+        if turn.steps and calls and (not calls & ends or turn.answer.done):
             await turn.answer.split()
-        return response
+        return _close(turn, response, ends) if REPLY in calls else response
 
     async def before_tool_execute(
         self,

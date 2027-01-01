@@ -43,6 +43,7 @@ from pydantic_ai.messages import (
     TextPart,
     TextPartDelta,
     ToolCallPart,
+    ToolCallPartDelta,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -53,7 +54,7 @@ from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 
 from agent_cli import __main__ as program
-from agent_cli import answer, metadata, telemetry, worker
+from agent_cli import answer, metadata, telemetry, ways, worker
 from agent_cli.answer import NO_FILES
 from agent_cli.args import parse
 from agent_cli.channel import Channel, ChannelError
@@ -549,6 +550,136 @@ async def test_an_outage_after_a_remark_loses_and_doubles_nothing(
     await _do(settings, fake, script, item)
     found = [(m["text"], m["interim"], m.get("in_reply_to")) for m in fake.posted()]
     assert found == [(text, True, None), ("Finished.", False, item)]
+
+
+# ------------------------------------------------------- the tool ``reply``
+
+
+@pytest.fixture
+def by_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each model uses the tool ``reply``."""
+    monkeypatch.setattr(ways, "TOOL_MODELS", (re.compile(".*"),))
+
+
+def _replies(text: str, *, end: bool, **more: Any) -> dict[str, Any]:
+    return {"reply": {"text": text, "end_turn": end, **more}}
+
+
+def _plays(*replies: Reply) -> Script:
+    left = iter(replies)
+    return lambda *_: next(left)
+
+
+def _said(fake: FakeChannel) -> list[tuple[str, bool, str | None]]:
+    return [(m["text"], m["interim"], m.get("in_reply_to")) for m in fake.posted()]
+
+
+WORK: dict[str, Any] = {"shell": {"command": "true"}}
+
+
+@pytest.mark.parametrize("lost", ["", "lost"])
+@pytest.mark.usefixtures("by_tool")
+async def test_a_reply_goes_out_and_the_last_one_ends_the_turn(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    fake = FakeChannel(lost_posts=1 if lost else 0)
+    item = fake.put("message", {"text": "Check."})
+    script = _plays(
+        {TEXT: "I look.", **WORK},
+        _replies("The door is open.", end=False),
+        {TEXT: "I close it.", **WORK},
+        {TEXT: "Hidden.", **_replies("It is closed.", end=True)},
+    )
+    model = await _do(settings, fake, script, item)
+    assert _said(fake) == [
+        ("I look.", True, None),
+        ("The door is open.", False, None),
+        ("I close it.", True, None),
+        ("Hidden.", True, None),
+        ("It is closed.", False, item),
+    ]
+    assert {m["state"] for m in fake.posted()} == {"final"}
+    tools = [t.name for t in model.info[0].function_tools]
+    assert "reply" in tools
+    assert "show_file" not in tools
+    assert "It is hidden by default" in (model.info[0].instructions or "")
+
+    # Another model goes on with this history, without the tool.
+    monkeypatch.setattr(ways, "TOOL_MODELS", ())
+    second = fake.put("message", {"text": "And now?"})
+    model = await _do(settings, fake, lambda *_: "Fine.", second)
+    assert _said(fake)[-1] == ("Fine.", False, second)
+    assert "reply" not in [t.name for t in model.info[0].function_tools]
+    assert "hidden" not in (model.info[0].instructions or "")
+
+
+@pytest.mark.parametrize(
+    ("replies", "texts"),
+    [
+        # The other tool runs, and the model sees its result.
+        ([{**_replies("Wait.", end=True), **WORK}, SILENT], ["Wait."]),
+        ([{**_replies("Wait.", end=True), **WORK}, "Wait."], ["Wait."]),
+        ([_replies("One.", end=False), "Two."], ["One.", "Two."]),
+        ([{**_replies("All.", end=False), "end_silently": {}}], ["All."]),
+        # The model forgot the tool.
+        (["Plain."], ["Plain."]),
+    ],
+)
+@pytest.mark.usefixtures("by_tool")
+async def test_each_end_of_a_turn_gives_each_message_one_time(
+    settings: Settings, replies: list[Reply], texts: list[str]
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Check."})
+    model = await _do(settings, fake, _plays(*replies), item)
+    assert [t for t, interim, _ in _said(fake) if not interim] == texts
+    assert len(model.seen) == len(replies)
+
+
+@pytest.mark.parametrize("why", ["older app", "program"])
+@pytest.mark.usefixtures("by_tool")
+async def test_a_place_for_one_text_gets_all_replies_in_it(
+    settings: Settings, why: str
+) -> None:
+    fake = FakeChannel(older=why == "older app")
+    cause = "outside" if why == "program" else "operator"
+    item = fake.put("message", {"text": "Check."}, cause=cause)
+    script = _plays(
+        {TEXT: LONG, **WORK}, _replies("One.", end=False), _replies("Two.", end=True)
+    )
+    await _do(settings, fake, script, item)
+    (message,) = fake.posted()
+    assert message["text"] == "One.\n\nTwo."
+    assert message["in_reply_to"] == item
+
+
+@pytest.mark.usefixtures("by_tool")
+async def test_the_text_of_a_reply_grows_while_its_arguments_arrive() -> None:
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Check."})
+    said = answer.Answer(fake.channel(), item, splits=True)
+    said.by_tool = True
+    seen: list[str] = []
+
+    async def events() -> AsyncIterator[AgentStreamEvent]:
+        yield PartStartEvent(index=0, part=ToolCallPart("reply", ""))
+        for piece in ('{"end_turn": true, "te', 'xt": "It is', " open\\n", '."}'):
+            delta = ToolCallPartDelta(args_delta=piece)
+            yield PartDeltaEvent(index=0, delta=delta)
+            seen.extend(m["text"] for m in fake.posted())
+
+    await said.stream(events())
+    assert seen == ["It is", "It is open", "It is open\n."]
+
+
+@pytest.mark.usefixtures("by_tool")
+async def test_a_reply_that_nobody_waits_for_goes_nowhere(settings: Settings) -> None:
+    fake = FakeChannel()
+    item = fake.put("trigger", {"trigger": {}}, cause="schedule")
+    script = _plays(_replies("Hello.", end=True), SILENT)
+    model = await _do(settings, fake, script, item)
+    assert fake.posted() == []
+    assert len(model.seen) == 2
 
 
 async def test_a_lost_ack_gives_no_second_answer(settings: Settings) -> None:

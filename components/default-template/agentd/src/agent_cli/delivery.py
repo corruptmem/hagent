@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from agent_cli.history import read_json, write_file
 
@@ -45,12 +45,15 @@ _PLAIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
 class Remark(TypedDict):
-    """A text before a tool call, on its way to the chat. ``key`` is the one of its
-    post, and ``draft`` the ID of its draft or empty."""
+    """A text before more work, on its way to the chat. ``key`` is the one of its
+    post, and ``draft`` the ID of its draft or empty. With ``message``, it is a message
+    for the operator (``Answer.say``) with ``files``, and no remark."""
 
     text: str
     key: str
     draft: str
+    message: NotRequired[bool]
+    files: NotRequired[list[str]]
 
 
 @dataclass(slots=True)
