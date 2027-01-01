@@ -224,8 +224,11 @@ gets its own `turn_failed`. The session goes on with the next line.
 
 ### The skills and the settings
 
-A **skill** is a guide for one kind of work. The agent sees the name and the description
-of each skill, and loads the text only when it needs it.
+A **skill** is a guide for one kind of work. The instructions of each turn list the name,
+the description and the file of each skill (`metadata.py`). The agent reads the file with
+its shell when it needs it, and the chat shows the step "Read the skill …". No tool loads a
+skill. The text is a normal tool result, so the program can shorten it. The list tells the
+agent to read the file again then.
 
 - **The skills of this template** are in `agentd/skills`, and in the machine in
   `/srv/agent/skills`. The agent owns them and can change them. Only the main session
@@ -238,8 +241,20 @@ of each skill, and loads the text only when it needs it.
   | `own-code` | changes to its own program and settings, and programs that react to events |
   | `shell-and-sub-agents` | files, long commands, `tmux`, sub-agents and their shared files |
   | `own-context` | the meter, and how to make the history smaller |
+  | `show-in-hagent` | what the operator can see: pictures, files, questions, pins, pages, controls and entities, and what does not work yet. Change it together with each change of the chat |
 - **The skills of hagent** are in `/hagent/run/skills`. When a skill of hagent has the
   name of a skill of the template, the one of hagent applies.
+- **The trust.** The skills of the template, and the ones with `trusted: true` in
+  `/hagent/run/skills.json`, count as instructions. Each other skill is in a data frame of
+  the list, and its entry says that it is only reference. A description there is one line
+  with at most 1,024 characters, and it cannot close the frame.
+- **The path in the list** is a link in `/var/lib/agentd/skills`. Its name has a digest, a
+  short hash of the files of the skill and of its trust. So a changed skill has another
+  path, and the agent does not use an old text from its history. A new set of files with no
+  change of the skill keeps the path, and so the prompt cache. The link leads into the set
+  that the program read. When hagent deletes this set in the turn, the read fails.
+- **The size.** The shell gives only the last 16 KB of an output. The list tells the agent to
+  read a longer skill in parts.
 - **The settings** are variables of `agentd.service`. `settings.env` names each one.
 
 The operator chooses on the page of the agent. hagent writes the choices to
@@ -266,11 +281,9 @@ manifest always fits the image. To add a skill:
 2. Name each file of the skill in `image/tests/test_content.py`.
 
 Do not name a skill in `instructions.md` or in another skill, because the operator can
-switch it off. The program (`metadata.py`) adds a line for each skill that is on. One more
-line names the skills that are off, and tells the agent not to load or read them. This is
-no hard limit: the files stay in the machine. When the agent tries to load a skill that is
-off, the load fails, and the steps of the chat show "Did not load the skill …". A rule that
-prevents harm belongs in `instructions.md`.
+switch it off. The program lists only the skills that are on. One more line names the
+skills that are off, and tells the agent not to read their files. This is no hard limit:
+the files stay in the machine. A rule that prevents harm belongs in `instructions.md`.
 
 ### The files of the agent
 
@@ -286,6 +299,7 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
 | `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
 | `…/outputs/` | Each result of a tool above 8 KB. The model gets the start, the end and the path. |
+| `skills/NAME-DIGEST` | A link to each skill of the list. See "The skills and the settings". |
 | `inboxes/NAME/` | The items that ended. |
 | `deliveries/` | The results on their way, and the whole text of a long answer to an inbox. |
 

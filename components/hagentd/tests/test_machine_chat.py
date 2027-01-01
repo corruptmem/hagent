@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import struct
 import threading
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -857,51 +858,84 @@ async def test_a_draft_grows_and_ends_final(env: Env) -> None:
 
 
 async def test_the_text_of_a_draft_grows_in_memory(env: Env) -> None:
-    """TASK-310: an event has only the new part and no part of a secret. The database
-    gets the text each few seconds, and a stop keeps it."""
+    """TASK-310: an event has only the new part. The database gets the text each few
+    seconds, and the end of the draft keeps it. A late part changes nothing."""
     agent = await env.machine_agent()
-    env.machine.secrets = lambda: ["sk-of-the-app"]
     events: list[dict[str, Any]] = []
     env.machine._events = ChangeEvents()
     env.machine._events.subscribe(
         lambda e: events.append(dict(e.data)) if e.topic == TEXT_TOPIC else None
     )
-    assert env.machine.messages is not None
+    messages = env.machine.messages
+    assert messages is not None
     now = [0.0]
-    env.machine.messages.live.clock = lambda: now[0]
-    draft = await env.post(agent.id, {"draft": True, "text": "🎵 Key"})
-    assert draft["live"] is True
-    path = f"/messages/{draft['id']}"
+    messages.live.clock = lambda: now[0]
+    draft = {"draft": True, "text": "🎵 A", "key": "k"}
+    made = await env.post(agent.id, draft)
+    # The response got lost, and the post comes again.
+    _, again = await env.call(agent.id, "POST", "/messages", draft)
+    assert again == made
+    first = made["live"]
+    path = f"/messages/{made['id']}"
 
-    async def grow(start: int, text: str, seconds: float = 1) -> int:
+    async def grow(rev: int, start: int, text: str, seconds: float = 1) -> Any:
         now[0] += seconds
-        body = {"live": {"from": start, "text": text}}
-        return (await env.call(agent.id, "PATCH", path, body))[0]
+        body = {"live": {"rev": rev, "from": start, "text": text}}
+        status, found = await env.call(agent.id, "PATCH", path, body)
+        return found["live"] if status == 200 else status
 
     async def stored() -> str:
         (row,) = await env.db("SELECT text FROM code_chat_posts")
         return str(row["text"])
 
-    assert await grow(5, " sk-of") == 200
-    # A call that comes again changes nothing.
-    assert await grow(5, " sk-of") == 200
-    assert await grow(11, "-the-app, sk") == 200
-    assert await stored() == "🎵 Key"
-    parts = [(e["from"], e["text"]) for e in events]
-    assert parts == [(6, " "), (7, "[redacted], ")]
+    assert await grow(first, 3, "B") == first + 1
+    assert await grow(first + 1, 4, "C") == first + 2
+    assert await grow(first, 3, "B") == 409
+    assert await stored() == "🎵 A"
+    assert [(e["rev"] - e["after"], e["from"], e["text"]) for e in events] == [
+        (1, 4, "B"),
+        (1, 5, "C"),
+    ]
     (entry,) = await _entries(env, agent.id)
-    assert entry["text"] == "🎵 Key [redacted], "
-    _, seen = await env.call(agent.id, "GET", path)
-    assert seen["text"] == "🎵 Key sk-of-the-app, sk"
-    # A part is missing, for example after a restart of the app.
-    assert await grow(99, "x") == 409
-
-    assert await grow(0, "One", seconds=5) == 200
+    assert (entry["text"], entry["live"]) == ("🎵 ABC", first + 2)
+    assert await grow(first + 2, 0, "One", seconds=5) == first + 3
     assert await stored() == "One"
-    assert await grow(3, " two") == 200
-    await env.machine.messages.cut_drafts(agent.id)
-    assert await stored() == "One two"
-    assert await grow(7, ".") == 409
+
+    # After a restart, the agent has to send the whole text.
+    messages.live.end(made["id"])
+    assert await grow(first + 3, 3, " two") == 409
+    rev = await grow(0, 0, "One two")
+    # The end of the draft waits for no part, and no part comes after its last copy.
+    cut = asyncio.create_task(messages.cut_drafts(agent.id))
+    await asyncio.sleep(0)
+    assert await grow(rev, 7, ".") == 409
+    assert (await cut, await stored()) == (1, "One two")
+
+
+async def test_no_read_of_a_draft_shows_the_start_of_a_secret(env: Env) -> None:
+    """Also the first read, the one after a save and the one after a restart."""
+    agent = await env.machine_agent()
+    env.machine.secrets = lambda: ["sk-of-the-app"]
+    messages = env.machine.messages
+    assert messages is not None
+    now = [0.0]
+    messages.live.clock = lambda: now[0]
+    made = await env.post(agent.id, {"draft": True, "text": "x sk-of"})
+
+    async def shown() -> str:
+        (entry,) = await _entries(env, agent.id)
+        return str(entry["text"])
+
+    assert await shown() == "x "
+    now[0] = 6.0
+    live = {"rev": made["live"], "from": 7, "text": "-the-ap"}
+    path = f"/messages/{made['id']}"
+    assert (await env.call(agent.id, "PATCH", path, {"live": live}))[0] == 200
+    assert await shown() == "x "
+    messages.live.end(made["id"])
+    assert await shown() == "x "
+    await messages.cut_drafts(agent.id)
+    assert await shown() == "x "
 
 
 async def test_the_timeline_has_the_cost_of_a_machine_turn(env: Env) -> None:
@@ -1364,6 +1398,66 @@ async def test_an_operator_file_goes_with_its_item(env: Env) -> None:
     assert _contents(files) == set()
 
 
+def _png(width: int, height: int) -> bytes:
+    return b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", width, height)
+
+
+# Pictures of 2 by 2 pixels that Pillow wrote.
+_JPEG = bytes.fromhex(
+    "ffd8ffe000104a46494600010100000100010000ffdb004300ffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffdb004301ffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffc00011080002000203011100021101031101ffc40014000100000000000000"
+    "000000000000000003ffc40014100100000000000000000000000000000000ffc40014010100"
+    "000000000000000000000000000000ffc40014110100000000000000000000000000000000ff"
+    "da000c03010002110311003f00307fffd9"
+)
+_GIF = bytes.fromhex(
+    "474946383761020002008000000000000000002c0000000002000200000806000108041010003b"
+)
+_WEBP = bytes.fromhex(
+    "52494646240000005745425056503820180000003001009d012a020002000cc0ce25a4000370"
+    "00feec670000"
+)
+
+
+@pytest.mark.parametrize(
+    ("content", "given", "kind"),
+    [
+        (_png(2, 2), None, "image/png"),
+        # 1 GiB of memory in the browser, in a file of some bytes.
+        (_png(16384, 16384), None, "application/octet-stream"),
+        (_JPEG, None, "image/jpeg"),
+        (_GIF, None, "image/gif"),
+        (b"GIF89a", "image/gif", "application/octet-stream"),
+        (_WEBP, None, "image/webp"),
+        (b"<script>alert(1)</script>", "image/png", "application/octet-stream"),
+        (b"<svg onload='alert(1)'/>", "image/svg+xml", "image/svg+xml"),
+    ],
+)
+async def test_only_the_content_makes_a_file_a_picture(
+    env: Env, content: bytes, given: str | None, kind: str
+) -> None:
+    """TASK-315. No file of an agent runs on the origin of the UI."""
+    agent = await env.machine_agent()
+    files = env.machine.files
+    assert files is not None
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield content[:3]
+        yield content[3:]
+
+    stored = await files.store(agent.id, "agent", "a.png", given, chunks())
+    assert stored["content_type"] == kind
+    answer = await env.api.get(f"/api/agents/{agent.id}/machine/files/{stored['id']}")
+    assert await answer.read() == content
+    assert answer.headers["Content-Type"] == kind
+    assert answer.headers["Content-Disposition"].startswith("attachment;")
+    assert answer.headers["X-Content-Type-Options"] == "nosniff"
+    assert answer.headers["Content-Security-Policy"].startswith("sandbox")
+
+
 async def test_the_prune_never_takes_the_content_of_a_running_upload(
     env: Env,
 ) -> None:
@@ -1706,8 +1800,8 @@ async def test_a_message_with_the_same_key_arrives_once(env: Env) -> None:
             agent.id, "POST", "/messages", {"text": "a", **wrong}
         )
         assert status == 400
-    draft = {"text": "a", "draft": True, "key": "k"}
-    assert (await env.call(agent.id, "POST", "/messages", draft))[0] == 400
+    step = {"text": "a", "kind": "step", "key": "k"}
+    assert (await env.call(agent.id, "POST", "/messages", step))[0] == 400
 
 
 async def test_result_checks_share_the_database_with_other_agents(env: Env) -> None:

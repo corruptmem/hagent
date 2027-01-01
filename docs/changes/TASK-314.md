@@ -1,0 +1,1 @@
+- Add repeatable image files to `hagent-cli model decide`. Report conflicting decision inputs and stdin arguments before a call.

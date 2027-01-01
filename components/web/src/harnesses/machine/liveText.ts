@@ -1,8 +1,9 @@
 /**
  * The text that an agent writes now (TASK-310). Each event `machine_text` has only the
  * new part. The store keeps the parts of a message together, and only the message
- * that grows draws again. The chat of the app has the whole text, so a page that
- * misses a part loads the chat again.
+ * that grows draws again. The chat of the app has the whole text and its revision, and a
+ * part names the revision that it changes. So a page that misses a part loads the chat
+ * again.
  */
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
@@ -12,8 +13,12 @@ import {
   type MachineMessageEntry,
 } from "../../api/machineChat";
 
-/** The parts that came one after another: the text from the character `from`. */
+/** The parts that came one after another, as one part: they change the text with the
+ * revision `after`, or a later one, to the one with the revision `rev`. From the
+ * character `from` on, it is `text`. */
 interface Parts {
+  after: number;
+  rev: number;
   from: number;
   text: string;
 }
@@ -45,9 +50,11 @@ export function textGrew(
   agentId: string,
   data: Record<string, unknown> = {},
 ) {
-  const { message_id: id, from, text } = data;
+  const { message_id: id, after, rev, from, text } = data;
   if (
     typeof id !== "string" ||
+    typeof after !== "number" ||
+    typeof rev !== "number" ||
     typeof from !== "number" ||
     typeof text !== "string"
   )
@@ -57,18 +64,22 @@ export function textGrew(
   });
   if (!query?.isActive()) return;
   const old = store.get(id);
-  const fits = old && from >= old.from && from <= old.from + old.text.length;
+  if (old && rev <= old.rev) return;
   store.delete(id);
   store.set(
     id,
-    fits
-      ? { from: old.from, text: old.text.slice(0, from - old.from) + text }
-      : { from, text },
+    old?.rev === after && from >= old.from
+      ? {
+          after: old.after,
+          rev,
+          from: old.from,
+          text: old.text.slice(0, from - old.from) + text,
+        }
+      : { after: old?.rev === after ? old.after : after, rev, from, text },
   );
   for (const oldest of store.keys()) {
     if (store.size <= MAX_MESSAGES) break;
     store.delete(oldest);
-    shown.delete(oldest);
   }
   const known = query.state.data?.pages[0]?.entries.some(
     (e) => e.type !== "divider" && e.id === id,
@@ -78,13 +89,16 @@ export function textGrew(
   for (const listener of listeners.get(id) ?? []) listener();
 }
 
-/** `base` with the parts. Null: a part between them is missing. */
-export function joined(base: string, parts: Parts | undefined): string | null {
-  if (!parts) return base;
-  if (parts.from > base.length) return null;
-  const text = base.slice(0, parts.from) + parts.text;
+/** `base`, the text with the revision `rev`, with the parts. Null: a part between
+ * them is missing. */
+export function joined(
+  base: string,
+  rev: number,
+  parts: Parts | undefined,
+): string | null {
   // The load of the chat can be newer than the last event.
-  return base.startsWith(text) ? base : text;
+  if (!parts || rev >= parts.rev) return base;
+  return rev < parts.after ? null : base.slice(0, parts.from) + parts.text;
 }
 
 /** The text of a message as the agent writes it. */
@@ -101,13 +115,17 @@ export function useLiveText(
       listeners.set(id, own.add(listener));
       return () => {
         own.delete(listener);
-        if (own.size === 0) listeners.delete(id);
+        if (own.size > 0) return;
+        // Nobody shows the message: the next one loads the chat.
+        listeners.delete(id);
+        store.delete(id);
+        shown.delete(id);
       };
     },
     [id],
   );
   const parts = useSyncExternalStore(subscribe, () => store.get(id));
-  const live = draft ? joined(text, parts) : text;
+  const live = draft ? joined(text, entry.live ?? 0, parts) : text;
   useEffect(() => {
     if (!draft) {
       store.delete(id);

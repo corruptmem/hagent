@@ -15,7 +15,7 @@ use crate::args::{Args, not_a_terminal, read_stdin};
 use crate::error::{Failure, Result, lost, printable, printable_json, seconds};
 use crate::http::{self, Body, Request, Response, Watch, broken};
 use crate::output;
-use crate::request::{Built, build};
+use crate::request::{Built, MODEL_BODY_LIMIT, build};
 use crate::signals;
 use crate::socket;
 use crate::table::{Run, Show, list_hint};
@@ -90,6 +90,15 @@ fn stopped_or(failure: Failure) -> Failure {
 
 fn send_json(args: &Args, built: &Built, watch: Watch) -> Result<Vec<u8>> {
     let body = built.body.as_ref().map(ToString::to_string);
+    if built.target == "/llm/openai/v1/decisions"
+        && body
+            .as_ref()
+            .is_some_and(|body| body.len() > MODEL_BODY_LIMIT)
+    {
+        return Err(Failure::usage(
+            "the decision request exceeds 32 MiB after encoding; use smaller images or less text",
+        ));
+    }
     let mut headers = Vec::new();
     if body.is_some() {
         headers.push(header("Content-Type", JSON));

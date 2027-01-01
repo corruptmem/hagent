@@ -666,16 +666,16 @@ Route: `POST /files`
 |---|---|
 | `PATH` | The file, or - for stdin. |
 | `--name NAME` | The name in the chat. The default is the name of the file. stdin needs it. |
-| `--type TYPE` | The content type. The chat shows a preview of image/png, image/jpeg, image/gif and image/webp. |
+| `--type TYPE` | The content type of another file than a picture. hagent reads the type of a picture from its content. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 120. |
 
 Errors: `bad_request`, `too_large`, `rate_limited`.
 
-Then name the ID in --attach of message post. A file on no message goes after 24 hours.
+The chat shows a PNG, JPEG, GIF or WebP file as a picture, and each other file as a download. Then name the ID in --attach of message post. A file on no message goes after 24 hours.
 
 ```sh
-hagent-cli file upload /srv/jobs/plot.png --type image/png
+hagent-cli file upload /srv/jobs/plot.png
 ```
 
 ### hagent-cli file get
@@ -1932,7 +1932,8 @@ Route: `POST /llm/openai/v1/decisions`
 
 | Argument | Meaning |
 |---|---|
-| `INPUT` | The values, as text. JSON is also a text. - reads stdin. |
+| `INPUT` | Text to evaluate. - reads stdin. |
+| `--image FILE` | A PNG, JPEG, WebP or non-animated GIF file. Repeat for more images. The request can hold up to 32 MiB after encoding. |
 | `--model MODEL` | A key of model list with decisions true, for example openai/gpt-6-luna. Required. |
 | `--question JSON` | One question. Repeat the flag for more, at most 400. - reads stdin. Required. |
 | `--body JSON` | The body of the route as a JSON object. The other arguments replace its fields. - reads stdin. |
@@ -1943,10 +1944,10 @@ Body fields with another name: `question` sets `questions`.
 
 Errors: `bad_request`, `model_not_allowed`, `request_not_allowed`, `budget_spent`, `rate_limited`, `too_large`, `upstream_error`.
 
-Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. For images or JSON values, send the whole payload with --body. Its form is the Decisions API of OpenAI. Decision models of OpenRouter do not work here.
+Three types of question exist. predicate gives the probability of yes. choice has choices: [{value, description}] and gives one of them. score has levels: [{label, description}] from low to high and gives a number, 0 for the first level. Each one has type, name and instructions. To send structured data, give input in --body in the form of the OpenAI Decisions API. Use INPUT and --image only when --body has no input field. Use an OpenAI decision model.
 
 ```sh
-hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna --question '{"type": "predicate", "name": "water", "instructions": "Must the garden get water today?"}'
+hagent-cli model decide --image /srv/jobs/plot.png --model openai/gpt-6-luna --question '{"type":"predicate","name":"rising","instructions":"Does the chart show a rising trend?"}'
 ```
 
 ## agent
@@ -2391,10 +2392,10 @@ Body fields with another name: `method` sets `methods`.
 
 Errors: `bad_request`, `rate_limited`.
 
-A webhook waits for the operator: its state is then waiting_opt_in.
+ui is a page for the operator. A webhook waits for the operator: its state is then waiting_opt_in. The chat shows no view of an mcp port in this version.
 
 ```sh
-hagent-cli port set views --port 8080 --mode mcp --path /mcp
+hagent-cli port set tank --port 8090 --mode ui --title Tank
 ```
 
 ### hagent-cli port remove

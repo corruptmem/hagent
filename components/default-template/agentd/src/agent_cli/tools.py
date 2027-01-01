@@ -1,7 +1,7 @@
 """The tools of the default agent, and the steps that the chat shows.
 
-The agent has a shell, a tool to look at an image or a PDF (``files``), and one
-tool that ends a turn with no text. For all
+The agent has a shell, a tool to look at an image or a PDF and one to show a file in
+its answer (``files``), and one tool that ends a turn with no text. For all
 things of hagent (messages, questions, requests, Home Assistant) it runs
 ``hagent-cli`` in the shell.
 """
@@ -9,6 +9,7 @@ things of hagent (messages, questions, requests, Home Assistant) it runs
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -34,7 +35,6 @@ from pydantic_ai.capabilities import (
     WrapToolExecuteHandler,
 )
 from pydantic_ai.messages import (
-    Authority,
     ModelMessage,
     ModelResponse,
     TextPart,
@@ -96,8 +96,11 @@ class Turn:
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
-    # The shell commands of this attempt.
-    commands: list[str] = field(default_factory=list)
+    # The IDs of the messages that the commands of this attempt posted.
+    receipts: set[str] = field(default_factory=set)
+    # The IDs of the texts that the chat had at the start of a repeated attempt.
+    # None: nobody knows them.
+    old: frozenset[str] | None = None
 
     def ends_in(self, seconds: float) -> None:
         """Set the time limit. The reader of stdout has the same one."""
@@ -153,20 +156,25 @@ class Turn:
         item, so ``started_by`` of a message in the chat names the item.
 
         The app does not know the attempt. It also does not know which session wrote a
-        message of a room. There, a command of this attempt must have the text. A
-        text from a file or a variable does not count, so the turn then asks."""
+        message of a room. There, a message counts only with a receipt, and only when
+        it is newer than the start of the attempt: a command can also print an old ID.
+        In all other cases, the turn asks."""
         item = self.item
         try:
             if item.kind in ROOM_KINDS:
                 view = self.view
                 return view is not None and any(
-                    is_agent(m.get("sender"), view.own) and self._wrote(m.get("text"))
+                    is_agent(m.get("sender"), view.own)
+                    and str(m["id"]) in self.receipts
                     for m in self.channel.room_after(view.room, view.last)
                 )
             return any(
                 m.raw.get("started_by") == item.id
                 and m.state == "final"
-                and (item.attempt == 1 or self._wrote(m.raw.get("text")))
+                and (
+                    item.attempt == 1
+                    or (self.old is not None and m.id in self.receipts - self.old)
+                )
                 for m in self.channel.texts_after(item.id)
             )
         except ChannelError as err:
@@ -174,12 +182,14 @@ class Turn:
             log.info("cannot read what this turn posted: %s", log_cause(err))
             return False
 
-    def _wrote(self, text: object) -> bool:
-        """True when a command of this attempt posts ``text``."""
-        words = str(text or "").strip()
-        return bool(words) and any(
-            words in c and re.search(r"\bpost\b", c) for c in self.commands
-        )
+    def look_back(self) -> None:
+        """Learn which texts an earlier attempt of the item left in the chat."""
+        if self.item.attempt == 1 or self.item.kind in ROOM_KINDS:
+            return
+        try:
+            self.old = frozenset(m.id for m in self.channel.texts_after(self.item.id))
+        except ChannelError as err:
+            log.info("cannot read what the chat had before: %s", log_cause(err))
 
     @property
     def quiet(self) -> bool:
@@ -244,9 +254,8 @@ class PlainShell(Shell[Turn]):
         del tool_def
         if call.tool_name != "shell":
             return await handler(args)
-        ctx.deps.commands.append(str(args.get("command") or ""))
         try:
-            return await one_cancel(handler(args))
+            result = await one_cancel(handler(args))
         except TimeoutError as err:
             # The end of the time of the turn is a cancel here, and no TimeoutError.
             log.warning("the computer stalled at a command: %s", log_cause(err))
@@ -255,6 +264,21 @@ class PlainShell(Shell[Turn]):
         except BaseException:
             await one_cancel(_stop_lost(ctx), pass_on=False)
             raise
+        ctx.deps.receipts |= posted_ids(str(args.get("command") or ""), str(result))
+        return result
+
+
+def posted_ids(command: str, output: str) -> set[str]:
+    """The IDs that hagent-cli printed for its posts: a line ``id: …``, or the JSON of
+    the message. It prints nothing for a post that failed."""
+    if not re.search(r"\b(?:message|room)\s+post\s", command):
+        return set()
+    found = set(re.findall(r"(?m)^id: (\S+)$", output))
+    for line in output.splitlines():
+        if line.startswith("{"):
+            with contextlib.suppress(ValueError):
+                found.add(str(json.loads(line).get("id")))
+    return found
 
 
 # The machine belongs to the agent, so no command is blocked and nothing is
@@ -318,19 +342,10 @@ def _leads(pid: int, job_id: str) -> bool:
     return ours and int(group) == int(session) == pid
 
 
-def workspace(
-    folder: Path,
-    levels: Mapping[str, Authority] | None = None,
-    env: Mapping[str, str] | None = None,
-) -> LocalWorkspace[Turn]:
+def workspace(folder: Path, env: Mapping[str, str]) -> LocalWorkspace[Turn]:
     """The place where the commands run, with the whole environment of the
-    agent and ``env``. ``levels`` has the paths of the texts that the operator wrote."""
-    return LocalWorkspace(
-        folder,
-        env={**os.environ, **(env or {})},
-        authority="none",
-        path_authority=levels or None,
-    )
+    agent and ``env``."""
+    return LocalWorkspace(folder, env={**os.environ, **env}, authority="none")
 
 
 def forget_jobs(folder: Path) -> None:
@@ -458,10 +473,9 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
         return (lines[0].lstrip("#!").strip() if lines else "") or "Run a command"
     if tool == "attach_file":
         return f"Look at {Path(str(args.get('path') or 'a file')).name}"
+    if tool == "show_file":
+        return f"Show {Path(str(args.get('path') or 'a file')).name}"
     return None
-
-
-LOADS = frozenset({"load_capability", "load_skill"})
 
 
 @dataclass
@@ -500,9 +514,8 @@ class EmptyEnd(AbstractCapability[Turn]):
 class Steps(AbstractCapability[Turn]):
     """Hold back a post when the room has newer messages (``Turn.late``). Post the text
     before a tool call as a message of its own (``Answer.split``). Post a step
-    before each other tool call (after it for a skill), and give a command the trace of
-    its call. The hooks run inside the span of the tool call, so the step links to this
-    span."""
+    before each other tool call, and give a command the trace of its call. The hooks run
+    inside the span of the tool call, so the step links to this span."""
 
     async def after_model_request(
         self,
@@ -542,28 +555,6 @@ class Steps(AbstractCapability[Turn]):
             line = f"export TRACEPARENT={shlex.quote(context)}\n"
             return {**args, "command": line + args["command"]}
         return args
-
-    async def wrap_tool_execute(
-        self,
-        ctx: RunContext[Turn],
-        *,
-        call: ToolCallPart,
-        tool_def: ToolDefinition,
-        args: dict[str, Any],
-        handler: WrapToolExecuteHandler,
-    ) -> Any:
-        del tool_def
-        if not ctx.deps.steps or call.tool_name not in LOADS:
-            return await handler(args)
-        # Only the result tells if the skill is on.
-        name = args.get("name") or args.get("id") or ""
-        try:
-            result = await handler(args)
-        except Exception:
-            await self._post(ctx, f"Did not load the skill {name}")
-            raise
-        await self._post(ctx, f"Read the skill {name}")
-        return result
 
     async def _post(self, ctx: RunContext[Turn], text: str) -> None:
         try:

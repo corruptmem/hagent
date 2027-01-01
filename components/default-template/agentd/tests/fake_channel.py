@@ -40,6 +40,7 @@ class FakeChannel:
     and ``hears`` is what the agent program said. A lease of ``ends`` seconds ends
     when the worker drops the item. It comes back or fails after 5 attempts. ``files``
     has the attached files. ``older``: an app that does not know ``interim``.
+    ``no_files``: an app that deleted the uploaded files.
     ``remarks``: ``lost`` takes an interim message and is gone before it answers, and
     ``refused`` takes none."""
 
@@ -56,6 +57,7 @@ class FakeChannel:
     results: dict[str, Any] = field(default_factory=dict)
     refuse: dict[str, tuple[int, str]] = field(default_factory=dict)
     older: bool = False
+    no_files: bool = False
     remarks: str = ""
     down: int = 0
     lost_acks: int = 0
@@ -175,7 +177,8 @@ class FakeChannel:
         self, request: httpx2.Request
     ) -> httpx2.Response:
         path = request.url.path
-        body: Any = json.loads(request.content) if request.content else None
+        raw = request.content
+        body: Any = raw if path == "/files" else json.loads(raw or b"null")
         with self._lock:
             if self.down:
                 self.down -= 1
@@ -216,12 +219,7 @@ class FakeChannel:
                     msg = "the response got lost"
                     raise httpx2.ReadError(msg, request=request)
                 posted = (request.method, path) == ("POST", "/messages")
-                if (
-                    self.lost_posts
-                    and posted
-                    and "kind" not in body
-                    and not body.get("draft")
-                ):
+                if self.lost_posts and posted and "kind" not in body:
                     self.lost_posts -= 1
                     msg = "the response got lost"
                     raise httpx2.ReadError(msg, request=request)
@@ -299,12 +297,18 @@ class FakeChannel:
                     return _error(409, "conflict")
                 self.options, self.version = body["options"], self.version + 1
                 return _json({"options": self.options, "version": self.version})
+            case "POST", ["messages"] if (
+                self.older and body.get("draft") and body.get("key")
+            ):
+                return _error(400, "bad_request")
             case "POST", ["messages"]:
                 for name in filter(None, map(body.get, ("in_reply_to", "started_by"))):
                     if name not in {*self.items, *self.messages, "agent"}:
                         return _error(404, "not_found")
                     if name in self.items and _stopped(self.items[name]):
                         return _error(409, "stopped")
+                if self.no_files and body.get("attachments"):
+                    return _error(400, "bad_request")
                 for known in self.messages.values():
                     if body.get("key") and known.get("key") == body["key"]:
                         return _json(known)
@@ -320,7 +324,7 @@ class FakeChannel:
                 else:
                     base["interim"] = False
                     if state == "draft":
-                        base["live"] = True
+                        base["live"] = 1
                 self.messages[ident] = {**base, **body, "id": ident}
                 self.messages[ident]["state"] = state
                 return _json(self.messages[ident], 201)
@@ -351,6 +355,10 @@ class FakeChannel:
                 return _json(self.items[ident])
             case "GET", ["inbox", _, "files", ident] if ident in self.files:
                 return httpx2.Response(200, content=self.files[ident])
+            case "POST", ["files"]:
+                ident = f"file-{len(self.files):032x}"
+                self.files[ident] = body
+                return _json({"id": ident, "content_type": "image/png"}, 201)
             case "POST", ["requests"]:
                 return _json({"id": "req-1", "state": "open", **body}, 201)
         return _error(404, "not_supported")
@@ -377,15 +385,18 @@ class FakeChannel:
     def _patch(self, message: dict[str, Any], body: Any) -> httpx2.Response:
         if message["state"] != "draft":
             return _error(409, "conflict")
+        if self.no_files and body.get("attachments"):
+            return _error(400, "bad_request")
         if "append" in body:
             message["text"] += body["append"]
         if live := body.get("live"):
             if self.older:
                 return _error(400, "invalid_request")
-            if live["from"] > len(message["text"]):
+            if live["rev"] != message["live"]:
                 return _error(409, "conflict")
             message["text"] = message["text"][: live["from"]] + live["text"]
-            return _json({"id": message["id"], "state": "draft"})
+            message["live"] += 1
+            return _json({"id": message["id"], "live": message["live"]})
         message.update({k: v for k, v in body.items() if k not in {"append", "final"}})
         if body.get("interim"):
             message["in_reply_to"] = None

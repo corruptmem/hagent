@@ -1075,11 +1075,11 @@ change its own options at the same time. So send the version too, and read again
         args: &[
             pos("path", "PATH", To::Local, Ty::Word, "The file, or - for stdin."),
             arg("name", "NAME", To::Query("name"), Ty::Word, "The name in the chat. The default is the name of the file. stdin needs it."),
-            arg("type", "TYPE", To::Local, Ty::Word, "The content type. The chat shows a preview of image/png, image/jpeg, image/gif and image/webp."),
+            arg("type", "TYPE", To::Local, Ty::Word, "The content type of another file than a picture. hagent reads the type of a picture from its content."),
         ],
         errors: &["bad_request", "too_large", "rate_limited"],
-        example: "hagent-cli file upload /srv/jobs/plot.png --type image/png",
-        notes: "Then name the ID in --attach of message post. A file on no message goes after 24 hours.",
+        example: "hagent-cli file upload /srv/jobs/plot.png",
+        notes: "The chat shows a PNG, JPEG, GIF or WebP file as a picture, and each other file as a download. Then name the ID in --attach of message post. A file on no message goes after 24 hours.",
         check: "A second upload makes a second file. That is safe.",
         run: Run::Upload,
         wait: 120,
@@ -2017,18 +2017,19 @@ route. For tools, images, a history or a stream, send the whole payload with api
 probabilities, and it pays from your budget.",
         routes: &["POST /llm/openai/v1/decisions"],
         args: &[
-            pos("input", "INPUT", To::Body("input"), Ty::Text, "The values, as text. JSON is also a text."),
+            pos("input", "INPUT", To::Part, Ty::Text, "Text to evaluate.").opt(),
+            arg("image", "FILE", To::Part, Ty::Word, "A PNG, JPEG, WebP or non-animated GIF file. Repeat for more images. The request can hold up to 32 MiB after encoding.").many(),
             arg("model", "MODEL", To::Body("model"), Ty::Word, "A key of model list with decisions true, for example openai/gpt-6-luna.").req(),
             arg("question", "JSON", To::Body("questions"), Ty::Value, "One question. Repeat the flag for more, at most 400.").many().req(),
         ],
         errors: &["bad_request", "model_not_allowed", "request_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
-        example: "hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna \
---question '{\"type\": \"predicate\", \"name\": \"water\", \"instructions\": \"Must the garden get water today?\"}'",
+        example: "hagent-cli model decide --image /srv/jobs/plot.png --model openai/gpt-6-luna \
+--question '{\"type\":\"predicate\",\"name\":\"rising\",\"instructions\":\"Does the chart show a rising trend?\"}'",
         notes: "Three types of question exist. predicate gives the probability of yes. choice has \
 choices: [{value, description}] and gives one of them. score has levels: [{label, description}] \
 from low to high and gives a number, 0 for the first level. Each one has type, name and \
-instructions. For images or JSON values, send the whole payload with --body. Its form is the \
-Decisions API of OpenAI. Decision models of OpenRouter do not work here.",
+instructions. To send structured data, give input in --body in the form of the OpenAI \
+Decisions API. Use INPUT and --image only when --body has no input field. Use an OpenAI decision model.",
         check: "The call can have a cost: hagent-cli self get shows the spend of today.",
         wait: 600,
         ..DEFAULT
@@ -2356,8 +2357,9 @@ before each start of the machine. With off, you get only mentions.",
             arg("peers", "BOOL", To::Body("peers"), Ty::Bool, "true: linked agents can call the port. Only for an api port. The default is false."),
         ],
         errors: &["bad_request", "rate_limited"],
-        example: "hagent-cli port set views --port 8080 --mode mcp --path /mcp",
-        notes: "A webhook waits for the operator: its state is then waiting_opt_in.",
+        example: "hagent-cli port set tank --port 8090 --mode ui --title Tank",
+        notes: "ui is a page for the operator. A webhook waits for the operator: its state is then \
+waiting_opt_in. The chat shows no view of an mcp port in this version.",
         ..DEFAULT
     },
     Command {

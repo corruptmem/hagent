@@ -27,6 +27,7 @@ from typing import Any
 from hagent_app import json_text
 from hagent_app.common.traces import utc_text
 from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine.live_texts import shown_text
 from hagent_app.machine.traces import (
     MESSAGE_PREFIX,
     SOURCE_PREFIX,
@@ -780,7 +781,9 @@ def model_call_json(r: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _records(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> list[bytes]:
+def _records(
+    conn: sqlite3.Connection, agent_id: str, trace_id: str, secrets: Iterable[str]
+) -> list[bytes]:
     """The JSON text of each app record of a trace, oldest first."""
     args = (agent_id, trace_id, MAX_RECORDS)
     out: list[dict[str, Any]] = [
@@ -801,12 +804,13 @@ def _records(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> list[byt
             "ended_at": None,
             "kind": r["kind"],
             "title": r["title"],
-            "text": r["text"],
+            # The text can end in the middle of a secret.
+            "text": shown_text(r["text"], secrets, ended=r["state"] != "draft"),
             "request_id": r["request_id"] and f"req-{r['request_id']}",
         }
         for r in conn.execute(
-            "SELECT m.id, m.span_id, m.created_at, m.kind, m.title, m.request_id,"
-            " substr(c.text, 1, ?) AS text FROM machine_messages m"
+            "SELECT m.id, m.span_id, m.created_at, m.kind, m.state, m.title,"
+            " m.request_id, substr(c.text, 1, ?) AS text FROM machine_messages m"
             " JOIN code_chat_posts c ON c.id = m.id"
             " WHERE m.agent_id = ? AND m.trace_id = ? ORDER BY m.created_at LIMIT ?",
             (PREVIEW_CHARS, *args),
@@ -833,7 +837,12 @@ class Trace:
     records: list[bytes]
 
 
-def read_trace(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> Trace | None:
+def read_trace(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    trace_id: str,
+    secrets: Iterable[str] = (),
+) -> Trace | None:
     """The spans of a trace, with the model messages, the sources and the
     app records, or ``None``."""
     turn = get_turn(conn, agent_id, trace_id)
@@ -859,7 +868,7 @@ def read_trace(conn: sqlite3.Connection, agent_id: str, trace_id: str) -> Trace 
         spans_omitted=max(0, turn["spans"] - len(ids)),
         contents=contents,
         omitted=omitted,
-        records=_records(conn, agent_id, trace_id),
+        records=_records(conn, agent_id, trace_id, secrets),
     )
 
 

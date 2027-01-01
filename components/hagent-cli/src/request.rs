@@ -1,6 +1,6 @@
 //! From the values of a command to the request of its route.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 
 use serde_json::{Map, Value, json};
@@ -9,6 +9,10 @@ use crate::args::{Args, json_or_text};
 use crate::error::{Failure, Result};
 use crate::http::quote;
 use crate::table::{Arg, To};
+
+// The channel's limit for a model request, including the encoded images.
+pub const MODEL_BODY_LIMIT: usize = 32 * 1024 * 1024;
+const DECISION_IMAGE_BYTES: usize = MODEL_BODY_LIMIT / 4 * 3;
 
 #[derive(Debug)]
 pub struct Built {
@@ -170,6 +174,9 @@ fn parts(
     if path == "/config-files/changes" {
         config_files(args, body)?;
     }
+    if path == "/llm/openai/v1/decisions" {
+        decision_input(args, body)?;
+    }
     if path.contains("/message:") {
         message(args, body)?;
     }
@@ -184,6 +191,104 @@ fn parts(
         }
     }
     Ok(())
+}
+
+fn decision_input(args: &Args, body: &mut Map<String, Value>) -> Result<()> {
+    let text = args.text("input");
+    let images = args.texts("image");
+    if (text.is_some() || !images.is_empty()) && body.contains_key("input") {
+        return Err(Failure::usage(
+            "INPUT and --image cannot be used when --body contains input",
+        ));
+    }
+    if images.is_empty() {
+        if let Some(text) = text {
+            body.insert("input".to_owned(), Value::from(text));
+        } else if !body.contains_key("input") {
+            return Err(Failure::usage("give INPUT, --image, or input in --body"));
+        }
+        return Ok(());
+    }
+    let mut content = Vec::new();
+    if let Some(text) = text {
+        content.push(json!({"type": "input_text", "text": text}));
+    }
+    let mut remaining = DECISION_IMAGE_BYTES;
+    for path in images {
+        let on_error = |err| Failure::local(format!("--image {path:?}: {err}"));
+        if !fs::metadata(path).map_err(on_error)?.is_file() {
+            return Err(Failure::usage(format!(
+                "--image {path:?} needs a regular file"
+            )));
+        }
+        let mut bytes = Vec::new();
+        File::open(path)
+            .map_err(on_error)?
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(on_error)?;
+        if bytes.len() > remaining {
+            return Err(Failure::usage(format!(
+                "--image {path:?}: images are too large together (limit 24 MiB before base64)"
+            )));
+        }
+        let mime = match bytes.as_slice() {
+            [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
+            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => "image/webp",
+            data if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") => "image/gif",
+            _ => {
+                return Err(Failure::usage(format!(
+                    "--image {path:?} is not a PNG, JPEG, WebP or GIF image"
+                )));
+            }
+        };
+        remaining -= bytes.len();
+        let mut url = format!("data:{mime};base64,");
+        append_base64(&mut url, &bytes);
+        content.push(json!({"type": "input_image", "image_url": url}));
+    }
+    body.insert(
+        "input".to_owned(),
+        json!([{"role": "user", "content": content}]),
+    );
+    Ok(())
+}
+
+fn append_base64(out: &mut String, bytes: &[u8]) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    out.reserve(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        out.push(ALPHABET[usize::from(a >> 2)] as char);
+        out.push(ALPHABET[usize::from((a & 3) << 4 | b >> 4)] as char);
+        out.push(if chunk.len() >= 2 {
+            ALPHABET[usize::from((b & 15) << 2 | c >> 6)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() == 3 {
+            ALPHABET[usize::from(c & 63)] as char
+        } else {
+            '='
+        });
+    }
 }
 
 fn pairs(args: &Args, body: &mut Map<String, Value>) -> Result<()> {

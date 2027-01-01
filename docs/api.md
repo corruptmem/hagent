@@ -2498,7 +2498,13 @@ one part `file`. It returns the file reference (201):
 `GET api/agents/{id}/machine/files/{file_id}` returns the content as a
 download, with `Content-Disposition: attachment`,
 `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
-sandbox`. A file of another agent is 404 `not_found`.
+sandbox`. An `img` element can show it. A file of another agent is 404 `not_found`.
+
+`content_type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp` only when the
+start of the file has the mark of this type and a size of at most 50 megapixels. The app
+does not check if the picture is whole. The type of the uploader counts for each other file. So a
+client can show these four types as a picture, and must offer the others as a download.
+A file from before TASK-315 keeps the type of its uploader.
 
 Errors: 400 `bad_request`; 413 `too_large` (the file is larger than
 `machine.file_mib`, or the files of the agent or of the installation
@@ -6447,7 +6453,7 @@ Each later message has this form:
 | `rooms` | `created`, `deleted`, `updated`, `members`, `message`, `reaction`, `activity`, `read` | `message_id` for `message` and `reaction`, `agent_id` for `activity`, else none. The app sends it when a room is new, when its name or its pause changes, when an agent joins or leaves, when `hears` or `can_hear` of a member changes, for each new message, when a reaction comes or goes, when `activity` of a member can have changed, and when a person moves a read mark. `quiet` changes only with a `message`. `id` is the room ID. A change of the state of a mention sends no `rooms` event: use `invocations` `finished`, and `machine_chat` `acked`, `ended`, `failed`, `removed` and `stopped`. The first one is not sufficient: an invocation can end while its item still waits in the inbox. The delete of an agent also ends its memberships: use `agents` `deleted`. |
 | `skills` | `created`, `updated`, `deleted` | none. `id` is the skill ID. |
 | `machine_chat` | the part that changed, for example `state`, `options` or `traced` | `agent_id`. The app sends it after a change of the chat, the inbox, the state or the traces of a machine agent. `id` is the agent ID. |
-| `machine_text` | `grew` | `message_id`, `from`, `text`. The new part of a text that an agent writes now: from the place `from` on, the text is `text`. `from` counts UTF-16 units, as a browser does. It is the one event with content, and it holds no secret that the app knows. The app skips it for a client that reads slowly. When `from` is after the end of the text that you have, load the chat again. `id` is the agent ID. |
+| `machine_text` | `grew` | `message_id`, `after`, `rev`, `from`, `text`. The new part of a text that an agent writes now. It changes the text with the revision `after` to the one with the revision `rev`: from the place `from` on, the text is `text`. `from` counts UTF-16 units, as a browser does. A draft in the chat has its revision in `live`. When you do not have the revision `after`, load the chat again. It is the one event with content, and it holds no secret that the app knows. The app skips it for a client that reads slowly. `id` is the agent ID. |
 | `chats` | `read` | none. The app sends it when a reader read more of a chat (TASK-267.3). It does not name the reader. `id` is the agent ID. |
 | `tools` | `scope_grown` | `version`, `added_read`, `added_control`: lists of entity IDs. The app sends it when an HA registry change makes the scope of an agent grow. `id` is the agent ID. |
 | `pulse` | `tick` | `ms`: the pulse since the last pulse message (the largest lag of the heartbeats after it, or the time that the next heartbeat is overdue). It looks back at most 2 s. `stall_ms`: the stall threshold. The app sends it each second while a WebSocket is open (TASK-231.1). It is no change event: no in-process listener gets it, and the UI loads no data for it. `id` is empty. |

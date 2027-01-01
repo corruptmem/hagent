@@ -27,6 +27,7 @@ SOCKET = "/hagent/ipc/hagent.sock"
 MAX_STEP = 200
 DEFAULT_LEASE = 600
 _TIMEOUT = 30.0
+_UPLOAD = 120.0
 _SERVER_ERROR = 500
 # The items of a room: a mention of this agent, and other new messages.
 ROOM_KINDS = frozenset({"room", "room_news"})
@@ -162,32 +163,46 @@ class Draft:
     channel: Channel = field(repr=False)
     can_split: bool = False
     live: bool = False
-    # The text that the app has.
-    _sent: str = field(default="", repr=False)
+    # The text that the app has, and its revision.
+    sent: str = field(default="", repr=False)
+    rev: int = field(default=0, repr=False)
 
     def grow(self, text: str) -> None:
-        """Send only the new part of ``text``. A repeated call changes nothing."""
-        start = len(self._sent) if text.startswith(self._sent) else 0
+        """Send only the new part of ``text``."""
+        start = len(self.sent) if text.startswith(self.sent) else 0
         try:
             self._live(start, text[start:])
         except ChannelError as err:
-            if err.code != "conflict" or start == 0:
+            if err.code != "conflict":
                 raise
-            # A restart of the app lost a part.
+            # A response got lost, or the app started again. So send the whole text.
+            found = self.channel.message(self.id)
+            if found.state != "draft":
+                raise
+            self.rev = int(found.raw.get("live") or 0)
             self._live(0, text)
-        self._sent = text
+        self.sent = text
 
     def _live(self, start: int, part: str) -> None:
-        body = {"live": {"from": start, "text": part}}
-        self.channel.call("PATCH", f"/messages/{self.id}", body)
+        body = {"live": {"rev": self.rev, "from": start, "text": part}}
+        answer = self.channel.call("PATCH", f"/messages/{self.id}", body)
+        self.rev = int(answer["live"])
 
     def replace(self, text: str) -> None:
         """Send the whole text. A repeated call changes nothing."""
         self.channel.patch(self.id, {"text": text})
 
-    def finish(self, text: str | None = None, *, interim: bool = False) -> Message:
+    def finish(
+        self,
+        text: str | None = None,
+        *,
+        interim: bool = False,
+        files: Sequence[str] = (),
+    ) -> Message:
         """Make the message final. With ``interim``, it is no answer any more."""
         body: dict[str, Any] = {"final": True}
+        if files:
+            body["attachments"] = list(files)
         if interim:
             body["interim"] = True
         if text is not None:
@@ -243,19 +258,26 @@ class Channel:
             event_hooks={"request": [_send_trace]},
         )
 
-    def call(
+    def call(  # noqa: PLR0913 - the parts of a request
         self,
         method: str,
         path: str,
         body: Any = None,
         *,
         params: Mapping[str, Any] | None = None,
+        content: bytes | None = None,
         timeout: float = _TIMEOUT,
     ) -> Any:
-        """One call of a hagent route. Return the JSON of the answer."""
+        """One call of a hagent route, with a JSON ``body`` or with ``content``. Return
+        the JSON of the answer."""
         try:
             response = self.http.request(
-                method, path, json=body, params=params, timeout=timeout
+                method,
+                path,
+                json=body,
+                content=content,
+                params=params,
+                timeout=timeout,
             )
         except httpx2.TransportError as err:
             msg = f"{method} {path}: {err or type(err).__name__}"
@@ -317,7 +339,7 @@ class Channel:
     def _to_message(data: Any) -> Message:
         return Message(str(data["id"]), str(data["state"]), data)
 
-    def post(
+    def post(  # noqa: PLR0913 - the fields of a message
         self,
         text: str,
         *,
@@ -325,10 +347,12 @@ class Channel:
         started_by: str | None = None,
         key: str | None = None,
         interim: bool = False,
+        files: Sequence[str] = (),
     ) -> Message:
-        """Post a final message. A second post with the same ``key`` gives the first
-        message. ``interim``: a text before more work, which never counts as unread. An
-        older app ignores it."""
+        """Post a final message with ``files``, the IDs of uploaded files. A second post
+        with the same ``key`` gives the first message, also when it is still a draft.
+        ``interim``: a text before more work, which never counts as unread. An older app
+        ignores it."""
         return self._message(
             {
                 "text": text,
@@ -336,7 +360,16 @@ class Channel:
                 "started_by": started_by,
                 "key": key,
                 "interim": interim or None,
+                "attachments": list(files) or None,
             }
+        )
+
+    def upload(self, name: str, content: bytes) -> dict[str, Any]:
+        """Store a file for one message. Return its reference, with the ``id`` and the
+        ``content_type`` that the app found."""
+        params = {"name": name}
+        return dict(
+            self.call("POST", "/files", params=params, content=content, timeout=_UPLOAD)
         )
 
     def draft(
@@ -345,6 +378,7 @@ class Channel:
         *,
         in_reply_to: str | None = None,
         started_by: str | None = None,
+        key: str | None = None,
     ) -> Draft:
         found = self._message(
             {
@@ -352,6 +386,7 @@ class Channel:
                 "draft": True,
                 "in_reply_to": in_reply_to,
                 "started_by": started_by,
+                "key": key,
             }
         )
         return self.draft_of(found)
@@ -359,8 +394,8 @@ class Channel:
     def draft_of(self, message: Message) -> Draft:
         """The draft that ``message`` is."""
         raw = message.raw
-        live, text = bool(raw.get("live")), str(raw.get("text") or "")
-        return Draft(message.id, self, "interim" in raw, live, text)
+        text, rev = str(raw.get("text") or ""), int(raw.get("live") or 0)
+        return Draft(message.id, self, "interim" in raw, "live" in raw, text, rev)
 
     def step(self, summary: str, *, started_by: str | None = None) -> Message:
         return self._message(
