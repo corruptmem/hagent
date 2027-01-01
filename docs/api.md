@@ -1614,7 +1614,9 @@ There is no time expiry.
 The errors are 400 for an invalid action, 404 for a missing panel or
 another agent, 409 for a changed, sent or closed panel, a key conflict,
 a full inbox or a disabled agent, 413 above 8 KiB of action JSON, and 429
-after 30 presses per agent in one minute.
+after 30 presses per agent in one minute or at 100,000 stored receipts per
+agent. At either limit, retries still return the original receipt. When
+the app removes a post, its receipts no longer count toward the limit.
 
 ##### Unread messages
 

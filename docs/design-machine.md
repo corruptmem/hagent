@@ -5016,7 +5016,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
 | `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
 | `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |
-| `code_chat_posts` | Text 64,000 characters or step 200 | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `code_chat_posts` | Text 64,000 characters or step 200. Optional panel with up to 128 KiB of A2UI data | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `panel_actions` | One receipt per accepted press, with a key of up to 64 characters, IDs, digest and time | 100,000 receipts, 30 new per minute | Remove with the chat post. Delete | `machine/messages.py` and `storage/migrations/20270101015531_chat_panels.sql` |
 | `machine_messages` | One post, up to 6 choices and 10 attachments | One per post | Prune with missing posts. Delete | `machine/messages.py` |
 | `machine_chat_order` | One sequence number | One per ended text or card | Prune with missing posts. Delete | `machine/chat_reads.py` |
 | `machine_chat_reads` | One read position | One per reader | Replace on read. Delete | `machine/chat_reads.py` |
