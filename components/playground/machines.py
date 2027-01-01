@@ -16,11 +16,13 @@ It calls the programs ``incus`` and ``openssl``, and needs only the standard lib
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import ipaddress
 import json
 import shutil
 import socket
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -37,8 +39,13 @@ POOL_DIR = f"/var/lib/incus/storage-pools/{POOL}"
 POOL_SIZE = "100GiB"
 IMAGES = "hagent-playground-images"
 KEPT_IMAGES = 3
-# The mark of what the playground made. It deletes no project without it.
+# The mark of what the playground made. It uses and deletes no project and no pool
+# without it.
 MARK = "user.hagent.playground"
+# The fingerprints of the certificates and the images that a playground made, in the
+# settings of its project. It deletes no other one.
+CERTIFICATES = "user.hagent.certificates"
+IMPORTED = "user.hagent.images"
 # The first host user ID of the machines. Two playgrounds at the same time need other
 # ranges, and a real installation has the ones below (``machine.idmap_base_first``).
 IDMAP = "user.hagent.idmap_base"
@@ -137,9 +144,25 @@ class Machines:
             self.run("project", "create", self.project, *options)
         return self._certificate(), first
 
+    def _pool(self) -> bool:
+        """True: the pool is there, and a playground made it. Another pool with this
+        name stays as it is."""
+        for pool in self.read("storage", "list"):
+            if pool["name"] == POOL:
+                if pool["driver"] == "btrfs" and pool["config"].get(MARK):
+                    return True
+                msg = (
+                    f"the storage pool {POOL} has no mark of the playground. Look at"
+                    " what is in it. Only when a playground made it, mark it:"
+                    f" incus storage set {POOL} {MARK}=true"
+                )
+                raise IncusError(msg)
+        return False
+
     def _shared(self) -> None:
-        if POOL not in {pool["name"] for pool in self.read("storage", "list")}:
-            self.run("storage", "create", POOL, "btrfs", f"size={POOL_SIZE}")
+        if not self._pool():
+            options = (f"size={POOL_SIZE}", f"{MARK}=true")
+            self.run("storage", "create", POOL, "btrfs", *options)
         if IMAGES not in self.projects():
             self.run("project", "create", IMAGES, f"--config={MARK}=images")
 
@@ -153,6 +176,8 @@ class Machines:
                 *("-keyout", str(key), "-out", str(certificate)),
             )
             subprocess.run(command, check=True, capture_output=True)  # noqa: S603
+            der = ssl.PEM_cert_to_DER_cert(certificate.read_text())
+            self._record(CERTIFICATES, hashlib.sha256(der).hexdigest())
             options = (f"--name={self.project}", f"--projects={self.project}")
             self.run(
                 *("config", "trust", "add-certificate", str(certificate)),
@@ -160,10 +185,20 @@ class Machines:
             )
             return certificate.read_text() + key.read_text()
 
-    def give_image(self, folder: Path) -> None:
+    def _recorded(self, kind: str) -> list[str]:
+        """The fingerprints of what this playground made. None for a foreign project."""
+        return str(self.projects().get(self.project, {}).get(kind, "")).split()
+
+    def _record(self, kind: str, *new: str) -> None:
+        """Add them to the record, before Incus has them: so none is forgotten."""
+        found = " ".join(dict.fromkeys([*self._recorded(kind), *new]))
+        self.run("project", "set", self.project, f"{kind}={found}")
+
+    def give_image(self, folder: Path) -> str:
         """Put the machine image in ``folder`` into the project. The app finds it there
         and imports nothing. Incus unpacks an image only once, for the project
-        ``IMAGES``, and each machine is a copy on write of the result."""
+        ``IMAGES``, and each machine is a copy on write of the result. The result is the
+        fingerprint."""
         files = (str(folder / "metadata.tar"), str(folder / "machine.tar.xz"))
         fingerprint = (folder / "fingerprint").read_text()
         with lock():
@@ -183,7 +218,23 @@ class Machines:
                 if old != fingerprint:
                     self.run("image", "delete", old, project=IMAGES)
         if fingerprint not in self._images(self.project):
+            self._record(IMPORTED, fingerprint)
             self.run("image", "import", *files, project=self.project)
+        return fingerprint
+
+    def trim(self, current: str) -> None:
+        """Delete the images of the versions before from the project. The app deletes
+        only the ones that it imported itself. An image stays while a machine has it."""
+        machines = self.read("list", project=self.project)
+        used = {m["config"].get("volatile.base_image") for m in machines} | {current}
+        there = {*self._images(self.project)}
+        kept = []
+        for image in self._recorded(IMPORTED):
+            if image in used:
+                kept.append(image)
+            elif image in there:
+                self.run("image", "delete", image, project=self.project)
+        self.run("project", "set", self.project, f"{IMPORTED}={' '.join(kept)}")
 
     def _images(self, project: str) -> list[str]:
         """The fingerprints, the newest first."""
@@ -228,10 +279,13 @@ class Machines:
         return [item["name"] for item in self.read("list", project=self.project)]
 
     def lock_out(self) -> None:
-        """Delete the certificate of the app."""
-        for item in self.read("config", "trust", "list"):
-            if item["name"] == self.project and item["projects"] == [self.project]:
-                self.run("config", "trust", "remove", item["fingerprint"])
+        """Delete the certificates that this playground made for its app."""
+        if made := self._recorded(CERTIFICATES):
+            trusted = self.read("config", "trust", "list")
+            for item in trusted:
+                if item["fingerprint"] in made:
+                    self.run("config", "trust", "remove", item["fingerprint"])
+            self.run("project", "unset", self.project, CERTIFICATES)
 
     def stop(self) -> None:
         """Delete the project with all that is in it, and its certificate. It also
@@ -256,6 +310,7 @@ class Machines:
     def clean(self) -> None:
         """Delete the pool and the images of all playgrounds, when none is there."""
         with lock():
+            pool = self._pool()
             projects = self.projects()
             if others := projects.keys() - {IMAGES}:
                 msg = f"a playground uses them: {', '.join(sorted(others))}"
@@ -264,7 +319,7 @@ class Machines:
                 for image in self._images(IMAGES):
                     self.run("image", "delete", image, project=IMAGES)
                 self.run("project", "delete", IMAGES)
-            if POOL in {pool["name"] for pool in self.read("storage", "list")}:
+            if pool:
                 self.run("storage", "delete", POOL)
 
 

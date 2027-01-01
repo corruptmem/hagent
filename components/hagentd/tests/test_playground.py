@@ -28,6 +28,63 @@ net = load("net")
 door = load("door")
 way_out = load("way_out")
 
+machines = load("machines")
+
+
+def test_incus_loses_only_what_a_playground_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-308: a project, a pool, a certificate or an image of somebody else stays."""
+    name, mark = "hagent-playground", machines.MARK
+    own = {
+        mark: "true",
+        machines.CERTIFICATES: "aa",
+        machines.IMPORTED: "one two three",
+    }
+    projects = [{"name": name, "config": own}]
+    pool = {"name": machines.POOL, "driver": "btrfs", "config": {mark: "true"}}
+    images = [
+        {"fingerprint": f, "uploaded_at": "1"} for f in ("one", "two", "three", "four")
+    ]
+    found = {
+        ("project", "list"): projects,
+        ("storage", "list"): [pool],
+        # Another client of the same project, with the same name.
+        ("config", "trust", "list"): [
+            {"fingerprint": f, "name": name, "projects": [name]} for f in ("aa", "bb")
+        ],
+        ("image", "list"): images,
+        ("list",): [{"name": "m", "config": {"volatile.base_image": "two"}}],
+    }
+    orders: list[tuple[str, ...]] = []
+    monkeypatch.setattr(machines.Machines, "read", lambda _, *args, **__: found[args])
+    monkeypatch.setattr(
+        machines.Machines, "run", lambda _, *args, **__: orders.append(args)
+    )
+    incus = machines.Machines(name)
+    incus.trim("three")
+    # A machine has the second one, and the app imported the fourth one.
+    assert [o for o in orders if o[1] == "delete"] == [("image", "delete", "one")]
+    assert orders[-1][-1] == f"{machines.IMPORTED}=two three"
+    orders.clear()
+    incus.lock_out()
+    assert orders == [
+        ("config", "trust", "remove", "aa"),
+        ("project", "unset", name, machines.CERTIFICATES),
+    ]
+    # No mark: nothing changes.
+    orders.clear()
+    del own[mark]
+    incus.stop()
+    wrongs: list[dict[str, Any]] = [{"config": {}}, {"driver": "dir"}]
+    for wrong in wrongs:
+        found["storage", "list"] = [pool | wrong]
+        for order in (incus.clean, lambda: incus.start("/root")):
+            with pytest.raises(machines.IncusError, match="has no mark"):
+                order()
+    assert orders == []
+
+
 # ------------------------------------------------------ the scripted model
 
 
@@ -120,6 +177,9 @@ def _compose() -> dict[str, Any]:
 def test_only_three_containers_are_in_a_network_with_a_way_out() -> None:
     compose = _compose()
     assert compose["networks"]["inside"]["internal"] is True
+    ways = {"door-net": {"door"}, "way-out-net": {"outside"}, "net": {"outside"}}
+    below = {"hagentd": "net", "setup": "net"}
+    below |= {"door": "door-net", "way-out": "way-out-net"}
     for name, service in compose["services"].items():
         mode = service.get("network_mode")
         if name in {"web", "incus", "quota", "copy", "machine"}:
@@ -132,7 +192,6 @@ def test_only_three_containers_are_in_a_network_with_a_way_out() -> None:
                 assert waits == {"condition": "service_healthy"}
         else:
             assert mode is None
-            ways = {"door": {"door"}, "way-out": {"outside"}, "net": {"outside"}}
             assert set(service["networks"]) == {"inside"} | ways.get(name, set())
             assert service["dns_search"] == "."
         if name in ways:
@@ -182,9 +241,6 @@ async def test_the_door_connects_only_to_its_fixed_places(
                 writer.close()
     assert asked == [place for place in places.values() for _ in range(2)]
 
-    ways = {"door-net": {"door"}, "way-out-net": {"outside"}, "net": {"outside"}}
-    below = {"hagentd": "net", "setup": "net"}
-    below |= {"door": "door-net", "way-out": "way-out-net"}
 
 def test_each_name_is_one_that_no_network_has() -> None:
     """Docker asks the network of the computer for a name that it does not know yet.

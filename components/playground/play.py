@@ -269,16 +269,20 @@ class Playground:
                 )
                 msg = "the set-up failed: the lines above say why"
                 raise PlaygroundError(msg) from None
-            image.result()
+            current = image.result()
+        if self.keep:
+            # An image that stays only takes space. The next start tries again.
+            with contextlib.suppress(IncusError):
+                self.machines.trim(current)
 
-    def give_image(self) -> None:
-        """Give Incus the machine image of this version."""
+    def give_image(self) -> str:
+        """Give Incus the machine image of this version, and return its fingerprint."""
         with tempfile.TemporaryDirectory() as folder:
             files = ("metadata.tar", "machine.tar.xz", "fingerprint")
             packed = self.alone("image", "tar", "-C", "/image", "-c", *files)
             with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
                 tar.extractall(folder, filter="data")
-            self.machines.give_image(Path(folder))
+            return self.machines.give_image(Path(folder))
 
     def wait_for_fault(self, since: float) -> None:
         """Wait until one of ``parts`` ends, or Docker itself, and raise."""

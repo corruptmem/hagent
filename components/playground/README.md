@@ -416,7 +416,9 @@ a computer share them:
   The name of an image is the hash of its content. So a start with the same agent imports
   nothing.
 
-`mise run playground:clean` deletes both. It refuses while a playground runs. The Docker
+`mise run playground:clean` deletes both. It refuses while a playground runs. The
+playground marks what it makes in Incus. It does not use or delete a pool, a project, an
+image or a certificate that it did not make. The Docker
 images and the build cache of Docker also stay.
 
 The empty folder `/var/lib/hagent-p` stays too. Each playground has its machine folder
