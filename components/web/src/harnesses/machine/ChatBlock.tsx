@@ -6,7 +6,7 @@
  * focus, and on a touch screen after a tap on the row (TASK-263).
  */
 import { useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useState } from "react";
 import {
   type MachineMessageEntry,
   type MachineStepEntry,
@@ -27,22 +27,32 @@ import { McpAppView } from "./McpAppView";
 import { NoticeLine } from "./NoticeLine";
 import { QuestionCard } from "./QuestionCard";
 import { RequestCard } from "./RequestCard";
-import { partsOf, type Block, type TurnEntry } from "./entries";
+import {
+  isRemark,
+  turnView,
+  type Block,
+  type TurnEntry,
+  type WorkEntry,
+} from "./entries";
 import { useLiveText } from "./liveText";
 import { useFollow, useMachineNav } from "./nav";
 import { Actor } from "./PersonName";
 import { ProgramName } from "./ProgramName";
 import { SendAgain } from "./SendAgain";
+import { workText } from "./workingText";
 
-/** A longer group of steps shows only its newest steps. */
-const STEPS_SHOWN = 3;
+/** A draft up to this length can still become a remark (`isOpen`). */
+const SHORT_DRAFT = 160;
 
 export function ChatBlock({
   agentId,
   block,
+  cut,
 }: {
   agentId: string;
   block: Block;
+  /** Older entries of this row can be missing: they are on the next page. */
+  cut: boolean;
 }) {
   if (block.type === "gap")
     return (
@@ -55,63 +65,119 @@ export function ChatBlock({
   if (block.type === "program")
     return <ProgramMessage agentId={agentId} entry={block.entry} />;
   const first = block.entries[0];
+  const { shown, work, at, took } = turnView(block);
+  // A draft that becomes a remark keeps its place and its element.
+  const rows = shown.map((entry) =>
+    entry.type === "step" ? (
+      <Step key={entry.id} step={entry} />
+    ) : (
+      <Part key={entry.id} agentId={agentId} entry={entry} />
+    ),
+  );
+  // One key for the life of the row, so an open fold stays open.
+  if (work.length > 0)
+    rows.splice(at, 0, <Work key="work" work={work} took={took} cut={cut} />);
   return (
     <div className="machine-turn">
       <span className="visually-hidden">Agent: </span>
-      {partsOf(block.entries).map((part) =>
-        part.type === "steps" ? (
-          <Steps key={part.key} steps={part.steps} />
-        ) : (
-          // "Show in chat" of the pins panel scrolls here.
-          <div
-            key={part.key}
-            className="machine-part"
-            tabIndex={-1}
-            data-message={
-              part.entry.type === "request"
-                ? part.entry.message_id
-                : part.entry.id
-            }
-          >
-            {part.entry.type === "request" ? (
-              <RequestCard agentId={agentId} request={part.entry} />
-            ) : (
-              <>
-                <Addressees to={part.entry.to} />
-                <AgentMessage agentId={agentId} entry={part.entry} />
-                {part.entry.panel && part.entry.panel_sender ? (
-                  <A2uiPanel
-                    key={[
-                      agentId,
-                      part.entry.id,
-                      part.entry.panel.revision,
-                    ].join("/")}
-                    agentName={part.entry.panel_sender}
-                    agentId={agentId}
-                    messageId={part.entry.id}
-                    enabled={part.entry.panel_enabled === true}
-                    panel={part.entry.panel}
-                  />
-                ) : null}
-                {part.entry.view ? (
-                  <McpAppView
-                    agentId={agentId}
-                    messageId={part.entry.id}
-                    view={part.entry.view}
-                  />
-                ) : null}
-              </>
-            )}
-            <NoticeLine
-              notice={part.entry.notice}
-              to={part.entry.notice_to}
-              named={part.entry.type === "message" ? part.entry.to : null}
-            />
-          </div>
-        ),
-      )}
+      {rows}
       {first && block.last ? (
         <TurnMeta turn={block.turn} at={timeOf(first)} />
+      ) : null}
+    </div>
+  );
+}
+
+/** A message or a request at its place in the turn. */
+function Part({
+  agentId,
+  entry,
+}: {
+  agentId: string;
+  entry: Exclude<TurnEntry, MachineStepEntry>;
+}) {
+  return (
+    // "Show in chat" of the pins panel scrolls here.
+    <div
+      className="machine-part"
+      tabIndex={-1}
+      data-message={entry.type === "request" ? entry.message_id : entry.id}
+    >
+      {entry.type === "request" ? (
+        <RequestCard agentId={agentId} request={entry} />
+      ) : (
+        <>
+          <Addressees to={entry.to} />
+          <AgentMessage agentId={agentId} entry={entry} />
+          {entry.panel && entry.panel_sender ? (
+            <A2uiPanel
+              key={[agentId, entry.id, entry.panel.revision].join("/")}
+              agentName={entry.panel_sender}
+              agentId={agentId}
+              messageId={entry.id}
+              enabled={entry.panel_enabled === true}
+              panel={entry.panel}
+            />
+          ) : null}
+          {entry.view ? (
+            <McpAppView
+              agentId={agentId}
+              messageId={entry.id}
+              view={entry.view}
+            />
+          ) : null}
+        </>
+      )}
+      <NoticeLine
+        notice={entry.notice}
+        to={entry.notice_to}
+        named={entry.type === "message" ? entry.to : null}
+      />
+    </div>
+  );
+}
+
+/** The remarks and the steps of a turn that ended, behind one line (TASK-323). */
+function Work({
+  work,
+  took,
+  cut,
+}: {
+  work: WorkEntry[];
+  took: number | null;
+  cut: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const steps = work.filter((e) => e.type === "step").length;
+  return (
+    <div className="machine-work">
+      <button
+        type="button"
+        className="machine-work-line"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => {
+          setOpen(!open);
+        }}
+      >
+        <Icon name="chevron" size={12} />
+        {workText(took, steps, work.length - steps, cut)}
+      </button>
+      {open ? (
+        <div id={id} className="machine-work-list">
+          {work.map((entry) =>
+            entry.type === "step" ? (
+              <Step key={entry.id} step={entry} />
+            ) : (
+              <Markdown
+                key={entry.id}
+                text={entry.text}
+                className="machine-remark"
+              />
+            ),
+          )}
+        </div>
       ) : null}
     </div>
   );
@@ -155,30 +221,12 @@ function TurnMeta({ turn, at }: { turn: MachineTurn | null; at: string }) {
   );
 }
 
-function Steps({ steps }: { steps: MachineStepEntry[] }) {
-  const [all, setAll] = useState(false);
-  const hidden =
-    all || steps.length <= STEPS_SHOWN + 1 ? 0 : steps.length - STEPS_SHOWN;
+function Step({ step }: { step: MachineStepEntry }) {
   return (
-    <div className="machine-steps">
-      {hidden > 0 ? (
-        <button
-          type="button"
-          className="link row-detail"
-          onClick={() => {
-            setAll(true);
-          }}
-        >
-          {`${String(hidden)} earlier steps`}
-        </button>
-      ) : null}
-      {steps.slice(hidden).map((step) => (
-        <p key={step.id} className="machine-step">
-          <CommandText text={step.text} />
-          <StepTrace step={step} />
-        </p>
-      ))}
-    </div>
+    <p className="machine-step">
+      <CommandText text={step.text} />
+      <StepTrace step={step} />
+    </p>
   );
 }
 
@@ -260,7 +308,11 @@ function AgentMessage({
       </AgentCard>
     );
   return (
-    <div className="machine-message">
+    <div
+      className={
+        isRemark(entry) ? "machine-message machine-remark" : "machine-message"
+      }
+    >
       {entry.title || entry.pin?.open ? (
         <p className="machine-message-title">
           {entry.title ? (
@@ -289,9 +341,19 @@ function AgentMessage({
   );
 }
 
+/** True while nobody can know if a draft is a remark or the answer: it is short and
+ * has no form. */
+function isOpen(text: string): boolean {
+  return (
+    text.length <= SHORT_DRAFT && !/\n\s*\n|^\s*(?:[-*|#]|```)/m.test(text)
+  );
+}
+
 /**
  * The text of a message. While the agent writes it, its end has a small mark that
- * takes no room, so nothing moves when the text is final (TASK-310).
+ * takes no room, so nothing moves when the text is final (TASK-310). A text that can
+ * still become a remark has the colour of a remark and the size of a message. So an
+ * answer changes only its colour, and no word of it moves (TASK-323).
  */
 function GrowingText({
   agentId,
@@ -310,7 +372,13 @@ function GrowingText({
     <>
       <Markdown
         text={streaming ? closeMarkdown(text) : text}
-        className={streaming ? "machine-writing" : ""}
+        className={
+          !streaming
+            ? ""
+            : isOpen(text)
+              ? "machine-writing is-open"
+              : "machine-writing"
+        }
         streaming={streaming}
       />
       {streaming && <span className="visually-hidden">Writing</span>}

@@ -29,6 +29,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
+    Coroutine,
     Iterable,
     Iterator,
     Mapping,
@@ -77,7 +78,7 @@ from hagent_app.machine.endpoint import Endpoints
 from hagent_app.machine.evidence import note_machine
 from hagent_app.machine.export_control import ExportParts
 from hagent_app.machine.files import Files, Limits
-from hagent_app.machine.grants import RequestError
+from hagent_app.machine.grants import HAView, RequestError
 from hagent_app.machine.ha_api import HAFailure, HAGateway, HAServices
 from hagent_app.machine.harness import INBOX_FULL, Delivery, MachineHarness, item_spec
 from hagent_app.machine.header import HeaderLinks
@@ -240,6 +241,8 @@ _LOG = logging.getLogger(__name__)
 LIMITS_WAIT_SECONDS = 15.0
 # The scoped name of the refused networks of the egress proxy (TASK-210.40).
 REFUSED_NETWORKS = "machine.egress_refused_networks"
+# The scoped name of the standard list of developer hosts (TASK-321).
+STANDARD_HOSTS = "machine.egress_standard_hosts"
 
 # The time between two log checks of the machine pool.
 POOL_CHECK_SECONDS = 3600.0
@@ -251,6 +254,8 @@ UPKEEP_SECONDS = 5.0
 # The check of the sources of ``/hagent/run`` that change with no new definition
 # version, for example a skill (design-machine section 3.6).
 METADATA_SECONDS = 60.0
+# Leave room for a short lease even when a machine operation holds the files.
+METADATA_DELIVERY_SECONDS = 2.0
 # How often the app compares the machines with the agents (TASK-292.22), the
 # longest time between two repairs of one agent, and the repairs at one time.
 REPAIR_SECONDS = 60.0
@@ -300,6 +305,7 @@ class MachineComponent:
         default_budget: Callable[[], float] | None = None,
         trace_limits: Callable[[], Mapping[str, int]] | None = None,
         refused_networks: Callable[[], Collection[IPNetwork]] = tuple,
+        standard_hosts: Callable[[], tuple[str, ...]] = tuple,
         providers: ProvidersComponent | None = None,
         tools: ToolsComponent | None = None,
         events: ChangeEvents | None = None,
@@ -368,6 +374,7 @@ class MachineComponent:
         self._efforts = EffortChecks()
         # The work after a start that the app did not make.
         self._after: set[asyncio.Task[None]] = set()
+        self._metadata_deliveries: dict[str, asyncio.Task[int | None]] = {}
         # The harness requests of the agents (TASK-210.17). Their decisions
         # are in ``decisions.py``, which only the management API holds.
         self.requests: Requests | None = None
@@ -395,6 +402,8 @@ class MachineComponent:
         self._trace_limits = trace_limits
         # The refused networks of the egress proxy (TASK-210.40).
         self._refused_networks = refused_networks
+        # The standard list of developer hosts (TASK-321).
+        self._standard_hosts = standard_hosts
         self.traces: Traces | None = None
         self.ui: MachineUi | None = None
         self.origins: SandboxOrigins | None = None
@@ -507,6 +516,7 @@ class MachineComponent:
             self._skills,
             self._daily_usd,
             self.images.manifest_of,
+            self._standard_hosts,
         )
         self.restores = MachineRestores(
             self._incus, data_dir / RESTORE_DIR, Path(config.pool_dir)
@@ -613,7 +623,7 @@ class MachineComponent:
             ),
         )
         self.requests = Requests(
-            ctx.db, self._reader, self.messages, self.inbox, self.ha.view
+            ctx.db, self._reader, self.messages, self.inbox, self._request_view
         )
         self.requests.machine = self.machine_view
         self.requests.turn = self.limits_turn
@@ -737,6 +747,7 @@ class MachineComponent:
                 versions=self.versions,
                 messages=self.messages,
                 inbox=self.inbox,
+                before_delivery=self._metadata_before_delivery,
                 options=self.options,
                 files=self.files,
                 requests=self.requests,
@@ -845,16 +856,33 @@ class MachineComponent:
             EgressLimits(day_bytes=config.egress_day_gib * 1024**3),
             protected=frozenset(protected),
             refused=self._refused_networks,
+            standard=self._standard_hosts,
         )
 
+    def _request_view(self) -> HAView:
+        """What the app knows now, for the harness requests."""
+        if self.ha is None:
+            msg = "the machine harness is not running"
+            raise RuntimeError(msg)
+        return replace(self.ha.view(), standard_hosts=self._standard_hosts())
+
     def settings_changed(self, names: Collection[str]) -> None:
-        """A settings listener. A change of ``egress_refused_networks`` closes
-        the open connections to an address that the setting refuses now
-        (TASK-210.40). New connections read the setting at once."""
-        egress = self.egress
-        if egress is None or REFUSED_NETWORKS not in names:
+        """A settings listener. A change of ``egress_refused_networks``
+        (TASK-210.40) or ``egress_standard_hosts`` (TASK-321) closes the open
+        connections that the settings do not permit now. New connections read the
+        settings at once. The files of the machines get a changed standard list. No
+        agent wakes: its definition did not change."""
+        if self.egress is None or not {REFUSED_NETWORKS, STANDARD_HOSTS} & set(names):
             return
-        task = asyncio.create_task(egress.refuse_again(), name="egress-refuse")
+        steps = [self.egress.check_again()]
+        if STANDARD_HOSTS in names:
+            steps.append(self.check_metadata(wait=True))
+        for step in steps:
+            self._run_after(step, "egress-settings")
+
+    def _run_after(self, step: Coroutine[Any, Any, None], name: str) -> None:
+        """Run ``step`` in the background, until the stop of the component."""
+        task = asyncio.create_task(step, name=name)
         self._after.add(task)
         task.add_done_callback(self._after.discard)
 
@@ -872,6 +900,7 @@ class MachineComponent:
             *self._tasks,
             *self._steps.values(),
             *self._after,
+            *self._metadata_deliveries.values(),
             *self._repairers,
         ]
         for task in tasks:
@@ -2310,6 +2339,75 @@ class MachineComponent:
             return self._default_budget()
         return daily
 
+    async def _metadata_before_delivery(self, agent_id: str) -> None:
+        """An item delivered after a save sees at least that definition version."""
+        if self._metadata is None or self._reader is None:
+            return
+        try:
+            async with asyncio.timeout(METADATA_DELIVERY_SECONDS):
+                await self._ensure_delivery_metadata(
+                    agent_id, self._metadata, self._reader
+                )
+        except TimeoutError:
+            _LOG.warning(
+                "delivering an item to agent %s before its metadata update", agent_id
+            )
+        except Exception:
+            _LOG.exception(
+                "cannot check the metadata before delivery to agent %s", agent_id
+            )
+
+    async def _ensure_delivery_metadata(
+        self, agent_id: str, metadata: Metadata, reader: AgentReader
+    ) -> None:
+        agent = await reader.get(agent_id)
+        if agent is None or not MACHINE.owns(agent.definition):
+            return
+        folder = Path(self._machines().paths(agent_id).meta_dir)
+        if await metadata.has_version(folder, agent.version):
+            return
+        while True:
+            work = self._metadata_deliveries.get(agent_id)
+            if work is None or work.done():
+                work = asyncio.create_task(
+                    self._write_delivery_metadata(agent_id, folder)
+                )
+                self._metadata_deliveries[agent_id] = work
+                work.add_done_callback(
+                    functools.partial(self._delivery_metadata_done, agent_id)
+                )
+            # A caller that runs out of time leaves the write to finish under
+            # the lock. Another delivery can wait for that same write.
+            version = await asyncio.shield(work)
+            if version is None or version >= agent.version:
+                return
+
+    def _delivery_metadata_done(
+        self, agent_id: str, work: asyncio.Task[int | None]
+    ) -> None:
+        if self._metadata_deliveries.get(agent_id) is work:
+            del self._metadata_deliveries[agent_id]
+
+    async def _write_delivery_metadata(self, agent_id: str, folder: Path) -> int | None:
+        """The channel already belongs to this install. The lifecycle lock keeps
+        a removal from deleting the directory while the app writes the set."""
+        if self._metadata is None or self._reader is None:
+            return None
+        try:
+            async with self._agent_lock(agent_id):
+                agent = await self._reader.get(agent_id)
+                if agent is None or not MACHINE.owns(agent.definition):
+                    return None
+                # The channel opens after the app has made the host directory.
+                # A read never needs to ask Incus or create a directory.
+                await self._metadata.refresh(agent, folder)
+                return agent.version
+        except Exception:
+            _LOG.exception(
+                "cannot write the metadata files before delivery to agent %s", agent_id
+            )
+            return None
+
     async def _refresh_metadata(self, agent_id: str) -> None:
         """Make the files of ``/hagent/run`` match the agent (section 3.6). The
         caller holds the lock of the agent. An error keeps the old files,
@@ -2360,10 +2458,11 @@ class MachineComponent:
             await asyncio.sleep(METADATA_SECONDS)
             await self.check_metadata()
 
-    async def check_metadata(self) -> None:
+    async def check_metadata(self, *, wait: bool = False) -> None:
         """One check of ``_metadata_upkeep``. It skips an agent with a held
         lock: a long Incus operation of one machine must not delay the
-        others. The next check sees that agent again."""
+        others. The next check sees that agent again. With ``wait``, a task of its
+        own waits for that lock and then reads the newest state (TASK-321)."""
         if self._reader is None:
             return
         try:
@@ -2376,10 +2475,14 @@ class MachineComponent:
             if not agent.enabled or not MACHINE.owns(agent.definition):
                 continue
             lock = self._agent_lock(agent.id)
-            if lock.locked():
-                continue
-            async with lock:
-                await self._refresh_metadata(agent.id)
+            if not lock.locked():
+                await self._refresh_when_free(agent.id)
+            elif wait:
+                self._run_after(self._refresh_when_free(agent.id), "metadata")
+
+    async def _refresh_when_free(self, agent_id: str) -> None:
+        async with self._agent_lock(agent_id):
+            await self._refresh_metadata(agent_id)
 
     async def _run_machine(self, agent_id: str) -> None:
         """Make the machine run. The caller holds the lock of the agent."""
@@ -2668,7 +2771,12 @@ class MachineComponent:
         fields = await self._machine_fields(agent_id)
         return ProviderAccess(
             frozenset(fields.provider_tools),
-            tuple(map(parse_entry, fields.open_egress(datetime.now(UTC)))),
+            tuple(
+                map(
+                    parse_entry,
+                    fields.reach(datetime.now(UTC), self._standard_hosts()),
+                )
+            ),
         )
 
     def _effort_checked(self, agent_id: str, key: str, cause: str | None) -> None:
@@ -3051,7 +3159,9 @@ class MachineComponent:
                 or (use is not None and use.full),
             },
             "ha": await self._ha_facts(agent_id, definition.tools.ha.access_level),
-            "egress": egress_facts(definition.machine, datetime.now(UTC)),
+            "egress": egress_facts(
+                definition.machine, datetime.now(UTC), self._standard_hosts()
+            ),
             "provider_tools": list(definition.machine.provider_tools),
             "ports": [],
             "peers": {

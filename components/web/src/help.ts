@@ -421,6 +421,10 @@ export const SETTINGS_FIELDS: Record<string, FieldText> = {
     label: "Refused networks",
     help: "Networks of your home that no machine agent reaches through the web proxy, also by a listed name. One on each line, for example the public address of your router. A listed IP address of an agent still works.",
   },
+  egress_standard_hosts: {
+    label: "Common developer sites",
+    help: "The hosts that each agent with “Allow common developer sites” can reach, as host:port or *.domain:port, one on each line. Names only, no IP address. A change applies at once to each of these agents: a removed host closes. An agent can also send data to these sites. With the built-in list, you also get the changes of later versions of hagent.",
+  },
   database_warning_mb: {
     label: "Warn when the database is larger than (MiB)",
     help: "HA shows a repair issue when the database uses more than this size. The used size is the file less its free space: it falls when the app deletes rows, but the file keeps its size. The app reads the size every 15 minutes. 0 turns the warning off.",
@@ -699,7 +703,7 @@ export const SETTINGS_SECTIONS = {
   network: {
     title: "Network",
     intro:
-      "The web proxy of machine agents refuses private addresses and the networks of the sandbox host. Add the other networks of your home here. Only you can change this value.",
+      "The web proxy of machine agents refuses private addresses and the networks of the sandbox host. Add the other networks of your home here. The common developer sites are for each agent that has them on. Only you can change these values.",
   },
   newMachines: {
     title: "Image of new machines",
@@ -837,7 +841,7 @@ export const TEMPLATE_TEXT = {
     "These skills are part of the machine image. The agent does not load a skill that is off. Its files stay in the machine, so this is no hard limit.",
   settings: "Settings of the template",
   from: (name: string) =>
-    `${name} offers these settings. The agent uses a new value after its present turn. The machine does not restart.`,
+    `${name} offers these settings. Changes apply from the next message.`,
   noSettings: "The machine image of this agent offers no settings.",
   default: "default",
   agentChooses: "Automatic",
@@ -1442,9 +1446,6 @@ export const NEW_MACHINE_TEXT = {
   creating: "hagent creates the agent…",
   importing:
     "hagent downloads and imports the image. This can take some minutes. Keep this page open.",
-  pypi: "Allow downloads of Python packages (pypi.org)",
-  pypiNote:
-    "The agent can then install packages. You can change the allowed hosts later in the permissions of the agent.",
   templateSkills: "Customise skills of the template",
   templateSkillsOn: "Skills of the template that are on",
   noTemplateSkills: "All skills of the template are off.",
@@ -1607,6 +1608,7 @@ export const HISTORY_TEXT = {
  * show (TASK-293.6). */
 export const HISTORY_LABELS: Record<string, string> = {
   "machine.egress_ends": "Host end times",
+  "machine.egress_standard": "Common developer sites",
   "tools.ha.read.except.entities": "Read exceptions: entities",
   "tools.ha.read.except.devices": "Read exceptions: devices",
   "tools.ha.read.except.labels": "Read exceptions: labels",
@@ -1660,6 +1662,7 @@ export const PERMISSION_TEXT = {
   sendTo: (name: string) => `Send messages to ${name}`,
   acceptFrom: (name: string) => `Accept messages from ${name}`,
   host: (name: string) => `Connect to ${name}`,
+  standardHosts: "Connect to the common developer sites",
   hostUntil: (name: string, time: string) => `Connect to ${name} until ${time}`,
   hostNoEnd: (name: string) => `Connect to ${name} with no end time`,
   hostAfter: (name: string, time: string) => `Connect to ${name} after ${time}`,
@@ -1685,6 +1688,22 @@ export const PERMISSION_TEXT = {
   repoField: (repo: string, field: string) => `Repository ${repo}: ${field}`,
   models: (pattern: string) => `Agents use the models ${pattern}`,
   network: (network: string) => `Agents reach the network ${network}`,
+  standardHost: (host: string) =>
+    `Agents with the common developer sites connect to ${host}`,
+} as const;
+
+/** The standard list of developer hosts (TASK-321). */
+export const STANDARD_HOSTS_TEXT = {
+  name: "Common developer sites",
+  allow: "Allow common developer sites",
+  note: "Package managers and code hosts, such as PyPI, npm, apt, cargo, NuGet and GitHub. An agent can also send data to these sites.",
+  count: (n: number) => (n === 1 ? "Show 1 host" : `Show ${String(n)} hosts`),
+  list: "Common developer sites",
+  change: "Change the list for all agents",
+  source: {
+    default: "The built-in list. New versions of hagent can change it.",
+    stored: "Your own list. New versions of hagent do not change it.",
+  },
 } as const;
 
 /** The action that allows a refused host (TASK-293.8). */

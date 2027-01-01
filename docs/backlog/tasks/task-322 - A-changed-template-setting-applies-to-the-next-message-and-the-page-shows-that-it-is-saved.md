@@ -6,7 +6,7 @@ title: >-
 status: In Progress
 assignee: []
 created_date: '2027-01-01 18:49'
-updated_date: '2027-01-01 18:51'
+updated_date: '2027-01-01 19:18'
 labels: []
 dependencies: []
 priority: high
@@ -28,4 +28,5 @@ The operator picks another chat model in the settings panel of an agent. hagent 
 - [ ] #4 The default entry of the model and effort dropdowns in the message box names what it uses now and follows the setting
 - [ ] #5 All controls in the message box have the same height on a phone and on a desktop
 - [ ] #6 The fields of the settings panel look like the other fields of the UI, in light and dark
+- [ ] #7 An empty area of a chat or a log shows quiet centred text, and an empty list one quiet line, with no box and no dashed border
 <!-- AC:END -->

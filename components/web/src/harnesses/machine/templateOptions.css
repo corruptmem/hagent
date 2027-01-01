@@ -87,6 +87,38 @@
   min-height: 44px;
 }
 
+.template-setting select {
+  appearance: none;
+  padding-inline-end: calc(var(--hg-space-3) + 18px);
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right 16px center,
+    right 12px center;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+}
+
+@media (forced-colors: active) {
+  .template-setting select {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+.template-setting input[aria-invalid="true"] {
+  border-color: var(--hg-color-error-text);
+}
+
+.template-setting-status {
+  margin: 0;
+}
+
+.template-setting-status:empty {
+  margin-top: -6px;
+}
+
 .template-setting-row {
   display: flex;
   gap: 8px;

@@ -199,9 +199,12 @@ END
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
-- In the chat, a text before a tool call goes out at once as a message of its own. Only
-  your last text is the answer, and only the answer counts as unread. Do not repeat the
-  earlier texts in it, but give the result.
+- In the chat, a text before a tool call is a **remark**. The chat shows it small while you
+  work, and folds it away after the turn. Write one only when it says something new, in one
+  short sentence. Do not repeat the comment of the command or an earlier remark. Most calls
+  need none.
+- Only your last text is the answer. Put all that the operator needs into it, also what a
+  remark said already.
 - A notice goes to everyone. When it matters to one person only, name them with
   `--to PERSON_ID`. The ID is the `user_id` of the frame `person`, or from
   `hagent-cli person list`. All people can still read the message in the chat. For
@@ -332,10 +335,11 @@ the app has, or ask the operator.
 - The machine has no network interface except `lo`.
 - Web requests go through the egress proxy at `http://127.0.0.1:3128`.
   The proxy allows only the hosts of the egress allowlist. Only the
-  operator changes the allowlist. By default it holds the hosts of PyPI
-  (`pypi.org` and `files.pythonhosted.org`), so `uv` and `pip` can install
-  packages. `apt` needs `deb.debian.org:80`. Request each other host that you
-  need with `hagent-cli request create-egress`. The operator can allow a host for a
+  operator changes the allowlist. `egress.allow` of `hagent-cli self get` shows it.
+- A new agent usually has the standard list of developer sites: the package hosts of
+  Python, npm, `apt` (ports 80 and 443), cargo and NuGet, and GitHub. So look at
+  `egress.allow` first. Request a host only when it is not there, with
+  `hagent-cli request create-egress`. The operator can allow a host for a
   limited time: `egress.ends` of `hagent-cli self get` gives the end. After the end, ask again.
 - `/hagent/run/env` holds the base URLs and dummy keys for the stock
   OpenAI and Anthropic SDKs and the HA libraries. Each systemd service and

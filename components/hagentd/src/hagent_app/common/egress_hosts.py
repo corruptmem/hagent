@@ -16,6 +16,10 @@ use one form of each host, so a different spelling never changes a decision.
   ``203.0.113.7/32`` (TASK-210.40). The operator lists such networks in the
   setting ``egress_refused_networks``. The proxy refuses each address in them,
   as it refuses a network of the sandbox host.
+- The **standard list** has the common package managers and developer sites
+  (TASK-321). The setting ``egress_standard_hosts`` holds it, and ``STANDARD_HOSTS``
+  is its default. An agent has a switch for it and no copy of its hosts:
+  ``reachable`` joins both lists.
 """
 
 from __future__ import annotations
@@ -36,9 +40,82 @@ type IPNetwork = IPv4Network | IPv6Network
 type Host = str | IPAddress
 
 MAX_ENTRIES = 200
-# The hosts of PyPI (TASK-261.2): its index and its files. The egress allowlist
-# of a new machine holds them, so that its agent can install Python packages.
-PYPI_HOSTS = ("pypi.org:443", "files.pythonhosted.org:443")
+# The built-in standard list (TASK-321). A change here reaches each agent that uses
+# the standard list, if the operator did not set a list of their own.
+STANDARD_HOSTS = (
+    # Python.
+    "pypi.org:443",
+    "files.pythonhosted.org:443",
+    "astral.sh:443",
+    "releases.astral.sh:443",
+    "www.python.org:443",
+    "conda.anaconda.org:443",
+    "repo.anaconda.com:443",
+    # JavaScript.
+    "registry.npmjs.org:443",
+    "registry.yarnpkg.com:443",
+    "repo.yarnpkg.com:443",
+    "nodejs.org:443",
+    "jsr.io:443",
+    "npm.jsr.io:443",
+    "deno.land:443",
+    "dl.deno.land:443",
+    "bun.sh:443",
+    # Debian (apt uses port 80 too).
+    "deb.debian.org:80",
+    "deb.debian.org:443",
+    "security.debian.org:80",
+    "security.debian.org:443",
+    # Rust.
+    "crates.io:443",
+    "index.crates.io:443",
+    "static.crates.io:443",
+    "static.rust-lang.org:443",
+    "sh.rustup.rs:443",
+    # Go.
+    "go.dev:443",
+    "proxy.golang.org:443",
+    "sum.golang.org:443",
+    "dl.google.com:443",
+    # .NET and the packages of Microsoft.
+    "api.nuget.org:443",
+    "www.nuget.org:443",
+    "dot.net:443",
+    "builds.dotnet.microsoft.com:443",
+    "packages.microsoft.com:443",
+    # Java and Android.
+    "repo.maven.apache.org:443",
+    "repo1.maven.org:443",
+    "maven.google.com:443",
+    "plugins.gradle.org:443",
+    "plugins-artifacts.gradle.org:443",
+    "services.gradle.org:443",
+    "downloads.gradle.org:443",
+    # Ruby.
+    "rubygems.org:443",
+    "index.rubygems.org:443",
+    # PHP.
+    "packagist.org:443",
+    "repo.packagist.org:443",
+    "getcomposer.org:443",
+    # Elixir and Erlang.
+    "hex.pm:443",
+    "repo.hex.pm:443",
+    # Code hosts.
+    "github.com:443",
+    "api.github.com:443",
+    "codeload.github.com:443",
+    "raw.githubusercontent.com:443",
+    "objects.githubusercontent.com:443",
+    "release-assets.githubusercontent.com:443",
+    "gitlab.com:443",
+    "bitbucket.org:443",
+    "codeberg.org:443",
+    # mise, the installer of developer tools.
+    "mise.run:443",
+    "mise.jdx.dev:443",
+    "mise-versions.jdx.dev:443",
+)
 # The refused networks of the setting: a runaway limit. A home needs a few.
 MAX_NETWORKS = 1000
 MAX_NAME = 253
@@ -185,6 +262,35 @@ def parse_entry(text: str) -> Entry:
         msg = "a connection to this IP address is not possible"
         raise HostError(msg)
     return Entry(host, port)
+
+
+def parse_standard(texts: Iterable[str]) -> tuple[str, ...]:
+    """The entries of a standard list, each one in its one form and one time. Only
+    names: the list is for many agents, and an IP address can be a device of the
+    home. Raise ``HostError``. The message names the place of a bad entry."""
+    found: dict[str, None] = {}
+    for number, text in enumerate(texts, start=1):
+        if number > MAX_ENTRIES:
+            msg = f"at most {MAX_ENTRIES} hosts"
+            raise HostError(msg)
+        try:
+            entry = parse_entry(text)
+        except HostError as err:
+            msg = f"host {number}: {err}"
+            raise HostError(msg) from None
+        if not isinstance(entry.host, str):
+            msg = f"host {number}: the list takes names only, not an IP address"
+            raise HostError(msg)
+        found[str(entry)] = None
+    return tuple(found)
+
+
+def reachable(
+    own: Iterable[str], *, use_standard: bool, standard: Iterable[str]
+) -> tuple[str, ...]:
+    """The entries that an agent can reach: its open entries, and the standard list
+    while its switch is on. Each reader of the allowlist uses this rule."""
+    return tuple(dict.fromkeys((*own, *(standard if use_standard else ()))))
 
 
 def covers(entries: Iterable[Entry], host: Host, port: int) -> bool:

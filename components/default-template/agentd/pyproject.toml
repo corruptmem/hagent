@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml==6.0.4",
     "opentelemetry-sdk==1.46.1",
     "opentelemetry-exporter-otlp-proto-http==1.46.1",
+    "asyncinotify==4.4.4 ; sys_platform == 'linux'",
 ]
 
 [project.scripts]

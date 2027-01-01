@@ -31,13 +31,17 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
+    AgentStreamEvent,
     LoadCapabilityCallPart,
     LoadCapabilityReturnPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
     TextContent,
     TextPart,
+    TextPartDelta,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -84,8 +88,9 @@ from agent_cli.prompts import (
     prompt,
 )
 from agent_cli.settings import Settings
-from agent_cli.store import InboxFiles
+from agent_cli.store import InboxFiles, Session
 from agent_cli.tools import JOBS
+from agent_cli.turns import Turns
 from agent_cli.worker import Worker
 
 type Reply = str | list[str] | dict[str, Any] | Exception
@@ -240,7 +245,11 @@ def settings(tmp_path: Path) -> Settings:
 
 @asynccontextmanager
 async def _running(
-    settings: Settings, fake: FakeChannel, model: FakeModel
+    settings: Settings,
+    fake: FakeChannel,
+    model: FakeModel,
+    *,
+    refresh_settings: Callable[[], Settings] | None = None,
 ) -> AsyncIterator[Callable[[str], bool]]:
     """Yield a check: does the agent hold an item?
 
@@ -258,11 +267,16 @@ async def _running(
             fake.dropped(item_id)
 
     channel = fake.channel()
-    agent = TestWorker(
+    inbox = InboxFiles(inbox_folder(settings))
+    turns = Turns(
+        settings,
         channel,
-        main_turns(settings, channel, model.make),
-        InboxFiles(inbox_folder(settings)),
+        model.make,
+        Session(main_folder(settings)),
+        inbox,
+        refresh_settings=refresh_settings,
     )
+    agent = TestWorker(channel, turns, inbox)
     loop = asyncio.get_running_loop()
     threads = ThreadPoolExecutor()
     loop.set_default_executor(threads)
@@ -468,6 +482,41 @@ async def test_the_chat_has_the_texts_and_the_calls_in_their_order(
         ("Step 3", False, None, "final"),
         ("All good.", False, item, "final"),
     ]
+
+
+async def test_the_label_of_the_api_tells_a_remark_from_an_answer() -> None:
+    """A labelled answer beside a tool call stays. A remark after it goes out, one
+    time, also when its stream failed or when it is the last text."""
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Check."})
+    said = answer.Answer(fake.channel(), item, splits=True)
+
+    async def write(**texts: str) -> None:
+        async def events() -> AsyncIterator[AgentStreamEvent]:
+            for index, (phase, text) in enumerate(texts.items()):
+                label = {"phase": phase}
+                part = TextPart(text[:2], provider_details=label)
+                yield PartStartEvent(index=index, part=part)
+                yield PartDeltaEvent(index=index, delta=TextPartDelta(text[2:]))
+
+        await said.stream(events())
+
+    await write(commentary="I look.", final_answer="It is open.")
+    await said.split()
+    for _ in range(2):
+        await write(commentary="I close it.", final_answer="Clo")
+        said.drop()
+    await write(commentary="I close it.", final_answer="Closed now.")
+    await said.split()
+    await write(commentary="I close it.")
+    await said.split()
+    await write(commentary="Last words.")
+    said.settle()
+    assert said.text == "It is open.\n\nClosed now."
+    remarks = [m["text"] for m in fake.messages.values() if m.get("interim")]
+    assert remarks == ["I look.", "I close it.", "I close it."]
+    assert [r["text"] for r in said.before] == ["Last words."]
+    assert said.said.split("\n\n") == [*remarks, "Last words."]
 
 
 @pytest.mark.parametrize(
@@ -964,14 +1013,17 @@ REFUSED_CALL = ModelHTTPError(400, "m", {"error": {"message": "Use /v1/responses
 
 
 @pytest.mark.usefixtures("_rounds")
-@pytest.mark.parametrize("repair", ["model", "effort", "reply"])
+@pytest.mark.parametrize(
+    "repair", ["model", "effort", "reply", "small_model", "max_tokens", "cache"]
+)
 async def test_the_items_wait_after_a_call_that_the_provider_refuses(
     settings: Settings, repair: str
 ) -> None:
     fake = FakeChannel()
     model = FakeModel(lambda *_: REFUSED_CALL)
     wakes = [fake.put("peer", {"text": f"{n}"}) for n in range(10)]
-    async with _running(settings, fake, model):
+    current = settings
+    async with _running(settings, fake, model, refresh_settings=lambda: current):
         await _until(lambda: all(_leases(fake, i).count(600) > 2 for i in wakes))
         # One item found the cause: with the same call again, and with no prompt.
         # Nothing goes to the chat.
@@ -989,6 +1041,12 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
             fake.facts["chat_model"]["key"] = "openai/gpt-5.2"
         elif repair == "effort":
             fake.facts["chat_model"]["reasoning_effort"] = "low"
+        elif repair == "small_model":
+            current = replace(current, small_model="openai/small")
+        elif repair == "max_tokens":
+            current = replace(current, max_tokens=2048)
+        elif repair == "cache":
+            current = replace(current, cache="off")
         else:
             # For example a new key: the agent does not see this change.
             model.script = lambda messages, _info: (

@@ -172,20 +172,24 @@ def json_file(version: int, data: Mapping[str, Any]) -> str:
     return text
 
 
-def egress_facts(fields: MachineFields, now: datetime) -> dict[str, Any]:
+def egress_facts(
+    fields: MachineFields, now: datetime, standard: Sequence[str]
+) -> dict[str, Any]:
     """The hosts that the machine can reach now, and the end of each one that ends by
-    itself (TASK-293.16)."""
-    allow = fields.open_egress(now)
-    ends = fields.egress_ends
+    itself (TASK-293.16). ``standard`` is the standard list of the setting. A host of
+    it has no end, also when an entry of the agent has one."""
+    allow = fields.reach(now, standard)
+    fixed = standard if fields.egress_standard else ()
+    ends = {e: end for e, end in fields.egress_ends.items() if e not in fixed}
     found = {e: ends[e].isoformat() for e in allow if e in ends}
     return {"allow": list(allow), **({"ends": found} if found else {})}
 
 
 def permissions(
-    definition: AgentDefinition, names: Mapping[str, str]
+    definition: AgentDefinition, names: Mapping[str, str], standard: Sequence[str]
 ) -> dict[str, Any]:
     """The content of ``permissions.json``. ``names`` gives the name of each
-    peer that exists."""
+    peer that exists, and ``standard`` the standard list of developer hosts."""
     ha = definition.tools.ha
 
     def peers(ids: Sequence[str]) -> list[dict[str, Any]]:
@@ -210,7 +214,7 @@ def permissions(
             "send_to": peers(definition.peers.send_to),
             "accept_from": peers(definition.peers.accept_from),
         },
-        "egress": egress_facts(definition.machine, datetime.now(UTC)),
+        "egress": egress_facts(definition.machine, datetime.now(UTC), standard),
         "provider_tools": list(definition.machine.provider_tools),
     }
 
@@ -232,16 +236,24 @@ def skill_files(version: SkillVersion) -> dict[str, str] | None:
     return files
 
 
+@dataclass(frozen=True, slots=True)
+class _Published:
+    version: int
+    identity: tuple[Any, ...]
+    name: str
+
+
 class Metadata:
     """Writes the metadata directories of one install."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0917 - the sources of the files
         self,
         db: Database,
         reader: AgentReader,
         skills: Callable[[], SkillLibrary | None],
         daily_usd: Callable[[AgentDefinition], float | None],
         manifest_of: Callable[[str], Manifest | None] = lambda _agent_id: None,
+        standard_hosts: Callable[[], Sequence[str]] = tuple,
     ) -> None:
         self._db = db
         self._reader = reader
@@ -249,10 +261,21 @@ class Metadata:
         self._daily_usd = daily_usd
         # The manifest of the image of an agent (TASK-297.1).
         self._manifest_of = manifest_of
+        # The standard list of developer hosts (TASK-321).
+        self._standard_hosts = standard_hosts
         # The identity and the directory name of the last set of each
         # directory. It is empty after an app start, so each directory gets
         # a new set then.
-        self._written: dict[Path, tuple[tuple[Any, ...], str]] = {}
+        self._written: dict[Path, _Published] = {}
+
+    async def has_version(self, folder: Path, version: int) -> bool:
+        """Check the last published set before a delivery."""
+        last = self._written.get(folder)
+        return (
+            last is not None
+            and last.version >= version
+            and await asyncio.to_thread(_shows, folder, last.name)
+        )
 
     async def refresh(self, agent: Agent, folder: Path) -> bool:
         """Make ``folder`` show the facts of ``agent``. Return true when it
@@ -266,8 +289,8 @@ class Metadata:
         last = self._written.get(folder)
         if (
             last is not None
-            and last[0] == identity
-            and await asyncio.to_thread(_shows, folder, last[1])
+            and last.identity == identity
+            and await asyncio.to_thread(_shows, folder, last.name)
         ):
             await run_to_end(_clean, folder)
             return False
@@ -277,7 +300,7 @@ class Metadata:
             sources.version, {"note": SKILLS_NOTE, "skills": entries}
         )
         name = await run_to_end(write_set, folder, files)
-        self._written[folder] = (identity, name)
+        self._written[folder] = _Published(agent.version, identity, name)
         return True
 
     def forget(self, folder: Path) -> None:
@@ -331,7 +354,7 @@ class Metadata:
         )
         contents: dict[str, dict[str, Any]] = {
             "template.json": {"skills": chosen, "settings": values},
-            "permissions.json": permissions(definition, names),
+            "permissions.json": permissions(definition, names, self._standard_hosts()),
             "subscriptions.json": {"triggers": triggers},
             "outputs.json": {
                 "entities": list(definition.tools.ha.control.entities),

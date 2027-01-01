@@ -247,6 +247,7 @@ class ChannelServices:
     # The messages, the pins and the inbox (TASK-210.16).
     messages: Messages | None = None
     inbox: Inbox | None = None
+    before_delivery: Callable[[str], Awaitable[None]] | None = None
     options: Options | None = None
     files: Files | None = None
     # The harness requests (TASK-210.17). The service decides nothing.
@@ -532,6 +533,7 @@ class ChannelServer:
                 item_result_problem,
                 options=services.options,
                 files=services.files,
+                before_delivery=services.before_delivery,
                 reveal=None if services.inputs is None else services.inputs.reveal,
             ).add(app)
         if services.requests is not None:

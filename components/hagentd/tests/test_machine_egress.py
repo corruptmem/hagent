@@ -136,12 +136,15 @@ class Rig:
     refused: list[IPNetwork] = field(default_factory=list)
     # The clock of the proxy is this much later than the real one.
     later: list[float] = field(default_factory=lambda: [0.0])
+    # The standard list of the setting (TASK-321).
+    standard: list[str] = field(default_factory=list)
 
     def path(self, agent: Agent) -> Path:
         return self.folder / f"{agent.id}.sock"
 
-    async def agent(self, *hosts: str) -> Agent:
-        agent = await self.h.agent(kind="machine", machine={"egress": list(hosts)})
+    async def agent(self, *hosts: str, standard: bool = False) -> Agent:
+        machine = {"egress": list(hosts), "egress_standard": standard}
+        agent = await self.h.agent(kind="machine", machine=machine)
         await self.egress.open(agent.id, self.path(agent), None)
         return agent
 
@@ -205,6 +208,7 @@ async def _rig(tmp_path: Path, **limits: Any) -> AsyncIterator[Rig]:
         day = ["2026-12-11"]
         refused: list[IPNetwork] = []
         later = [0.0]
+        standard: list[str] = []
         proxy = Egress(
             h.db,
             _networks,
@@ -212,12 +216,13 @@ async def _rig(tmp_path: Path, **limits: Any) -> AsyncIterator[Rig]:
             EgressLimits(**limits),
             protected=PROTECTED,
             refused=lambda: tuple(refused),
+            standard=lambda: tuple(standard),
             lookup=web.lookup,
             connect=web.connect,
             clock=lambda: time.time() + later[0],
         )
         try:
-            yield Rig(h, web, proxy, folder, day, refused, later)
+            yield Rig(h, web, proxy, folder, day, refused, later, standard)
         finally:
             for event in web.slow.values():
                 event.set()
@@ -522,7 +527,7 @@ async def test_a_change_of_the_refused_networks_closes_connections(rig: Rig) -> 
     literal = await rig.tunnel(agent, "8.8.8.9:443")
 
     rig.refused[:] = [ip_network("8.8.8.0/24")]
-    await rig.egress.refuse_again()
+    await rig.egress.check_again()
     assert await _ended(gone)
     assert await _ended(foreign)
     for reader, writer in (stays, literal):
@@ -538,8 +543,33 @@ async def test_a_change_of_the_refused_networks_closes_connections(rig: Rig) -> 
 
     # Back to no refused network: new connections work at once.
     rig.refused.clear()
-    await rig.egress.refuse_again()
+    await rig.egress.check_again()
     (_, writer) = await rig.tunnel(agent, "a.example:443")
+    writer.close()
+
+
+async def test_a_change_of_the_standard_list_reaches_each_agent(rig: Rig) -> None:
+    """TASK-321: only an agent with the switch has the list. A removed host is
+    refused at once, and its open connections close. An own entry stays."""
+    rig.standard[:] = ["a.example:443", "b.example:443"]
+    user = await rig.agent("b.example:443", standard=True)
+    other = await rig.agent("b.example:443")
+    assert b" 403 " in await rig.ask(other, _connect("a.example:443"))
+    gone = await rig.tunnel(user, "a.example:443")
+    own = await rig.tunnel(user, "b.example:443")
+
+    rig.standard.clear()
+    # New connections follow the setting, also before the next step.
+    assert b" 403 " in await rig.ask(user, _connect("a.example:443"))
+    await rig.egress.check_again()
+    assert await _ended(gone)
+    gone[1].close()
+    own[1].write(b"more")
+    assert await own[0].readexactly(4) == b"more"
+    own[1].close()
+
+    rig.standard.append("a.example:443")
+    (_, writer) = await rig.tunnel(user, "a.example:443")
     writer.close()
 
 
@@ -656,9 +686,9 @@ async def test_the_list_is_read_one_time(rig: Rig, monkeypatch: Any) -> None:
     reads: list[str] = []
     real = egress.read_entries
 
-    def read(conn: sqlite3.Connection, agent_id: str, now: float) -> Any:
+    def read(conn: sqlite3.Connection, agent_id: str, **more: Any) -> Any:
         reads.append(agent_id)
-        return real(conn, agent_id, now)
+        return real(conn, agent_id, **more)
 
     monkeypatch.setattr(egress, "read_entries", read)
     agent = await rig.agent("a.example:443")
@@ -855,7 +885,7 @@ async def test_a_refused_network_during_the_connect(rig: Rig) -> None:
     stream = await rig.open(agent, _connect("a.example:443"))
     await wait_until(lambda: len(rig.web.connects) == 1)
     rig.refused[:] = [ip_network("8.8.8.0/24")]
-    await rig.egress.refuse_again()
+    await rig.egress.check_again()
     rig.web.gate.set()
     assert (await stream[0].read()).startswith(b"HTTP/1.1 403 ")
     stream[1].close()

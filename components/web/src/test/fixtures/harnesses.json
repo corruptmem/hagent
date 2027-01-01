@@ -9,6 +9,7 @@
         "machine.effort_caps",
         "machine.egress",
         "machine.egress_ends",
+        "machine.egress_standard",
         "machine.limits",
         "machine.notify_critical",
         "machine.provider_tools",
@@ -77,6 +78,7 @@
         "trace_limits",
         "record_retention",
         "egress_refused_networks",
+        "egress_standard_hosts",
         "default_image"
       ],
       "available": false,

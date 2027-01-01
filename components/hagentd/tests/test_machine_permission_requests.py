@@ -177,6 +177,28 @@ async def test_an_approval_adds_exactly_the_hosts(env: Env) -> None:
     assert await _hosts(env, agent) == ("own.example:443", A, B)
 
 
+async def test_a_host_of_the_standard_list_needs_no_request(env: Env) -> None:
+    """TASK-321: only while the switch of the agent is on. An undo takes the own
+    entry away and says that the list still opens the host."""
+    machine = {"egress": [], "egress_standard": True}
+    agent = await env.agent(KITCHEN, machine=machine)
+    both = await _ask(env, agent, "egress", egress=[A, B])
+    assert (await env.decide(agent, both, "approve"))[0] == 200
+    env.machine._standard_hosts = lambda: (WILD,)
+    status, body = await _post(env, agent, "egress", egress=["new.example.com:443"])
+    assert (status, body["error"]["code"]) == (409, "conflict")
+    found = await _ask(env, agent, "egress", egress=["new.example.com:443", C])
+    assert found["egress"] == [C]
+    status, done = await _undo(env, agent, both)
+    still = "(still reachable through the standard list)"
+    wanted = [f"{h} {still}" for h in (A, B)]
+    assert (status, done["undos"][0]["taken_back"]) == (200, wanted)
+    assert (await env.h.agents.get(agent.id)).definition.machine.egress == ()
+
+    other = await env.agent(KITCHEN, name="Other", machine={"egress": []})
+    assert (await _ask(env, other, "egress", egress=[A]))["egress"] == [A]
+
+
 KIND_FIELDS: list[tuple[str, dict[str, Any]]] = [
     ("radio", {}),
     ("notes", {}),

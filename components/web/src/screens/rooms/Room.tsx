@@ -63,9 +63,10 @@ export function Room({ roomId }: { roomId: string }) {
       ) : rooms.error ? (
         <ErrorMessage error={rooms.error} />
       ) : (
-        <EmptyState action={<Link to="/agents">{ROOMS_TEXT.back}</Link>}>
-          {ROOMS_TEXT.missing}
-        </EmptyState>
+        <div className="warning-box" role="status">
+          <p>{ROOMS_TEXT.missing}</p>
+          <Link to="/agents">{ROOMS_TEXT.back}</Link>
+        </div>
       )}
     </div>
   );

@@ -40,7 +40,7 @@ systemd-run --on-active=20 --timer-property=AccuracySec=1s systemctl restart age
 - **Step 5** first gets and checks everything in a new folder of its own. It never deletes
   your folder: remove it after the update (`git -C /srv/agent worktree remove FOLDER`). With a fault there,
   nothing changed in `/srv/agent`: correct it and run it again. It needs `pypi.org` and
-  `files.pythonhosted.org` when the packages changed (both are in the default allowlist).
+  `files.pythonhosted.org` when the packages changed (both are in the standard list of a new agent: see `egress.allow` in `hagent-cli self get`).
 - **Your own files outside `/srv/agent` stay.** When you changed a file that a release also
   has, for example `/etc/tmux.conf`, the script writes the new one beside it as
   `/etc/tmux.conf.new` and names it. Compare the two before step 6. For
@@ -80,7 +80,8 @@ back everything since then.
 ## What an update does not change
 
 - The Debian packages. Newer agents use ripgrep: `apt-get update && apt-get install
-  --yes ripgrep`. It needs the Debian hosts in the allowlist, so ask the operator for them.
+  --yes ripgrep`. It needs the Debian hosts in the allowlist. A new agent has them. An older one asks
+  the operator for them.
 - `/etc/hagent-image`: the version of the image that the machine started from. The version of
   the program is in `git log`.
 - `agent-origin.service`: it only gives a new machine its git origin.

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from hagent_app.common.egress_hosts import STANDARD_HOSTS
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.providers.allowed_models import DEFAULT_ALLOWED_MODELS
@@ -132,6 +133,7 @@ def _harness_defaults(base: ProvidersConfig) -> dict[str, Any]:
         "record_retention": dict(DEFAULT_RECORD_RETENTION),
         "trace_limits": dict(DEFAULT_TRACE_LIMITS),
         "egress_refused_networks": [],
+        "egress_standard_hosts": list(STANDARD_HOSTS),
         "allowed_models": list(DEFAULT_ALLOWED_MODELS),
         "library_skills_default": [],
         "default_image": "",

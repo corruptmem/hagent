@@ -1513,33 +1513,23 @@ button.explain-button {
 .empty-state {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--hg-space-2);
-  margin: 0 0 var(--hg-space-4);
-  padding: var(--hg-space-6) var(--hg-space-4);
-  border: 1px dashed var(--hg-color-border);
-  border-radius: var(--hg-radius-card);
-  background: var(--hg-color-surface);
+  padding-block: var(--hg-space-2);
   color: var(--hg-color-text-muted);
-  text-align: center;
+  font-size: var(--hg-font-size-s);
 }
 
 .empty-state p {
   margin: 0;
 }
 
-/* Inside a card, an empty state is a quiet box without the dashed line. */
-.card .empty-state,
-.panel .empty-state,
-fieldset .empty-state,
-.dialog .empty-state {
-  align-items: flex-start;
-  padding: var(--hg-space-3) var(--hg-space-4);
-  border: none;
-  border-radius: var(--hg-radius-m);
-  background: var(--hg-color-surface-sunken);
-  color: var(--hg-color-text);
-  text-align: left;
+.chat-thread > .empty-state,
+.machine-log-lines > .empty-state {
+  align-items: center;
+  justify-content: center;
+  padding: var(--hg-space-2) var(--hg-space-4);
+  text-align: center;
 }
 
 @keyframes hg-spin {
@@ -1974,8 +1964,7 @@ summary:hover {
 }
 
 .chat-thread > .loading,
-.chat-thread > .error-box,
-.chat-thread > .empty-state {
+.chat-thread > .error-box {
   margin: var(--hg-space-3);
 }
 
@@ -1986,6 +1975,18 @@ summary:hover {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.chat-thread > .empty-state {
+  flex: 1 1 auto;
+}
+
+.chat-thread > .empty-state + .chat-scroll {
+  flex: 0 1 auto;
+}
+
+.chat-thread > .empty-state + .chat-scroll:not(:has([role="listitem"])) {
+  display: none;
 }
 
 .chat-list {
@@ -3857,8 +3858,7 @@ main.main-chat .chat-thread {
   }
 
   button.ghost.icon-only,
-  a.ghost.icon-only,
-  .composer-send {
+  a.ghost.icon-only {
     width: 44px;
     min-width: 44px;
     height: 44px;
@@ -3970,6 +3970,7 @@ main.main-chat .chat-thread {
 }
 
 .composer-row {
+  --hg-composer-control-height: 32px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3977,41 +3978,35 @@ main.main-chat .chat-thread {
 }
 
 .composer-slash {
-  width: 32px !important;
-  min-height: 32px !important;
   font-family: var(--hg-font-family-code);
   font-size: 15px !important;
 }
 
 .composer-send {
-  width: 32px;
-  min-width: 32px;
-  min-height: 32px;
   border-radius: 8px;
 }
 
-/* Touch targets of 44 px on a phone. A transparent border grows the tap
- * area of a small pill or a round button; the visible shape stays. */
-@media (max-width: 720px) {
-  /* The Send button keeps its 32 px circle (a background or a glow would
-   * fill a transparent border). An absolute ::after box gives the 44 px
-   * tap area. Its centre is as far from the right edge of the composer
-   * as the centre of "/" is from the left edge (TASK-162 review). */
-  .composer .composer-send {
-    position: relative;
-    width: 32px;
-    min-width: 32px;
-    height: 32px;
-    min-height: 32px;
-    margin: 0 6px 0 4px;
-    padding: 0;
-  }
+.composer-row
+  :is(
+    .ghost.composer-slash,
+    .ghost.composer-attach,
+    .composer-send,
+    .machine-option,
+    .machine-budget
+  ) {
+  height: var(--hg-composer-control-height);
+  min-height: var(--hg-composer-control-height);
+}
 
-  .composer .composer-send::after {
-    position: absolute;
-    inset: -7px;
-    content: "";
-  }
+.composer-row
+  > :is(
+    button.ghost.composer-slash,
+    button.ghost.composer-attach,
+    .composer-send
+  ) {
+  width: var(--hg-composer-control-height);
+  min-width: var(--hg-composer-control-height);
+  padding: 0;
 }
 
 /* The pinned bar on a phone: the head with the pin steps on the first
@@ -4737,7 +4732,8 @@ td.col-name > .unread-badge {
 
 .machine-turn,
 .machine-message,
-.machine-steps {
+.machine-work,
+.machine-work-list {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -4753,7 +4749,8 @@ td.col-name > .unread-badge {
  * cap keeps a wide code block or table inside the column (TASK-251). */
 .machine-turn > *,
 .machine-message > *,
-.machine-steps > * {
+.machine-work > *,
+.machine-work-list > * {
   max-width: 100%;
 }
 
@@ -4825,24 +4822,79 @@ td.col-name > .unread-badge {
   font-size: 11px;
 }
 
-.machine-steps {
-  gap: 4px;
-  color: var(--hg-color-text-muted);
-  font-size: 12px;
+/* A remark of the agent: a text before more work (TASK-323). A draft that can still
+ * become one (`is-open`) has its colour, but the size of a message. */
+.machine-message .markdown {
+  transition: color var(--hg-duration) var(--hg-easing);
 }
 
-.machine-steps p {
-  margin: 0;
+.machine-message .markdown.is-open,
+.machine-message.machine-remark .markdown,
+.machine-work-list .machine-remark {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-message.machine-remark,
+.machine-work-list .machine-remark {
+  line-height: 1.5;
   overflow-wrap: anywhere;
+  font-size: var(--hg-font-size-s);
+}
+
+/* The work of a turn that ended, behind one line (TASK-323). */
+.machine-work,
+.machine-work-list {
+  gap: 6px;
+}
+
+button.machine-work-line {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-weight: inherit;
+  text-align: left;
+}
+
+button.machine-work-line:hover {
+  background: none;
+  color: var(--hg-color-text);
+}
+
+button.machine-work-line .icon {
+  flex: none;
+  transition: rotate var(--hg-duration-fast) var(--hg-easing);
+}
+
+button.machine-work-line[aria-expanded="true"] .icon {
+  rotate: 90deg;
+}
+
+.machine-work-list {
+  margin-left: 5px;
+  padding-left: 11px;
+  border-left: 1px solid var(--hg-color-border);
+  animation: hg-reveal var(--hg-duration-fast) var(--hg-easing) backwards;
 }
 
 /* A step line with its trace link (TASK-210.41). The link shows on hover
  * and on focus, and always on a touch screen. */
-.machine-steps p.machine-step {
+p.machine-step {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 20px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
 }
 
 button.ghost.machine-step-trace {
@@ -5071,7 +5123,7 @@ button.machine-meta:hover {
   text-decoration: underline;
 }
 
-/* The details of a row: time, cost, trace links, "earlier steps"
+/* The details of a row: time, cost, trace links
  * (TASK-263). They show on hover and on keyboard focus. A touch screen has no
  * hover: a tap gives the row the focus. A hidden control takes no click. */
 .machine-row {
@@ -5689,20 +5741,11 @@ button.pinned-label:hover {
   background: var(--hg-button-fill-hover);
 }
 
-.composer-row > :is(.composer-slash, .composer-attach) {
-  width: 30px !important;
-  min-height: 30px !important;
-}
-
 @media (max-width: 720px) {
   .composer-row {
+    --hg-composer-control-height: 44px;
     gap: 6px;
     padding-inline: 8px;
-  }
-
-  .composer-row > :is(.composer-slash, .composer-attach) {
-    width: 44px !important;
-    min-height: 44px !important;
   }
 
   /* The name of the agent needs the room of the top bar. */
@@ -5745,8 +5788,6 @@ button.composer-send:disabled {
 .machine-option {
   width: auto;
   max-width: 140px;
-  min-height: 28px;
-  height: 28px;
   padding: 0 10px;
   border-radius: 6px;
   font-size: 12px;
@@ -5764,7 +5805,7 @@ button.machine-option-menu {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 180px;
+  max-width: 200px;
 }
 
 .machine-option-label {
@@ -6405,6 +6446,29 @@ button.ghost.machine-skill-bin {
   display: block;
   color: var(--hg-color-text-muted);
   font-size: 12px;
+}
+
+/* The fold with the standard list of developer hosts (TASK-321). */
+.standard-hosts-row {
+  align-items: flex-start;
+}
+
+.standard-hosts {
+  font-size: 12px;
+}
+
+.standard-hosts ul {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.standard-hosts code {
+  overflow-wrap: anywhere;
+}
+
+.new-machine-group > .standard-hosts {
+  margin-left: 25px;
 }
 
 .machine-permission-name {
@@ -8090,7 +8154,7 @@ table.machine-processes {
   padding: 0;
 }
 
-.machine-log > :is(.meta, .error-box) {
+.machine-log > :is(.warning-box, .error-box) {
   margin: 10px 14px;
 }
 
@@ -8157,6 +8221,11 @@ table.machine-processes {
   background: var(--hg-track-fill);
   font-family: var(--hg-font-family-code);
   font-size: 12px;
+}
+
+.machine-log-lines > .empty-state {
+  min-height: 100%;
+  font-family: var(--hg-font-family);
 }
 
 .machine-log-lines:focus-visible {
@@ -8238,8 +8307,16 @@ table.machine-processes {
   margin: -16px -18px -28px;
 }
 
-.machine-fs > :is(.error-box, .loading, .empty-state) {
+.machine-fs > :is(.error-box, .warning-box, .loading) {
   margin: 12px 18px;
+}
+
+.machine-fs > .empty-state {
+  padding-inline: 14px;
+}
+
+.machine-fs > ul:empty {
+  display: none;
 }
 
 /* The version of the files (TASK-293.18), above the panel. */
@@ -8607,8 +8684,6 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     padding-right: 52px;
   }
 
-  .machine-option,
-  button.machine-budget,
   .agent-card-actions button,
   .agent-card-choice,
   .agent-card :is(input[type="text"], select) {
@@ -8632,6 +8707,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
 
   button.pinned-label::after,
   button.machine-meta::after,
+  button.machine-work-line::after,
   button.ghost.machine-step-trace::after {
     position: absolute;
     top: 50%;

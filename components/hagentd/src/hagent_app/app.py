@@ -254,6 +254,7 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
         default_budget=machine_settings.agent_daily_budget_usd,
         trace_limits=machine_settings.trace_limits,
         refused_networks=machine_settings.egress_refused_networks,
+        standard_hosts=machine_settings.egress_standard_hosts,
         providers=providers,
         tools=tools,
         events=http.events,
@@ -284,8 +285,8 @@ def default_components() -> list[Component]:  # noqa: PLR0915 - one wiring list
     # installation token of the GitHub App for the one repository of its
     # remote.
     machine.repo_secret = github.push_secret_for
-    # TASK-210.40: a change of the refused networks closes the open
-    # connections of the egress proxy to an address that they refuse now.
+    # TASK-210.40 and TASK-321: a change of the refused networks or of the standard
+    # hosts closes the open connections that the egress proxy does not permit now.
     settings.subscribe(machine.settings_changed)
     machine.default_skills = machine_settings.library_skills_default
     # The check holds the settings only, not the machine component: the

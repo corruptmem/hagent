@@ -565,7 +565,8 @@ every default value.
 | `peers.max_per_hour` | integer | 60 | 1 to 120. The most messages from one sender to one receiver in one hour. Peer messages, A2A sends and mentions in rooms count together. A stored definition keeps its written value: an agent from before TASK-268.2 keeps 12. The app uses the lower value of the sender and the receiver. |
 | `machine.egress` | list of text | `[]` | At most 200 entries. The hosts that the machine can reach: `host:port` or `*.domain:port`. `*.domain` covers the names below `domain`, not `domain`. The host is an ASCII name (`xn--...` for an international name), an IPv4 address or an IPv6 address in brackets. A save writes lower case, removes a dot at the end and removes a repeated entry. A private address works only as an IP address on the list. On the main HTTP port of hagent and on the ports of the sandbox origins, an IP address on the list opens nothing: the machine cannot reach hagent itself. Only the operator changes the list. Design-machine section 10 has the rules. |
 | `machine.egress_ends` | object: an entry of `machine.egress` and its end | `{}` | TASK-293.16. The end is an ISO 8601 time with its offset from UTC. A save writes it in UTC with whole seconds. After the end, the entry stays in the list, but it opens nothing. An entry that is not in this object has no end. A save removes the end of an entry that is not in `machine.egress`. The data of an agent with no end does not have the key. Send the object back with each save: without it, each entry has no end. |
-| `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress`, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
+| `machine.egress_standard` | true or false | `false` | TASK-321. True also opens the hosts of the setting `egress_standard_hosts` (the **standard list**) to the machine. The hosts are never copied into `machine.egress`, so a change of the setting reaches the agent with no new version. The data of an agent with false does not have the key. A new agent gets true (see "Create an agent"). Only the operator changes it. |
+| `machine.provider_tools` | list of `web_search`, `mcp` and `media_url` | `[]` | TASK-293.5. The work that the model provider can do in a model call of the machine. `mcp` (a remote MCP server) and `media_url` (an image or a file that the provider loads) also need the host in `machine.egress` or in the standard list of the agent, with the port 443. A save removes a repeated entry. The data of an agent with an empty list does not have the key. Only the operator changes the list. Design-machine section 5.1 has the rules and the prices. |
 | `machine.notify_critical` | true or false | `false` | True lets a message of the agent with `notify: "critical"` send a critical notice (see "Notices of machine messages"). |
 | `machine.limits` | object | `{}` | The fields `memory_mib` (128 to 1048576), `cpus` (0.1 to 256), `disk_gib` (1 to 65536) and `processes` (100 to 1000000); each is null or absent for the machine setting. A save above the machine setting (`memory_mib`, `cpu_percent` / 100, `disk_gib`, `processes`) gives `definition_invalid` with the error type `limit_above_setting`. The app applies the values to the machine and to its disk at the next converge, with no restart. Only the operator changes the limits. Design-machine section 19 has the rules. |
 | `machine.repos` | object | `{}` | TASK-241.7. The settings of each git repository that the machine registers (`PUT /self/repos/{name}` of the channel), by its name (a-z, 0-9, `_` and `-`, at most 64 characters). At most 16 entries. Each entry holds `remote`: an object with the fields of `remote` (a GitHub repository over HTTPS, `push`, `allow_public`), or missing. The app pushes `main` of the mirror of the repository there (design-machine section 21). `way` is `copy` (the app copies `main` from the machine) or `origin` (the app is the git origin of the repository, TASK-299.1, design-machine section 21.11). The data does not have the key with `copy`, the default. The data of an agent with no entry does not have the key. Only the operator changes it: the channel has no route that sets it. A copy of an agent has none. |
@@ -989,9 +990,10 @@ The app creates the agent and version 1. It returns the agent with status
 A machine agent starts from the default image (the setting `default_image`,
 TASK-264.2), as `POST api/machine/agents` with no `image`. The image errors of
 that route apply, and the request can last some minutes. With no
-`machine.egress`, the app adds `pypi.org:443` and
-`files.pythonhosted.org:443`. A list in the body stays as it is, also an empty
-one. A copy of a machine agent starts from the image of its source, with the same
+`machine.egress` and no `machine.egress_standard` in the body, the app sets
+`machine.egress_standard` to true. A body with one of the two fields stays as it
+is, also with an empty list. `GET api/agents/defaults` has the switch on. A copy
+keeps the switch of its source. A copy of a machine agent starts from the image of its source, with the same
 hash. When the source has no image record, the copy starts from the default
 image. While the machine harness does not run, both routes give 503
 `harness_unavailable` for a machine agent.
@@ -1148,7 +1150,8 @@ kind name.
  "harnesses": [
   {"kind": "machine", "title": "Machine",
    "features": ["inbox", "pins"],
-   "definition_fields": ["machine.egress", "machine.limits",
+   "definition_fields": ["machine.egress", "machine.egress_standard",
+                         "machine.limits",
                          "machine.notify_critical", "machine.provider_tools",
                          "machine.repos", "machine.template",
                          "operator_instructions"],
@@ -2264,7 +2267,9 @@ undoes a decision. The channel of the agent has no such route.
   The version has no `request_id`, so the agent gets a `definition_changed`
   wake.
 - For `egress` and `radio`, the undo removes the hosts or the switch by the rule
-  above, and it needs no HA data. When the undo would remove nothing and the agent
+  above, and it needs no HA data. It also removes a host that the standard list of the
+  agent opens (TASK-321). The text of that host in `taken_back` then ends with
+  `(still reachable through the standard list)`. When the undo would remove nothing and the agent
   still has a part of the grant, it fails with 409 `conflict`. The next rules
   are for `ha_scope`.
 - For `limits`, the undo gives the machine and the definition their old values back. It
@@ -2692,8 +2697,8 @@ Creates a machine agent. `definition` is a definition of the kind
 api/machine/new`. The daily budget must stay at or below the budget of the
 machine type, and `machine.limits` at or below the machine settings, else
 422 `definition_invalid` with the error type `limit_above_setting`. Each
-other save of the definition checks the same limits. With no `machine.egress` in
-the definition, the app adds the two hosts of PyPI, as `POST api/agents`.
+other save of the definition checks the same limits. The
+switch `machine.egress_standard` follows the rule of `POST api/agents`.
 
 `image` names the address and the hashes that the check showed. `manifest_sha256` is null
 for an image with no manifest. Without this key, the app does not compare the manifest
@@ -3722,7 +3727,7 @@ save. The panel edits these fields:
 | Home Assistant | `tools.ha.read`, `tools.ha.control`, `inputs.entities`, `inputs.devices`. A row with Control is in `tools.ha.control`. A row with Read is in `tools.ha.read`, or in the inputs (TASK-248.3). |
 | Services | `tools.ha.services.any` ("Any service"), `tools.ha.services.allow` (TASK-248.3). |
 | Peer agents | `peers.send_to`, `peers.accept_from` |
-| Network | `machine.egress` (design-machine section 10). A save reaches the egress proxy at once. |
+| Network | `machine.egress` and `machine.egress_standard` (design-machine section 10). A save reaches the egress proxy at once. |
 | Tools of the model provider | `machine.provider_tools` (design-machine section 5.1). The next model call uses the saved list. |
 
 The panel shows the real access of each entity, with the rules of the scope
@@ -4989,6 +4994,7 @@ The settings (the plain names):
 | `record_retention` | Harness setting (TASK-66.16). The retention of the audit and chat rows of agents (see "Retention of agent rows"). An object with 4 fields; each field can be `null` for its default. `audit_read_days` (1 to 3,660, default 14) and `audit_reads_per_agent` (1,000 to 100,000,000, default 100,000): the permitted reads in the audit log. `chat_days` (2 to 3,660, default 400) and `chats_per_agent` (100 to 10,000,000, default 20,000): the messages and the invocations. Only the operator changes it, so that an agent cannot shorten its own audit trail. A change applies at the next prune. |
 | `trace_limits` | Harness setting of the machine harness (TASK-210.18). The limits of the stored traces of machine agents (see "Turns and traces"). An object with 7 fields; each field can be `null` for its default. `retention_days` (1 to 90, default 7): a span goes this many days after its start. `spans_per_request` (100 to 100,000, default 5,000), `spans_per_hour` (1,000 to 10,000,000, default 50,000) and `spans_per_day` (1,000 to 100,000,000, default 200,000): the app drops and counts the spans of an agent past them. `mib_per_hour` (16 to 1,000,000, default 256): the trace data that the app writes for one agent in one hour; the app drops and counts the spans past it. `agent_mib` (16 to 1,000,000, default 256) and `install_mib` (16 to 1,000,000, default 2,048): the stored data of one agent and of all agents; the oldest traces go first. Each limit only stops a runaway. Only the operator changes it. A change applies to the next request, and to the stored traces at the next hourly prune. |
 | `egress_refused_networks` | Harness setting of the machine harness (TASK-210.40). More networks that the egress proxy refuses for each machine agent, after the DNS answer and also for a listed name (design-machine section 10.2). A list of IPv4 and IPv6 networks in CIDR form, at most 1000. An address with no prefix length is one address (`/32` or `/128`). A save writes the canonical form of each network, for example `2001:db8::/48`. A network with host bits set, a text that is no network and a network twice fail with `settings_invalid`. An IP literal in the egress list of an agent still opens its one address. The default is `[]`. Only the operator changes it, so that an agent cannot open a network of the home. A change applies to the next request, and the proxy closes each open connection to an address in a refused network. |
+| `egress_standard_hosts` | Harness setting of the machine harness (TASK-321). The standard list: the hosts that each machine agent with `machine.egress_standard` can reach (design-machine section 10.1). A list of at most 200 entries in the form of `machine.egress`, names only: an IP address fails with `settings_invalid`. A save writes the one form of each entry and removes a repeated entry. An empty list is permitted. `null` takes the built-in list of the app (package managers and code hosts), which the defaults show. A later version of the app can change it. Only the operator changes the setting. A change applies to the next request, closes each open connection to a removed host and writes `permissions.json` again. It makes no version and no wake. A stored value with a wrong type or a bad entry counts as an empty list for each reader, and the app logs it. |
 | `default_image` | Harness setting of the machine harness (TASK-264.2). The address of the image of a new machine agent when the person names no other one: an `https` URL with at most 500 characters. An origin of the option `machine.image_origins` can use `http` too. Another form fails with `settings_invalid`. `null` takes the built-in address. The code of the image runs as root in the new machine, so only the operator changes it. A change applies only to new agents. |
 | `stall_threshold_ms` | General setting (TASK-231.1). The stall threshold of the stall watch in ms, 500 to 60,000, default 500. A pause of the event loop above it is a stall: the app log gets its stack (see "Diagnostics"). The app applies a change at once. Only the operator changes it, so that an agent cannot hide the stalls that it causes. |
 | `true_last_reported` | General setting (TASK-303). `true`: the states show the true `last_reported` of HA, also after a report with the same value (see "HA state times"). The default is `false`. The app applies a change at once. After a change to `false`, a time that moved stands still until the entity changes. Only the operator changes it, because the programs of all agents can depend on the times. |

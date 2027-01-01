@@ -196,23 +196,22 @@ describe("the scroll of the machine chat (TASK-249)", () => {
     await arrive([message(3, "Checking", "draft")], 2400);
     await screen.findByText("Checking");
     expect(box.scrollTop).toBe(0);
-    expect(screen.getByRole("button", { name: "1 new message" })).toBeVisible();
-    expect(
-      screen.getByText("1 new message", { selector: "[role=status]" }),
-    ).toBeInTheDocument();
+    // A draft can become a remark, so it is no new message yet.
+    expect(screen.queryByText(/new message/)).toBe(null);
 
-    // More draft text is no new message, and the view does not move.
+    // The view does not move when it grows.
     app.chat.entries[0] = message(3, "Checking the vent", "draft");
     await arrive([], 2600);
     await screen.findByText("Checking the vent");
     expect(box.scrollTop).toBe(0);
-    expect(screen.getByRole("button", { name: "1 new message" })).toBeVisible();
 
-    // A step is no message.
-    await arrive(
-      [message(5, "The vent is open."), step(4, "Open the vent")],
-      3000,
-    );
+    // The draft is final. A step is no message.
+    app.chat.entries[0] = message(3, "The vent is closed.");
+    await arrive([step(4, "Open the vent")], 2800);
+    expect(
+      await screen.findByText("1 new message", { selector: "[role=status]" }),
+    ).toBeInTheDocument();
+    await arrive([message(5, "The vent is open.")], 3000);
     await screen.findByText("The vent is open.");
     expect(box.scrollTop).toBe(0);
     const jump = screen.getByRole("button", { name: "2 new messages" });

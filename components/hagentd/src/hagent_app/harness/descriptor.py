@@ -78,9 +78,6 @@ class HarnessDescriptor:
     harness. ``setting_defaults`` gives a default of this harness that differs
     from the default of the settings area.
 
-    ``new_agent_egress`` holds the egress hosts of a new agent (TASK-261.2,
-    ``agents.definition.fill_new_agent``). A stored definition never gets them.
-
     ``prerequisite`` is the check of an install for the harness. The app
     calls it at start with its configuration (``DescriptorRegistry.check``).
     The operator can run it again ("check again", ``recheck``, TASK-210.10).
@@ -106,7 +103,6 @@ class HarnessDescriptor:
     # unscoped name (TASK-210.30). Each other setting takes the default of
     # the settings area.
     setting_defaults: Mapping[str, Any] = field(default_factory=dict)
-    new_agent_egress: tuple[str, ...] = ()
     prerequisite: Callable[[Any], str | None] | None = field(
         default=None, compare=False, repr=False
     )
@@ -155,6 +151,8 @@ HARNESS_FIELDS = frozenset(
         "machine.egress",
         # TASK-293.16: the entries of the allowlist that end by themselves.
         "machine.egress_ends",
+        # TASK-321: the switch for the standard list of developer hosts.
+        "machine.egress_standard",
         # TASK-210.30: the limits of the machine of a machine agent.
         "machine.limits",
         "machine.effort_caps",
@@ -185,6 +183,8 @@ HARNESS_SETTINGS = frozenset(
         "trace_limits",
         # TASK-210.40: the networks that the egress proxy also refuses.
         "egress_refused_networks",
+        # TASK-321: the standard list of developer hosts.
+        "egress_standard_hosts",
         # TASK-264.2: the image of a new machine agent.
         "default_image",
     }

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -126,34 +127,58 @@ def _text(value: object) -> str:
     return str(value)
 
 
-def choices(folder: Path) -> Choices:
-    """The choices in the metadata ``folder``. A bad file or a bad entry never stops the
-    agent: the default applies then."""
+def _read_choices(folder: Path, *, settings_required: bool = False) -> Choices | None:
+    """Read a complete file. None means that it could not be read."""
     try:
         data = json.loads((folder / FILE).read_bytes())
-        skills, settings = data.get("skills") or {}, data.get("settings") or {}
+        skills = data.get("skills", {})
+        settings = data["settings"] if settings_required else data.get("settings", {})
+        if not isinstance(skills, dict) or not isinstance(settings, dict):
+            return None
         return Choices(
             {str(k): v for k, v in skills.items() if isinstance(v, bool)},
             {k: _text(v) for k, v in settings.items() if k in KEYS and v is not None},
         )
     except FileNotFoundError:
-        return Choices()
-    except (OSError, ValueError, AttributeError) as err:
+        return None
+    except (OSError, ValueError, AttributeError, KeyError, TypeError) as err:
         log.warning("%s of %s: %s", FILE, folder, log_cause(err))
-        return Choices()
+        return None
+
+
+def choices(folder: Path) -> Choices:
+    """The choices of the operator, or the defaults if the file cannot be read."""
+    return _read_choices(folder) or Choices()
+
+
+class TemplateSettings:
+    """Read the operator's settings, with the last good values as a fallback."""
+
+    def __init__(self, env: Mapping[str, str]) -> None:
+        self._env = dict(env)
+        self._folder = Path(env.get("AGENTD_METADATA") or METADATA)
+        self._last: dict[str, str] = {}
+        self._settings = Settings.from_env(env)
+        self._lock = threading.Lock()
+
+    def __call__(self) -> Settings:
+        # The turn and the message controls can read in different threads.
+        with self._lock:
+            found = _read_choices(self._folder, settings_required=True)
+            if found is not None and found.settings != self._last:
+                chosen = {
+                    key: value
+                    for key, value in found.settings.items()
+                    if not self._env.get(key, "").strip()
+                }
+                self._settings = Settings.from_env(self._env | chosen)
+                self._last = found.settings
+            return self._settings
 
 
 def settings_of(env: Mapping[str, str]) -> Settings:
-    """The settings of the process. A value of the environment (``settings.env``) wins
-    over the choice of the operator, and the choice over the default. An empty value is
-    no value."""
-    folder = Path(env.get("AGENTD_METADATA") or METADATA)
-    chosen = {
-        key: value
-        for key, value in choices(folder).settings.items()
-        if not env.get(key, "").strip()
-    }
-    return Settings.from_env({**env, **chosen})
+    """A value of settings.env wins over the operator's choice, then the default."""
+    return TemplateSettings(env)()
 
 
 def _good(folder: Path) -> list[dict[str, Any]]:

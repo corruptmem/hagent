@@ -290,7 +290,7 @@ describe("a card during a refresh of a full page", () => {
     const api = app(entries);
     layout.machine = 2000;
     const { queryClient } = renderApp(`/agents/${AGENT_ID}/chat`);
-    await screen.findByText("Step 2");
+    await screen.findByRole("button", { name: "2 steps" });
     const box = document.querySelector<HTMLElement>(".chat-scroll");
     if (!box) throw new Error("no scroll box");
     await waitFor(() => {

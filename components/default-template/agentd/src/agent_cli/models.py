@@ -115,6 +115,9 @@ class CallState:
     problem: str | None
     daily_usd: float | None
     day_ends: str | None
+    small_model: str
+    max_tokens: int
+    cache: str
     spent: bool | None = field(default=None, compare=False)
 
 
@@ -133,6 +136,9 @@ def call_state(settings: Settings, facts: Mapping[str, Any]) -> CallState:
         problem,
         budget.get("daily_usd"),
         budget.get("day_ends"),
+        settings.small_model,
+        settings.max_tokens,
+        settings.cache,
         budget.get("spent"),
     )
 
@@ -307,6 +313,7 @@ def check_settings(
         or ModelSettings()
     )
     if isinstance(model, AnthropicModel):
+        found["max_tokens"] = settings.max_tokens
         found["cache"] = False
     return found
 
@@ -392,8 +399,8 @@ def run_settings(  # noqa: PLR0913 - the facts of one run
     history, and no later run reads its prompt. So its cache is only for its own
     calls, and it gets the short lifetime with the cheaper write."""
     found = effort_settings(key, model, effort, settings, capped=capped)
-    if alone and isinstance(model, AnthropicModel) and settings.cache != "off":
-        return merge_model_settings(found, ModelSettings(cache=_fixed_part("5m")))
+    if isinstance(model, AnthropicModel):
+        return merge_model_settings(found, _anthropic_settings(settings, alone=alone))
     return found
 
 
@@ -401,6 +408,14 @@ def _fixed_part(lifetime: Literal["5m", "1h"]) -> CacheConfig:
     """The cache of the tools and the instructions. The mark of the messages comes from
     ``cache_mark``: the last block of a call is the meter, and no later call has it."""
     return CacheConfig(retention=lifetime, messages=False)
+
+
+def _anthropic_settings(settings: Settings, *, alone: bool = False) -> ModelSettings:
+    cache = settings.cache
+    return ModelSettings(
+        max_tokens=settings.max_tokens,
+        cache=False if cache == "off" else _fixed_part("5m" if alone else cache),
+    )
 
 
 def cache_mark(model: Model, settings: Settings, *, alone: bool) -> CachePoint | None:
@@ -535,10 +550,7 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
             ),
             # The marks of the prompt cache after the tools and after the
             # instructions. ``cache_mark`` gives the third one.
-            settings=ModelSettings(
-                max_tokens=settings.max_tokens,
-                cache=False if settings.cache == "off" else _fixed_part(settings.cache),
-            ),
+            settings=_anthropic_settings(settings),
         )
     openai = key.startswith(OPENAI)
     provider = (OpenAIProvider if openai else OpenRouterProvider)(
@@ -550,6 +562,9 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
         return OpenAIResponsesModel(
             _plain(key, OPENAI),
             provider=provider,
+            # Pydantic AI sends a label (``phase``) back only to models that it knows.
+            # A text has one only when the API gave it, so the API takes it.
+            profile=OpenAIModelProfile(openai_supports_phase=True),
             # The history in the machine is the only copy of the chat.
             settings=OpenAIResponsesModelSettings(openai_store=False),
         )
