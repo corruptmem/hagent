@@ -216,6 +216,18 @@ export interface ChatPanel {
   };
 }
 
+/** The MCP Apps view of a message (TASK-317). The page itself comes live from the
+ * machine. */
+export interface ChatView {
+  port: string;
+  tool: string | null;
+  uri: string;
+  /** In px. The chat keeps this place before the view loads. */
+  height: number;
+  /** The name of the agent. */
+  sender: string;
+}
+
 export interface PanelAction {
   name: string;
   surfaceId: string;
@@ -238,6 +250,7 @@ export interface MachineMessageEntry extends EntryNotice, StopState {
   panel?: ChatPanel;
   panel_sender?: string;
   panel_enabled?: boolean;
+  view?: ChatView;
   /** Agent messages. */
   state?: "draft" | "final" | "cut";
   /** The revision of the text of a draft. 0: the app has none in memory. */

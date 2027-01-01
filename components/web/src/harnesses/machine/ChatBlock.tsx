@@ -23,6 +23,7 @@ import { chatTime, formatUsd } from "../../screens/inspect/format";
 import { Addressees } from "./Addressees";
 import { AgentCard, PinnedLabel } from "./AgentCard";
 import { Files } from "./MessageFiles";
+import { McpAppView } from "./McpAppView";
 import { NoticeLine } from "./NoticeLine";
 import { QuestionCard } from "./QuestionCard";
 import { RequestCard } from "./RequestCard";
@@ -90,6 +91,13 @@ export function ChatBlock({
                     messageId={part.entry.id}
                     enabled={part.entry.panel_enabled === true}
                     panel={part.entry.panel}
+                  />
+                ) : null}
+                {part.entry.view ? (
+                  <McpAppView
+                    agentId={agentId}
+                    messageId={part.entry.id}
+                    view={part.entry.view}
                   />
                 ) : null}
               </>
