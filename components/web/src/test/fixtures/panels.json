@@ -1,0 +1,83 @@
+{
+  "form": {
+    "version": "1.0",
+    "createSurface": {
+      "catalogId": "https://hagent.local/catalogs/chat/v1.json",
+      "surfaceId": "plan",
+      "components": [
+        {
+          "id": "root",
+          "component": "Column",
+          "children": ["heading", "route", "time", "send"]
+        },
+        {
+          "id": "heading",
+          "component": "Text",
+          "text": { "@path": "/title" },
+          "variant": "h2"
+        },
+        {
+          "id": "route",
+          "component": "ChoicePicker",
+          "label": "Route",
+          "options": [
+            { "label": "Park", "value": "park" },
+            { "label": "Lake", "value": "lake" }
+          ],
+          "value": { "@path": "/route" }
+        },
+        {
+          "id": "time",
+          "component": "Slider",
+          "label": "Minutes",
+          "min": 10,
+          "max": 60,
+          "steps": 5,
+          "value": { "@path": "/minutes" }
+        },
+        {
+          "id": "send",
+          "component": "Button",
+          "child": "caption",
+          "variant": "primary",
+          "action": {
+            "event": {
+              "name": "choose",
+              "context": {
+                "route": { "@path": "/route" },
+                "minutes": { "@path": "/minutes" }
+              }
+            }
+          }
+        },
+        { "id": "caption", "component": "Text", "text": "Send choice" }
+      ],
+      "dataModel": { "title": "Plan a walk", "route": [], "minutes": 20 }
+    }
+  },
+  "list": {
+    "version": "1.0",
+    "createSurface": {
+      "catalogId": "https://hagent.local/catalogs/chat/v1.json",
+      "surfaceId": "rows",
+      "components": [
+        {
+          "id": "root",
+          "component": "List",
+          "children": { "componentId": "line", "path": "/items" }
+        },
+        {
+          "id": "line",
+          "component": "Text",
+          "text": {
+            "@call": "formatString",
+            "args": { "value": "Item: \u0024{label}" }
+          }
+        }
+      ],
+      "dataModel": { "items": [{ "label": "One" }, { "label": "Two" }] }
+    }
+  },
+  "badPaths": ["/items/", "//items", "/constructor", "/a/__proto__"],
+  "badCalls": ["regex", "and", "unknown"]
+}

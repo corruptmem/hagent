@@ -19,6 +19,7 @@ from aiohttp import web
 from hagent_app.http.errors import json_response
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine import messages as message_rows
+from hagent_app.machine import panels
 from hagent_app.machine.bodies import read_json
 from hagent_app.machine.files import FileError, Files, Stored
 from hagent_app.machine.inbox import Inbox, InboxError, Item
@@ -110,6 +111,11 @@ class MessageRoutes:
                 self._item_file,
             )
         r.add_get("/people", self._people)
+        r.add_get("/messages/panel-catalog", self._catalog)
+        panel = "/messages/{id:post-[0-9a-f]{32}}/panel"
+        r.add_put(panel, self._panel)
+        r.add_patch(panel, self._panel)
+        r.add_delete(panel, self._panel)
         r.add_post("/messages", self._post)
         r.add_get("/messages", self._read)
         r.add_get("/messages/{id:post-[0-9a-f]{32}}", self._get)
@@ -143,6 +149,31 @@ class MessageRoutes:
         return json_response({"people": found})
 
     # ------------------------------------------------------------ messages
+
+    async def _catalog(self, _request: web.Request) -> web.Response:
+        return json_response(
+            {
+                "format": 1,
+                "catalog": panels.CATALOG,
+                "limits": panels.LIMITS,
+                "rules": panels.RULES,
+            }
+        )
+
+    async def _panel(self, request: web.Request) -> web.Response:
+        try:
+            if request.method == "DELETE":
+                body = {"revision": _int(request, "revision", 0, 1, 10**9)}
+            else:
+                body = await read_json(request)
+            message = await self._messages.edit_panel(
+                self._agent_of(request), request.match_info["id"], request.method, body
+            )
+        except _BadQueryError as err:
+            return self._error("bad_request", str(err))
+        except MessageError as err:
+            return self._refused(err)
+        return json_response(message)
 
     async def _post(self, request: web.Request) -> web.Response:
         body = await read_json(request)

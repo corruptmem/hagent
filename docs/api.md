@@ -1527,6 +1527,38 @@ messages").
 
 Errors: 400 `invalid_query`.
 
+##### Use a chat panel (TASK-270.2)
+
+A final agent message can include a `panel` (design-machine section 5.7.2).
+The chat gives `panel_sender` from the agent record and `panel_enabled` from
+its current state. Show the summary `text` when the page cannot draw the
+panel. The view remains available when the agent is off.
+
+`POST api/agents/{id}/machine/messages/{message_id}/panel-action`
+
+```json
+{"revision":1,"key":"click_17","action":{"surfaceId":"walk",
+ "sourceComponentId":"send","name":"choose","context":{"route":["park"]}}}
+```
+
+Each person who can write in this chat can press a button. The app takes
+the identity from the session. With login off the identity fields are null.
+A press never approves a request. Only the button and event of this
+message and revision can send an item. A data refresh keeps this revision.
+
+Use a fresh `key` (1 to 64 ASCII letters, digits, underscores or hyphens)
+per press. Repeat the key after a lost response. The app returns 202 with
+`{"item_id":"inbox-1234"}` also on a retry by the same person. The item and
+the receipt commit together. A receipt lasts as long as the post.
+The default mode `once` accepts one press and shows `sent` after a reload.
+Mode `repeat` stays open until the agent closes or replaces the panel.
+There is no time expiry.
+
+The errors are 400 for an invalid action, 404 for a missing panel or
+another agent, 409 for a changed, sent or closed panel, a key conflict,
+a full inbox or a disabled agent, 413 above 8 KiB of action JSON, and 429
+after 30 presses per agent in one minute.
+
 ##### Unread messages
 
 The app counts the unread messages (TASK-267.3), so two devices of one person

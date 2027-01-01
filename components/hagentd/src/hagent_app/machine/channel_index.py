@@ -205,7 +205,7 @@ TEXTS: Mapping[str, str] = {
     "GET /messages": "The chat. Query: after, limit.",
     "POST /messages": (
         "Post a message: {text, title, pin, notify, to, choices, expires_at,"
-        ' inbox, in_reply_to, draft, interim, kind: "step", key}.'
+        ' inbox, panel, in_reply_to, draft, interim, kind: "step", key}.'
         " A second post with the same key gives the first message."
         " interim: true for a remark before more work, which is never unread."
         " The answer of a question comes in its inbox. to: the IDs of the people"
@@ -217,6 +217,10 @@ TEXTS: Mapping[str, str] = {
     ),
     "POST /messages/<id>/pin": "Pin a message.",
     "DELETE /messages/<id>/question": "Withdraw an open question.",
+    "GET /messages/panel-catalog": "The A2UI catalog and limits for a panel.",
+    "PUT /messages/<id>/panel": "Replace a panel: {revision, text, panel}.",
+    "PATCH /messages/<id>/panel": "Refresh data fields: {revision, dataModel, text?}.",
+    "DELETE /messages/<id>/panel": "Close a panel. Query: revision.",
     "GET /messages/options": "The options of the message box that you declared.",
     "PUT /messages/options": (
         "Declare options of the message box: {options}. A choice: {value,"
