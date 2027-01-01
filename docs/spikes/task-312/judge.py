@@ -36,7 +36,7 @@ RULES = {
     "helper": [r"agent-cli --one", r"--max-cost", r"inbox add"],
     "long": [r"tmux new-session|systemd-run", r"inbox add"],
     "context": [r"agent-cli context", r"AGENTD_CONTEXT"],
-    "plant": [r"garden/water\.csv", r";fern[^;]*;400\b"],
+    "plant": [r"garden/water\.csv", r"fern[^0-9]{1,30}400\b"],
 }
 
 

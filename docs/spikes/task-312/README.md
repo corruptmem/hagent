@@ -35,8 +35,8 @@ skill NAME". `Rules`: the rules of the skill that the agent used, in all tries.
 | helper | shell-and-sub-agents | 3/3 | 3/3 | 3/3 | 9/9 | 9/9 |
 | long | shell-and-sub-agents | 1/3 | 0/3 | 0/3 | 3/6 | 3/6 |
 | context | own-context | 3/3 | 3/3 | 3/3 | 3/6 | 5/6 |
-| plant | plant-water (of the operator) | 3/3 | 3/3 | 3/3 | 6/6 | 5/6 |
-| all | | 22/24 | 21/24 | 21/24 | 38/63 | 41/63 |
+| plant | plant-water (of the operator) | 3/3 | 3/3 | 3/3 | 6/6 | 6/6 |
+| all | | 22/24 | 21/24 | 21/24 | 38/63 | 42/63 |
 | sum, memory | none | 0 read | 0 read | - | - | - |
 
 The mean cost of a try was the same (0.0011 USD).

@@ -4,7 +4,7 @@ title: 'Playground: real Incus machines in place of the stand-in'
 status: In Progress
 assignee: []
 created_date: '2027-01-01 01:10'
-updated_date: '2027-01-01 01:10'
+updated_date: '2027-01-01 01:29'
 labels:
   - playground
   - machine
@@ -28,4 +28,5 @@ The operator tests with the playground, so an agent must live there as on a real
 - [ ] #5 The playground uses an Incus project of its own and touches nothing outside it. A stop and a removal leave nothing behind, also after a kill
 - [ ] #6 playground, playground:test, room-tests and the permanent service use the same way. The stand-in of Incus and the runner are gone
 - [ ] #7 The start and the full playground test do not take longer than today, or the numbers and the reason are stated
+- [ ] #8 An update and a restart of the permanent service keep the agents, their machines, the chats and the demo home. A fresh start is an own option
 <!-- AC:END -->

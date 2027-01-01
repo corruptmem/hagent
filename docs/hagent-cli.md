@@ -144,6 +144,25 @@ This is no look at a list: a read takes the items from each other reader of the 
 hagent-cli inbox read --wait 60 --limit 1
 ```
 
+### hagent-cli inbox list
+
+Your inboxes, and what waits in each one. It takes no item.
+
+Route: `GET /inboxes`
+
+| Argument | Meaning |
+|---|---|
+| `--json` | Print the exact answer of the channel. |
+| `--timeout SECONDS` | The longest wait for the next bytes. The default is 30. |
+
+Errors: `not_supported`.
+
+An inbox is in the list when an item waits or is held in it, or an item of it ended in the last 30 days. default is always there. waiting: a read can take the item now. held: a reader has the item and its lease runs. oldest_waiting is the time at which the oldest waiting item came. The list has at most 64 inboxes; more is the number of the others.
+
+```sh
+hagent-cli inbox list
+```
+
 ### hagent-cli inbox add
 
 Add an item to an inbox of this agent.

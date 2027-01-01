@@ -679,6 +679,20 @@ ack comes back after its lease; after 5 reads with no ack it fails.",
     },
     Command {
         noun: "inbox",
+        verb: "list",
+        about: "Your inboxes, and what waits in each one. It takes no item.",
+        routes: &["GET /inboxes"],
+        errors: &["not_supported"],
+        example: "hagent-cli inbox list",
+        notes: "An inbox is in the list when an item waits or is held in it, or an item of it \
+ended in the last 30 days. default is always there. waiting: a read can take the item now. held: \
+a reader has the item and its lease runs. oldest_waiting is the time at which the oldest waiting \
+item came. The list has at most 64 inboxes; more is the number of the others.",
+        show: Show::Rows("inboxes", &["name", "waiting", "held", "oldest_waiting"]),
+        ..DEFAULT
+    },
+    Command {
+        noun: "inbox",
         verb: "add",
         about: "Add an item to an inbox of this agent.",
         routes: &["POST /inbox/items"],

@@ -118,6 +118,7 @@ class MessageRoutes:
         r.add_delete("/messages/{id:post-[0-9a-f]{32}}/question", self._withdraw)
         r.add_get("/pins", self._pins)
         r.add_delete("/pins/{id}", self._unpin)
+        r.add_get("/inboxes", self._inbox_list)
         r.add_get("/inbox", self._inbox_read)
         r.add_post("/inbox/items", self._add_item)
         r.add_post("/inbox/ack", self._ack)
@@ -312,6 +313,10 @@ class MessageRoutes:
                 "refused": [r.to_json() for r in found.refused],
             }
         )
+
+    async def _inbox_list(self, request: web.Request) -> web.Response:
+        found = await self._inbox.list_inboxes(self._agent_of(request))
+        return json_response(found)
 
     async def _item(self, request: web.Request) -> web.Response:
         item = await self._inbox.get_for_agent(

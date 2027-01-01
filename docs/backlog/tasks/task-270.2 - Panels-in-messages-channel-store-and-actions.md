@@ -1,9 +1,10 @@
 ---
 id: TASK-270.2
 title: 'Panels in messages: channel, store and actions'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25 21:45'
+updated_date: '2027-01-01 01:48'
 labels:
   - machine
 dependencies:
