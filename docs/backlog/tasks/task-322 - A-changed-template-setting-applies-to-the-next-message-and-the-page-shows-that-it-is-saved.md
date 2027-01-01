@@ -6,6 +6,7 @@ title: >-
 status: In Progress
 assignee: []
 created_date: '2027-01-01 18:49'
+updated_date: '2027-01-01 18:51'
 labels: []
 dependencies: []
 priority: high
@@ -24,4 +25,6 @@ The operator picks another chat model in the settings panel of an agent. hagent 
 - [ ] #1 A message that the operator sends after the save runs with the new chat model, effort and small model, with no wait for a new start
 - [ ] #2 Several changes in a row cause no growing wait and no lost or repeated work
 - [ ] #3 The dropdown shows the picked value at once, then says that it is saved; after a failed save it shows the old value and the error
+- [ ] #4 The default entry of the model and effort dropdowns in the message box names what it uses now and follows the setting
+- [ ] #5 All controls in the message box have the same height on a phone and on a desktop
 <!-- AC:END -->
