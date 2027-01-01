@@ -194,6 +194,7 @@ async def test_the_agent_offers_the_skills_that_are_on(
     assert "How to two." not in text
     assert "How to three." in text
     assert "How to four." not in text
+    assert "The operator switched off: `four`, `two`." in text
     # The skill of hagent is there as before.
     assert "How to heat." in text
 

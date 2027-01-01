@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# The loader of the skills needs this package too.
 import yaml  # type: ignore[import-untyped]
 
 from agent_cli.journal import log_cause
@@ -194,14 +193,8 @@ def _good(folder: Path) -> list[dict[str, Any]]:
             AttributeError,
             yaml.YAMLError,
         ) as err:
-            # The loader of the skills says more.
             log.warning("the skill %s: %s", file.parent.name, log_cause(err))
     return found
-
-
-def titles(folder: Path) -> dict[str, str]:
-    """The title of each good skill of this template."""
-    return {entry["name"]: str(entry["title"]) for entry in _good(folder)}
 
 
 def switched_off(folder: Path, skills: Path) -> frozenset[str]:

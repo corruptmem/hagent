@@ -34,7 +34,6 @@ from pydantic_ai.capabilities import (
     WrapToolExecuteHandler,
 )
 from pydantic_ai.messages import (
-    Authority,
     ModelMessage,
     ModelResponse,
     TextPart,
@@ -281,19 +280,10 @@ def _leads(pid: int, job_id: str) -> bool:
     return ours and int(group) == int(session) == pid
 
 
-def workspace(
-    folder: Path,
-    levels: Mapping[str, Authority] | None = None,
-    env: Mapping[str, str] | None = None,
-) -> LocalWorkspace[Turn]:
+def workspace(folder: Path, env: Mapping[str, str]) -> LocalWorkspace[Turn]:
     """The place where the commands run, with the whole environment of the
-    agent and ``env``. ``levels`` has the paths of the texts that the operator wrote."""
-    return LocalWorkspace(
-        folder,
-        env={**os.environ, **(env or {})},
-        authority="none",
-        path_authority=levels or None,
-    )
+    agent and ``env``."""
+    return LocalWorkspace(folder, env={**os.environ, **env}, authority="none")
 
 
 def forget_jobs(folder: Path) -> None:
@@ -415,9 +405,6 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
     return None
 
 
-LOADS = frozenset({"load_capability", "load_skill"})
-
-
 @dataclass
 class EmptyEnd(AbstractCapability[Turn]):
     """Make an empty response a silent end in a chat turn that nobody waits
@@ -453,9 +440,8 @@ class EmptyEnd(AbstractCapability[Turn]):
 @dataclass
 class Steps(AbstractCapability[Turn]):
     """Hold back a post when the room has newer messages (``Turn.late``). Post a step
-    before each other tool call (after it for a skill), and give a command the trace of
-    its call. The hooks run inside the span of the tool call, so the step links to this
-    span."""
+    before each other tool call, and give a command the trace of its call. The hooks run
+    inside the span of the tool call, so the step links to this span."""
 
     async def before_tool_execute(
         self,
@@ -480,28 +466,6 @@ class Steps(AbstractCapability[Turn]):
             line = f"export TRACEPARENT={shlex.quote(context)}\n"
             return {**args, "command": line + args["command"]}
         return args
-
-    async def wrap_tool_execute(
-        self,
-        ctx: RunContext[Turn],
-        *,
-        call: ToolCallPart,
-        tool_def: ToolDefinition,
-        args: dict[str, Any],
-        handler: WrapToolExecuteHandler,
-    ) -> Any:
-        del tool_def
-        if not ctx.deps.steps or call.tool_name not in LOADS:
-            return await handler(args)
-        # Only the result tells if the skill is on.
-        name = args.get("name") or args.get("id") or ""
-        try:
-            result = await handler(args)
-        except Exception:
-            await self._post(ctx, f"Did not load the skill {name}")
-            raise
-        await self._post(ctx, f"Read the skill {name}")
-        return result
 
     async def _post(self, ctx: RunContext[Turn], text: str) -> None:
         try:
