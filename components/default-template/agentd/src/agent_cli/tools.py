@@ -1,7 +1,7 @@
 """The tools of the default agent, and the steps that the chat shows.
 
-The agent has a shell, a tool to look at an image or a PDF (``files``), and one
-tool that ends a turn with no text. For all
+The agent has a shell, a tool to look at an image or a PDF and one to show a file in
+its answer (``files``), and one tool that ends a turn with no text. For all
 things of hagent (messages, questions, requests, Home Assistant) it runs
 ``hagent-cli`` in the shell.
 """
@@ -437,6 +437,8 @@ def step_text(tool: str, args: Mapping[str, Any]) -> str | None:
         return (lines[0].lstrip("#!").strip() if lines else "") or "Run a command"
     if tool == "attach_file":
         return f"Look at {Path(str(args.get('path') or 'a file')).name}"
+    if tool == "show_file":
+        return f"Show {Path(str(args.get('path') or 'a file')).name}"
     return None
 
 

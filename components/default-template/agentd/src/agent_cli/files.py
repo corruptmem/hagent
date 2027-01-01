@@ -1,4 +1,5 @@
-"""The tool ``attach_file``: the model looks at an image or a PDF.
+"""The tools ``attach_file``, with which the model looks at an image or a PDF, and
+``show_file``, which shows a file to the operator in the answer.
 
 The shell gives only text. A file stays in the history until its turn ends, and
 then the history keeps only its name. hagent reserves the budget of a model call
@@ -9,6 +10,7 @@ model that sees no images also gets no old ones.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -18,9 +20,18 @@ from typing import Any
 from pydantic_ai import BinaryContent, ModelRetry, RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 
+from agent_cli.channel import ChannelError, ChannelUnavailableError
+from agent_cli.journal import log_cause
+
+log = logging.getLogger(__name__)
+
 # Anthropic takes an image of 5 MB after base64, which adds a third.
 MAX_FILE = 3_500_000
 MAX_TURN = 10_000_000
+# The limits of the app for one file, and for the files of one message.
+MAX_SHOWN = 25 * 1024 * 1024
+MAX_FILES = 10
+PICTURES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 FORGOTTEN = (
     "[You saw this file in an earlier turn. The chat does not keep files. To see it"
     " again, attach it again.]"
@@ -73,22 +84,22 @@ def media_tokens(messages: Sequence[ModelMessage]) -> int:
     )
 
 
-def _read(path: Path) -> bytes:
+def _read(path: Path, limit: int = MAX_FILE) -> bytes:
     try:
         if not path.is_file():
             msg = f"There is no file {path}."
             raise ModelRetry(msg)
         with path.open("rb") as file:
-            return file.read(MAX_FILE + 1)
+            return file.read(limit + 1)
     except OSError as err:
         msg = f"Cannot read {path}: {err.strerror}."
         raise ModelRetry(msg) from err
 
 
 async def attach_file(ctx: RunContext[Any], path: str) -> list[str | BinaryContent]:
-    """Look at an image (PNG, JPEG, GIF, WebP) or a PDF of this machine. You see
-    the file until this turn ends. This tool cannot open a text file: read that
-    in the shell.
+    """Look at an image (PNG, JPEG, GIF, WebP) or a PDF of this machine. Only you see
+    it, until this turn ends. To show a file to the operator, use `show_file`. This tool
+    cannot open a text file: read that in the shell.
 
     Args:
         path: The absolute path of the file, at most 3.5 MB. A smaller file
@@ -106,6 +117,47 @@ async def attach_file(ctx: RunContext[Any], path: str) -> list[str | BinaryConte
         msg = f"The files of this turn have more than {MAX_TURN / 1e6:.0f} MB together."
         raise ModelRetry(msg + SMALLER)
     return [path, BinaryContent(data=data, media_type=kind)]
+
+
+async def show_file(ctx: RunContext[Any], path: str) -> str:
+    """Show a file of this machine to the operator, in your answer of this turn. The
+    chat shows an image (PNG, JPEG, GIF, WebP) as a picture below the text of the
+    answer, and each other file as a download, also an
+    image with more than 50 megapixels. Then end the turn with that text.
+
+    Args:
+        path: The absolute path of the file, at most 25 MB.
+    """
+    turn = ctx.deps
+    answer = turn.answer
+    if not turn.reply or answer is None or answer.place != "operator":
+        msg = (
+            "This turn has no answer in the chat with the operator. Send the file with"
+            " `hagent-cli file upload` and `hagent-cli message post --attach`. A room"
+            " takes no files."
+        )
+        raise ModelRetry(msg)
+    if len(answer.files) >= MAX_FILES:
+        msg = f"The answer has {MAX_FILES} files already, the limit."
+        raise ModelRetry(msg)
+    name = Path(path).name
+    real = await asyncio.to_thread(Path(path).resolve)
+    data = await asyncio.to_thread(_read, real, MAX_SHOWN)
+    if len(data) > MAX_SHOWN:
+        msg = f"{name} has more than 25 MB."
+        raise ModelRetry(msg)
+    try:
+        found = await asyncio.to_thread(turn.channel.upload, name, data)
+    except ChannelUnavailableError as err:
+        log.warning("cannot upload a file: %s", log_cause(err))
+        msg = "hagent did not answer. Try it again one time."
+        raise ModelRetry(msg) from err
+    except ChannelError as err:
+        msg = f"hagent refused the file: {err}"
+        raise ModelRetry(msg) from err
+    answer.files.append(str(found["id"]))
+    how = "a picture" if found.get("content_type") in PICTURES else "a download"
+    return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
 
 
 def without_files(message: ModelMessage) -> ModelMessage:

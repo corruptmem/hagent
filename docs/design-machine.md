@@ -2778,9 +2778,14 @@ File reference:
 - `name` is 1 to 255 characters. The app removes each path part (`/`,
   `\`) and each control character. The name is text of its author: an
   agent name is model text.
-- `content_type` is the type that the uploader gave. The app checks only
-  its form (`type/subtype`). Without a type it is
-  `application/octet-stream`.
+- `content_type` is the type of the picture when the first bytes of the file are those
+  of a PNG, JPEG, GIF or WebP file, and its header names a size of at most 50 megapixels
+  (TASK-315). The app reads at most the first 1 MiB. It does not check if the picture is
+  whole: a damaged one shows the text of a picture that does not load.
+  For each other file it is the type that the uploader gave, and the app checks only its
+  form (`type/subtype`). Without a type, or with the
+  false type of one of these pictures, it is `application/octet-stream`. A file from before
+  TASK-315 keeps the type of its uploader.
 
 The message field `attachments` holds 0 to 10 file references. An
 operator message (`message` item, section 5.7.6) and an agent message
@@ -2817,9 +2822,15 @@ Management routes (the operator, TASK-210.16):
   `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
   sandbox`. So a file of the agent never runs as a page on the origin of
   the UI.
-- The UI shows a preview only for `image/png`, `image/jpeg`, `image/gif`
+- The UI shows a picture only for `image/png`, `image/jpeg`, `image/gif`
   and `image/webp`, in an `img` element. It never shows SVG or HTML
-  inline.
+  inline. The box of the picture has a fixed size, so the chat does not move when the
+  picture loads. A press opens the picture large. A picture that does not load shows a
+  text in its box.
+- The chat loads no picture that a text names, for example in Markdown. The address of
+  such a picture would tell another server who reads the chat, and when.
+- The default agent has the tool `show_file`. It uploads a file, and the final answer of
+  the turn lists it. So the operator gets one message with the text and the picture.
 
 Limits and storage:
 
@@ -6554,8 +6565,8 @@ where a point says otherwise:
 - **Failed items.** An operator message whose item failed shows "The
   agent did not take this message", with the button "Send again" (section 18.9).
 - **Attachments.** The composer has an attach button; each chosen file
-  is a chip with name, size and remove. A sent message lists its files as
-  downloads (section 5.7.8).
+  is a chip with name, size and remove. A message shows its pictures, and lists its
+  other files as downloads (section 5.7.8).
 - **Composer options** replace the model picker (section 5.7.7). The
   composer draws the declared controls, and none when the agent declared
   none. The browser keeps the last values for each agent, so a reload does

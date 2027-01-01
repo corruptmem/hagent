@@ -23,7 +23,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, TypeIs
 
-from pydantic_ai import Agent, RunContext, StructuredDict, capture_run_messages
+from pydantic_ai import Agent, RunContext, StructuredDict, Tool, capture_run_messages
 from pydantic_ai.exceptions import ModelHTTPError, UserError
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -49,7 +49,7 @@ from agent_cli.check import must_read
 from agent_cli.context import FILE_VAR, ContextFile
 from agent_cli.controls import chosen, pick
 from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
-from agent_cli.files import attach_file
+from agent_cli.files import attach_file, show_file
 from agent_cli.history import (
     Briefs,
     RoomReads,
@@ -221,7 +221,8 @@ def build_agent() -> Agent[Turn, str]:
     return Agent(
         name="agentd",
         deps_type=Turn,
-        tools=[attach_file],
+        # One file after the other: the answer keeps their order and their limit.
+        tools=[attach_file, Tool(show_file, sequential=True)],
         retries=2,
         capabilities=[SHELL, Steps(), EmptyEnd()],
     )
@@ -949,6 +950,7 @@ class Turns:
             count=item.count,
             said=answer.said,
             before=answer.before,
+            files=answer.files,
         )
         await self._keep(result)
         if ending.messages is not None:
