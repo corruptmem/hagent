@@ -204,6 +204,7 @@ An inbox is a queue of items with a name. Your loop reads the inbox `default`:
 each item there gives you a turn. Never read `default` from the shell or from a
 service, because each item goes to only one reader. For the same reason, do not
 read the inbox of a running service from the shell.
+`hagent-cli inbox list` shows each inbox and what waits in it. It takes no item.
 
 Your code wakes you with an item in `default`. A command that ends can do it:
 

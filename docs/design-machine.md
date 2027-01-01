@@ -2414,6 +2414,7 @@ Routes:
 
 | Request | Body | Response |
 |---|---|---|
+| `GET /inboxes` | none | `200` with `{"inboxes": [{"name", "waiting", "held", "oldest_waiting"}], "more"?: <count>}` |
 | `GET /inbox?inbox=<name>&wait=<s>&limit=<n>&lease=<s>&kind=<kind>` | none | `200` with `{"items": [<item>], "queued": <count>, "dropped": <count>}` |
 | `POST /inbox/items` | `{"name": "tank-low", "inbox"?, "text"?, "data"?, "key"?, "merge"?}` | `201` with `{"id", "inbox", "created": true, "merged": false}`; `200` for a repeated key or a merge |
 | `POST /inbox/ack` | `{"ids": ["inbox-1234"]}` (1 to 100 IDs) | `200` with `{"acked": [...], "not_found": [...], "refused": [{"id", "state", "code"}]}` |
@@ -2428,6 +2429,17 @@ files. The reason is the remove of the operator (section 18.9).
 
 The routes with an item ID take no inbox name: an ID names one item of all
 inboxes of the agent. One ack can hold items of more than one inbox.
+
+`GET /inboxes`:
+
+- It lists the inboxes of the agent. It takes and changes no item.
+- An inbox is in the list when an item is `queued` or `leased` in it, or an item of it
+  ended in the last 30 days. `default` is always there, and it is first. Then
+  the inbox with the most waiting items comes first.
+- A **held** item is `leased`, and its lease runs. A **waiting** item is `queued`, or its
+  lease ended. An item after its deadline does not count.
+- `oldest_waiting` is the time at which the oldest waiting item came, or `null`.
+- The list has at most 64 inboxes. `more` is the number of the others.
 
 `GET /inbox`:
 

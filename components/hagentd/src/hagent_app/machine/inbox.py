@@ -77,6 +77,8 @@ MAX_WAITING_EVENTS = 10_000
 MAX_ADDS = 600
 ADD_WINDOW_SECONDS = 60.0
 MAX_ATTEMPTS = 5
+# The names of one answer of ``GET /inboxes``.
+MAX_LISTED_INBOXES = 64
 # The long polls of one inbox. The other inboxes also share one total, and it
 # never counts ``default``: a service of the agent cannot stop its chat. The
 # total is far below the open requests of a channel
@@ -647,6 +649,68 @@ def waiting_counts(
         (agent_id,),
     ).fetchall()
     return [(r[0], int(r[1])) for r in rows[:limit]], max(0, len(rows) - limit)
+
+
+def inbox_list(
+    conn: sqlite3.Connection, agent_id: str, now: datetime, limit: int
+) -> tuple[list[dict[str, Any]], int]:
+    """The inboxes of the agent with an item that waits or is held, or that ended
+    in the last ``RETENTION_DAYS``. ``default`` is always first, then the inbox
+    with the most waiting items, at most ``limit`` inboxes. Also the number of the
+    inboxes past ``limit``. It changes nothing.
+
+    An item is held while its lease runs. Else it waits. An item after its
+    deadline does not count: a read does not give it."""
+    stamp = iso(now)
+    rows = conn.execute(
+        "SELECT inbox, state = 'leased' AND lease_until > ? AS held,"
+        " COUNT(*) AS number, MIN(created_at) AS oldest"
+        " FROM machine_inbox INDEXED BY machine_inbox_waiting"
+        " WHERE agent_id = ? AND state IN ('queued', 'leased')"
+        " AND (deadline IS NULL OR deadline > ?)"
+        " GROUP BY inbox, 2",
+        (stamp, agent_id, stamp),
+    ).fetchall()
+
+    def empty(name: str) -> dict[str, Any]:
+        return {"name": name, "waiting": 0, "held": 0, "oldest_waiting": None}
+
+    found = {DEFAULT_INBOX: empty(DEFAULT_INBOX)}
+    for row in rows:
+        entry = found.setdefault(row["inbox"], empty(row["inbox"]))
+        if row["held"]:
+            entry["held"] = row["number"]
+        else:
+            entry["waiting"] = row["number"]
+            entry["oldest_waiting"] = row["oldest"]
+    # The names come from the index alone. ``ended_at`` needs the rows, so the
+    # query stops at the first recent one of each other inbox.
+    names = conn.execute(
+        "SELECT DISTINCT inbox FROM machine_inbox INDEXED BY machine_inbox_named"
+        " WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchall()
+    since = iso(now - timedelta(days=RETENTION_DAYS))
+    for (name,) in names:
+        if (
+            name not in found
+            and conn.execute(
+                "SELECT 1 FROM machine_inbox INDEXED BY machine_inbox_named"
+                " WHERE agent_id = ? AND inbox = ? AND ended_at >= ? LIMIT 1",
+                (agent_id, name, since),
+            ).fetchone()
+        ):
+            found[name] = empty(name)
+    ordered = sorted(
+        found.values(),
+        key=lambda e: (
+            e["name"] != DEFAULT_INBOX,
+            -e["waiting"],
+            -e["held"],
+            e["name"],
+        ),
+    )
+    return ordered[:limit], max(0, len(ordered) - limit)
 
 
 def excess_events(conn: sqlite3.Connection, agent_id: str) -> list[int]:
@@ -1974,6 +2038,14 @@ class Inbox:
                 f"{MAX_WAITING_INPUTS} changes of inputs wait for the agent, the limit"
             )
         return None
+
+    async def list_inboxes(self, agent_id: str) -> dict[str, Any]:
+        """The body of ``GET /inboxes``."""
+        now = self.now()
+        found, more = await self._db.run(
+            lambda c: inbox_list(c, agent_id, now, MAX_LISTED_INBOXES)
+        )
+        return {"inboxes": found, **({"more": more} if more else {})}
 
     async def get(self, agent_id: str, ident: str) -> Item | None:
         return await self._db.run(lambda c: get_item(c, agent_id, ident))
