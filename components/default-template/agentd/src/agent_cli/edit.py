@@ -21,6 +21,8 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness.compaction import estimate_token_count
 
+from agent_cli.files import media_tokens
+
 MAX_BYTES = 50 * 1024 * 1024
 
 
@@ -56,12 +58,13 @@ def prompt_at(messages: Sequence[ModelMessage], prompt: str) -> int | None:
 def size_of(messages: Sequence[ModelMessage]) -> int:
     """About how many tokens ``messages`` have, with no instructions: the file does not
     have them. The meter, the check and the command all use this size."""
-    return estimate_token_count(
+    texts = estimate_token_count(
         [
             replace(m, instructions=None) if isinstance(m, ModelRequest) else m
             for m in messages
         ]
     )
+    return texts + media_tokens(messages)
 
 
 def unmeasured(message: ModelMessage) -> ModelMessage:

@@ -9,6 +9,7 @@ model that sees no images also gets no old ones.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -27,6 +28,15 @@ FORGOTTEN = (
 SMALLER = (
     " Make it smaller first, for example with Pillow: `uv run --with pillow python`."
 )
+
+
+# About how many tokens a file has. The providers count an image by its size in pixels:
+# 1,000 to 4,800 tokens for a large one. A page of a PDF is its text and an image.
+IMAGE_TOKENS = 2000
+PAGE_TOKENS = 3000
+_PAGE = re.compile(rb"/Type\s*/Page\b")
+# For a PDF that hides its pages in a compressed part.
+PAGE_BYTES = 200_000
 
 
 def media_type(data: bytes) -> str | None:
@@ -51,6 +61,16 @@ def _files(messages: Sequence[ModelMessage]) -> Iterator[BinaryContent]:
         for part in message.parts:
             if isinstance(part, ToolReturnPart) and isinstance(part.content, list):
                 yield from (c for c in part.content if isinstance(c, BinaryContent))
+
+
+def media_tokens(messages: Sequence[ModelMessage]) -> int:
+    """About how many tokens the files of ``attach_file`` in ``messages`` have."""
+    return sum(
+        (len(_PAGE.findall(f.data)) or 1 + len(f.data) // PAGE_BYTES) * PAGE_TOKENS
+        if f.media_type == "application/pdf"
+        else IMAGE_TOKENS
+        for f in _files(messages)
+    )
 
 
 def _read(path: Path) -> bytes:

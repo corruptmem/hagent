@@ -32,6 +32,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from pydantic_ai.exceptions import (
@@ -57,11 +58,10 @@ from pydantic_ai.messages import (
 
 from agent_cli.channel import PROMPT, Item, one_line
 from agent_cli.edit import fingerprint, prompt_at, size_of, unmeasured
-from agent_cli.files import without_files
+from agent_cli.files import media_tokens, without_files
 from agent_cli.history import History, without_reasoning
 from agent_cli.journal import log_cause
 from agent_cli.models import BlockedError, above_budget, budget_spent
-from agent_cli.record import KEPT
 from agent_cli.store import TurnFolder
 
 log = logging.getLogger(__name__)
@@ -100,8 +100,10 @@ LONG_TEXTS = (
     "request_too_large",
     "request too large",
 )
-# OpenAI sends this one as a rate limit, but no wait helps.
-LARGE_FOR_LIMIT = "request too large"
+# A limit of tokens for a minute is no window. It counts only when this one request is
+# larger than the whole limit: then no wait helps (OpenAI).
+RATE_TEXTS = ("rate_limit", "rate limit", "per min")
+RATE_AMOUNTS = re.compile(r"\blimit:?\s*([\d,]+).*?\brequested:?\s*([\d,]+)", re.DOTALL)
 BLOCK_TEXTS = (
     "invalid_prompt",
     "content_policy",
@@ -131,7 +133,6 @@ ROOM_PART = 8
 SMALL = 200
 # A longer prompt goes into a file when the context has no room for it.
 SHORT_PROMPT = 1500
-MAX_CAUSE = 300
 # The old context, in the folder of the turn that started a new one.
 OLD_CONTEXT = "context.before-reset.json"
 
@@ -141,6 +142,13 @@ TELLS = {
     Fault.BLOCKED: "had a text that the model provider blocks",
     Fault.REFUSED: "was refused by the model provider again and again",
 }
+# The cause of a failure, for the operator and for the history.
+CAUSES = {
+    Fault.TOO_LONG: "the context is too long for the model",
+    Fault.TOO_DEAR: "one model call costs more than the budget of a whole day",
+    Fault.BLOCKED: "the model provider blocks a text in the context",
+    Fault.REFUSED: "the model provider refuses the content of the call",
+}
 # What the operator reads.
 NEW_CONTEXT = (
     "I started a new, empty context while I worked on {what}, because the old one"
@@ -148,7 +156,6 @@ NEW_CONTEXT = (
 )
 ALSO_NEW = "It also failed in a new, empty context, so I do not try it again."
 MAX_QUOTE = 60
-_KEPT_IN = re.compile(rf"^{re.escape(KEPT)}(/.+)$", re.MULTILINE)
 
 
 def filtered(response: ModelResponse) -> bool:
@@ -203,16 +210,25 @@ def _fault_of_call(err: ModelAPIError) -> Fault | None:
     # No status: an error inside an open stream.
     status = err.status_code if isinstance(err, ModelHTTPError) else None
     text = _text_of(err)
+    if status == RATE_LIMITED or (
+        status is None and any(t in text for t in RATE_TEXTS)
+    ):
+        found = RATE_AMOUNTS.search(text)
+        limit, asked = (_number(n) for n in found.groups()) if found else (0, 0)
+        return Fault.TOO_LONG if asked > limit else None
     if (
         isinstance(err, ModelContextWindowExceededError)
         or status == TOO_LARGE
-        or (status == RATE_LIMITED and LARGE_FOR_LIMIT in text)
         or (status in {None, *CONTENT} and any(t in text for t in LONG_TEXTS))
     ):
         return Fault.TOO_LONG
     if status in {None, FORBIDDEN, *CONTENT} and any(t in text for t in BLOCK_TEXTS):
         return Fault.BLOCKED
     return Fault.REFUSED if status in CONTENT else None
+
+
+def _number(text: str) -> int:
+    return int(text.replace(",", "") or 0)
 
 
 def _text_of(err: ModelAPIError) -> str:
@@ -247,6 +263,8 @@ class Rescue:
     folder: TurnFolder
     history: History
     prompt: str
+    # The file with the whole result of a tool call of this turn, by its ID.
+    kept: Mapping[str, Path] = field(default_factory=dict)
     careful: bool = False
     # The next refusal with an unknown cause counts.
     again: bool = field(default=False, init=False)
@@ -257,9 +275,14 @@ class Rescue:
     # Also a call with no old context costs more than the budget of a day.
     small_budget: bool = field(default=False, init=False)
     _reset: bool = field(default=False, init=False)
+    _fault: Fault | None = field(default=None, init=False)
+    # The kinds that had their attempt, as ``fault in LONG``.
     _tried: set[bool] = field(default_factory=set, init=False)
     _attempts: int = field(default=0, init=False)
-    _goal: int = field(default=0, init=False)
+    # The attempt that did not work yet. ``_goal`` is the size that it must reach. An
+    # attempt after a blocked text has none: it works with the first good call.
+    _trying: bool = field(default=False, init=False)
+    _goal: int | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self.again = self.careful
@@ -267,9 +290,11 @@ class Rescue:
     def took(self, messages: Sequence[ModelMessage]) -> None:
         """The provider took a call with ``messages``."""
         self.again = self.open = False
-        if True in self._tried and size_of(messages) <= self._goal:
-            # The context is clearly smaller, so the attempt worked.
-            self._tried.discard(True)
+        if self._goal is None or size_of(messages) <= self._goal:
+            self._trying = False
+            if self._goal is not None:
+                # The context is clearly smaller, so another overflow is a new one.
+                self._tried.discard(True)
 
     @property
     def reset(self) -> bool:
@@ -284,10 +309,9 @@ class Rescue:
         self.again = True
         return True
 
-    def next(  # noqa: PLR0913 - the facts of the run that failed
+    def next(
         self,
         err: Exception,
-        cause: str,
         *,
         seen: Sequence[ModelMessage],
         taken: Sequence[ModelMessage],
@@ -297,18 +321,19 @@ class Rescue:
         """The next step after a run that failed with ``err``. ``None``: there is none.
         ``seen`` has the messages of the run, ``past`` its history and ``text`` its
         prompt. ``taken`` is the last input of the turn that the provider took."""
-        fault = fault_of(err, seen)
+        fault = self._fault = fault_of(err, seen)
+        # No note and no answer has this text: it can have what the provider blocks.
+        self.folder.keep_text("model-error.txt", str(err.__cause__ or err))
         if fault is None or (self.careful and not taken):
             self.small_budget = fault is Fault.TOO_DEAR
             return None
-        cause = " ".join(cause.split())[:MAX_CAUSE]
         step = None
         # A new context that never worked gets no attempt: the item is the cause.
         new = self._reset and self.open
         if not new:
-            step = self._attempt(fault, cause, seen, past, text)
+            step = self._attempt(fault, seen, past, text)
         if step is None and not (self._reset or self.careful) and (past or taken):
-            step = self._new(fault, cause)
+            step = self._new(fault)
         if step is not None:
             self.open = True
             return step
@@ -327,13 +352,13 @@ class Rescue:
     def _attempt(
         self,
         fault: Fault,
-        cause: str,
         seen: Sequence[ModelMessage],
         past: list[ModelMessage],
         text: str,
     ) -> Step | None:
         long = fault in LONG
-        if long in self._tried or self._attempts >= MOST_ATTEMPTS:
+        if self._trying or long in self._tried or self._attempts >= MOST_ATTEMPTS:
+            # Also another error ends an attempt that did not work.
             return None
         messages = list(seen)
         while messages and isinstance(messages[-1], ModelResponse):
@@ -351,18 +376,16 @@ class Rescue:
         kept = past if first else messages
         if not long:
             kept = _old_reasoning_out(kept, None if first else place)
+        bare = [unmeasured(without_files(m)) for m in kept]
         short, count = self._shorter(
-            [unmeasured(without_files(m)) for m in kept],
-            room,
+            bare,
+            room - media_tokens(kept),
             all_of_last=not first and not long,
         )
-        note = _note(
-            fault, cause, count, prompt, goal=0 if size_of(short) <= goal else goal
-        )
+        note = _note(fault, count, prompt, goal=0 if size_of(short) <= goal else goal)
         self._tried.add(long)
         self._attempts += 1
-        if long:
-            self._goal = goal
+        self._trying, self._goal = True, goal if long else None
         if first:
             return Step(short, note)
         last: Any = short[-1]
@@ -416,20 +439,22 @@ class Rescue:
     def _place_of(
         self, part: ToolReturnPart[Any, Any], size: int
     ) -> ToolReturnPart[Any, Any]:
-        text = part.model_response_str()
-        paths = _KEPT_IN.findall(text)
+        # Never a path from the text: a command can write what it wants.
+        path = self.kept.get(part.tool_call_id) or self.folder.keep_output(
+            "result.txt", part.model_response_str().encode(errors="replace")
+        )
         turns = self.history.path.parent / "turns"
         where = (
-            f"All of it is in {paths[-1]}"
-            if paths
-            else f"Find it with `rg -l {part.tool_call_id} {turns}`, in `turn.jsonl`"
+            f"All of it is in {path}"
+            if path
+            else f"The `turn.jsonl` of its turn has it, below {turns}"
         )
         note = f"[Your program took this result out: about {size} tokens. {where}.]"
         return replace(part, content=note)
 
     # ---------------------------------------------------------------- the reset
 
-    def _new(self, fault: Fault, cause: str) -> Step | None:
+    def _new(self, fault: Fault) -> Step | None:
         """A new context. The old one stays beside the steps of the turn. When the
         program cannot keep it, there is no reset."""
         folder = self.folder.path
@@ -444,10 +469,11 @@ class Rescue:
         self._reset = True
         # The new context has its own attempt.
         self._tried.clear()
+        self._trying = False
         why = TELLS[fault]
         note = (
             f"[Your program: this is a new, empty context, because the old one {why}."
-            f' The cause was: "{cause}". The old context is in {old}. List its parts'
+            f" The old context is in {old}. List its parts"
             f" with `agent-cli context {old}`, and read only the parts that you need:"
             " the text that caused this can be in it.\n"
             f"You worked on the inbox item {self.item.id} ({self.item.kind}), and its"
@@ -470,13 +496,13 @@ class Rescue:
         except OSError as err:
             log.warning("the copy of the context stays: %s", log_cause(err))
 
-    def about(self, step: Step, cause: str) -> Mapping[str, Any]:
+    def about(self, step: Step) -> Mapping[str, Any]:
         """The step for the record of the turn."""
         old = self.folder.path / OLD_CONTEXT if self.folder.path else None
         new = bool(step.lost)
         return {
             "step": "reset" if new else "attempt",
-            "reason": cause,
+            "reason": CAUSES[self._fault] if self._fault else "",
             **({"path": str(old)} if new else {}),
         }
 
@@ -491,7 +517,7 @@ def _old_reasoning_out(
     return [*without_reasoning(messages[:end]), *messages[end:]]
 
 
-def _note(fault: Fault, cause: str, count: int, prompt: str, *, goal: int) -> str:
+def _note(fault: Fault, count: int, prompt: str, *, goal: int) -> str:
     """The note of the attempt. ``count`` results are out, ``prompt`` stands for the
     prompt of the turn, and ``goal`` is the size to reach, or 0."""
     long = fault in LONG
@@ -500,9 +526,11 @@ def _note(fault: Fault, cause: str, count: int, prompt: str, *, goal: int) -> st
         if fault is Fault.TOO_DEAR
         else "your next call caused the context to overflow"
         if long
-        else "the model provider refused your next call"
+        else "the model provider blocked a text in your next call"
+        if fault is Fault.BLOCKED
+        else "the model provider refused the content of your next call"
     )
-    lines = [f'[Your program: {said}. The cause was: "{cause}".']
+    lines = [f"[Your program: {said}."]
     if count:
         lines.append(
             f"The newest results of your tools ({count}) are not here any more. A short"

@@ -23,7 +23,7 @@ Each call ends with a block `<meter>`. Your program writes it.
 | `now` | the time. Look here and not at old messages |
 | `cost today` | what you spent of the daily budget. At the limit, all model calls stop |
 | `cost of this turn` | look here before you begin another large step |
-| `messages` | the size of your history. This is the part that you can change |
+| `messages` | the size of your history. This is the part that you can change. An image or a PDF page counts with a rough number |
 | `cost of the messages in each call` | what you pay for `messages` in the next call. After a pause, the cache is empty and the higher number counts |
 | `last call` | the input of the last call, and how much of it the provider had in its **cache** |
 | `context window` | the most that the model can take, and how much of it is used. The room for your answer counts too |
@@ -67,7 +67,7 @@ your program helps you one time:
    note tells what happened.
 2. Make your context smaller at once, to less than the size in the note. Read such a file
    only in parts.
-3. When the next call fails in the same way and your context is not clearly smaller, your
+3. When a call is refused again for its content and your context is not clearly smaller, your
    program starts a **new, empty context**. It has the item that you work on and the path of
    the old context. List it with `agent-cli context PATH`. Look at the end of `turn.jsonl`
    first, and do no work a second time.

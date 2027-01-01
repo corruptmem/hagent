@@ -898,7 +898,7 @@ async def test_the_items_wait_after_a_call_that_the_provider_refuses(
         message = fake.put("message", {"text": "Hi"})
         await _until(lambda: fake.state(message) == "acked")
         (answer,) = fake.posted()
-        assert "failed (400): Use /v1/responses" in answer["text"]
+        assert "the model provider refuses the content" in answer["text"]
         assert {fake.state(i) for i in wakes} == {"leased"}
 
         model.script = lambda *_: SILENT

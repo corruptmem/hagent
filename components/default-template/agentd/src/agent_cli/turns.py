@@ -57,6 +57,7 @@ from agent_cli.history import (
     after_failure,
     after_stop,
     closed,
+    cut_off,
     open_turn,
 )
 from agent_cli.journal import log_cause
@@ -68,9 +69,9 @@ from agent_cli.models import (
     above_budget,
     budget_spent,
     cache_mark,
+    call_cause,
     call_refused,
     call_state,
-    error_text,
     has_cap,
     portable,
     run_settings,
@@ -94,6 +95,7 @@ from agent_cli.replies import (
 )
 from agent_cli.rescue import (
     ALSO_NEW,
+    CAUSES,
     SHORT_PROMPT,
     Rescue,
     Step,
@@ -132,9 +134,11 @@ RESULT_TRIES = 3
 # No day can pay the call.
 SMALL_BUDGET = (
     "I could not finish {what}. The budget of a day is too small for this model: one"
-    " call needs {need:.4f} USD, and the whole budget is {daily:.4f} USD. Raise the"
-    " daily budget of this agent, or choose a cheaper model."
+    " call needs more than the whole budget. Raise the daily budget of this agent, or"
+    " choose a cheaper model."
 )
+# The answer stopped at the output limit.
+CUT = "the answer reached the output limit, so its end is missing"
 # What the history holds in place of the content that the provider refused.
 NO_PROMPT = (
     "[The model provider refused the text of this inbox item ({kind} {id}), so"
@@ -193,15 +197,23 @@ async def _in_time(turn: Turn) -> AsyncIterator[None]:
         raise
 
 
+class CutError(Exception):
+    """An answer that stopped at the output limit."""
+
+
 def cause_of(err: BaseException) -> str:
-    """The cause of a failed run, for the operator."""
+    """The cause of a failed run, for the operator and for the history. The text of a
+    provider can have what the provider blocks. So its errors have a text of this
+    program here, and the folder of the turn has the real one (``Rescue``)."""
+    if fault := fault_of(err):
+        return CAUSES[fault]
     if isinstance(err, TurnOverError):
         return "the turn took too long"
     if isinstance(err, TimeoutError):
         return f"one step took too long: {err}".rstrip(": ")[:MAX_CAUSE]
-    if isinstance(err, ModelHTTPError):
-        text = error_text(err) or err
-        return f"the model call failed ({err.status_code}): {text}"[:MAX_CAUSE]
+    call = err.__cause__ if isinstance(err, BlockedError) else err
+    if isinstance(call, ModelHTTPError):
+        return f"the model call failed ({call.status_code}): {call_cause(call)}"
     return f"{err or type(err).__name__}"[:MAX_CAUSE]
 
 
@@ -660,6 +672,11 @@ class Turns:
             # A reaction can be the whole answer, and a room needs no filler.
             speaks = False
         ending = Ending(speaks, messages=run.messages, lost=run.lost)
+        if cut_off(run.messages):
+            # A second try costs again and can end in the same way.
+            failure = _failure(CutError(CUT))
+            messages = after_failure(run.messages, failure)
+            ending = Ending(speaks, failure, CUT, messages, run.lost)
         await self._finish(answer, turn, ending)
 
     async def _tries(
@@ -673,6 +690,7 @@ class Turns:
             turn.record.folder,
             self._history,
             text,
+            turn.record.kept,
             # A likely cause too, and a choice for one message never costs history.
             careful=chosen(turn.item),
         )
@@ -687,12 +705,10 @@ class Turns:
                         basis, turn, step, output=output, seen=seen
                     )
                 except Exception as err:
-                    cause = cause_of(err)
                     more = await last_write(
                         partial(
                             rescue.next,
                             err,
-                            cause,
                             seen=seen,
                             taken=turn.taken,
                             past=step.history,
@@ -702,7 +718,7 @@ class Turns:
                     if more is None:
                         return ChatRun(None, seen, turn.lost, err)
                     step = more
-                    about = rescue.about(step, cause)
+                    about = rescue.about(step)
                     log.warning("a rescue of the context: %s", about["step"])
                     turn.record.add("rescue", **about)
                 else:
@@ -1000,9 +1016,6 @@ class Turns:
         if result.place != "stdout":
             # A stop comes too late from here on.
             result.state = DELIVERED
-        lost = self._history.lost
-        if lost and lost in result.text:
-            self._history.told()
         # With JSON lines, this event is the result on stdout. So the turn ends only
         # when the reader has it.
         if turn is not None:
@@ -1024,6 +1037,7 @@ class Turns:
     async def _arrived(self, result: Delivery) -> None:
         """Note that the place has the result, or that there is none. Nothing brings a
         prompt back, so its record goes. The one of an item stays until ``settle``."""
+        await asyncio.to_thread(self._history.told, result.text)
         if not result.item:
             await asyncio.to_thread(self._deliveries.remove, result.id)
             return
@@ -1187,6 +1201,13 @@ class Turns:
                 Step(history, text),
                 output=output,
             )
+            if cut_off(history):
+                if not plain:
+                    # A part of a JSON value can be a wrong one.
+                    raise CutError(CUT)
+                answer.take(f"{value}\n\n[{CUT.capitalize()}.]")
+                await self._finish(answer, turn, Ending(speaks=True, reason=CUT))
+                return
             try:
                 result = _json(value) if as_json else value
                 answer.take(value if plain else json.dumps(result, ensure_ascii=False))
@@ -1205,9 +1226,8 @@ class Turns:
 
 
 def _failure(err: BaseException, what: str = "this") -> str:
-    if amounts := above_budget(err.__cause__ or err):
-        need, daily = amounts
-        return SMALL_BUDGET.format(what=what, need=need, daily=daily)
+    if above_budget(err.__cause__ or err):
+        return SMALL_BUDGET.format(what=what)
     return f"I could not finish {what}. Cause: {cause_of(err)}."
 
 

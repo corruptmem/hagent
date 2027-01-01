@@ -9,7 +9,7 @@ It tells the agent what its context and its turn cost::
     cost today: 0.1234 of 0.5000 USD
     cost of this turn: 0.0123 USD
     messages: about 43456 tokens
-    cost of the messages in each call: 0.0043 USD from the cache, 0.0435 USD without it
+    cost of the messages in each call: about 0.0043 USD from the cache, 0.0435 USD ...
     context window: 1050000 tokens, about 5 % used
     last call: 50000 tokens of input, 48000 of them cached
     warning: more than 40000 tokens of messages. ...
@@ -42,6 +42,7 @@ from pydantic_ai.usage import RequestUsage
 
 from agent_cli.channel import ChannelError
 from agent_cli.edit import size_of
+from agent_cli.files import media_tokens
 from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
@@ -132,6 +133,10 @@ class Used:
     # How many tokens a call has above the estimate of its messages: the instructions,
     # the tools, the images and the hidden reasoning.
     more: int = 0
+    # The same from the last call with no file, and the tokens of the files in ``more``.
+    # The size of a file is a guess, so a call with other files cannot use its error.
+    more_bare: int = 0
+    more_files: int = 0
 
     @property
     def known_usd(self) -> float | None:
@@ -200,15 +205,17 @@ class Meter:
         plain, written = cost(usage), cost(replace(usage, cache_write_tokens=size))
         whole = None if plain is None or written is None else max(plain, written)
         warning = _warning(size, used, whole, daily)
+        files = media_tokens(messages)
+        guess = f", {files} of them a rough guess for images and PDFs" if files else ""
         lines = [
             f"turn: {self.turn or UNKNOWN}, started {_time(self.started)}",
             f"now: {_time(datetime.now(UTC))}",
             f"model: {self.key}",
             f"cost today: {_usd(today)} of {_usd(daily)} USD",
             f"cost of this turn: {_usd(self.used.known_usd)} USD",
-            f"messages: about {size} tokens",
-            f"cost of the messages in each call: {_usd(cached)} USD from the cache,"
-            f" {_usd(whole)} USD without it",
+            f"messages: about {size} tokens{guess}",
+            f"cost of the messages in each call: about {_usd(cached)} USD from the"
+            f" cache, {_usd(whole)} USD without it",
             f"context window: {window}",
             f"last call: {self._last(messages)}",
             *([f"warning: {warning}"] if warning else []),
@@ -228,8 +235,15 @@ class Meter:
             message = messages[index]
             if isinstance(message, ModelResponse) and message.usage.input_tokens:
                 known = message.usage.input_tokens
-                self.used.more = known - size_of(messages[:index])
+                before = messages[:index]
+                self.used.more = known - size_of(before)
+                self.used.more_files = media_tokens(before)
+                if not self.used.more_files:
+                    self.used.more_bare = self.used.more
                 break
+        else:
+            if media_tokens(messages) != self.used.more_files:
+                self.used.more = self.used.more_bare
         room = self.window - output if output < self.window else self.window
         return max(size + self.used.more, 0) * 100 // room
 

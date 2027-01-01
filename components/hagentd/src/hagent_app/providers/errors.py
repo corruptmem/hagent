@@ -72,7 +72,8 @@ class BudgetExceededError(ProviderError):
     whose budget refused (``meter.py``): the agent or an ancestor, the
     harness of the call (``harness:<kind>``, scope ``installation``).
     ``reserved`` is True when the call fits in the budget without the open
-    reservations of other calls: the refusal can end in a short time.
+    reservations of other calls: the refusal can end in a short time. ``never`` is True
+    when the call needs more than the whole budget of a day.
     """
 
     def __init__(
@@ -82,8 +83,10 @@ class BudgetExceededError(ProviderError):
         payer: str | None = None,
         *,
         reserved: bool = False,
+        never: bool = False,
     ) -> None:
         super().__init__(message)
+        self.never = never
         self.scope = scope
         self.payer = payer
         self.reserved = reserved

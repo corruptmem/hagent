@@ -26,8 +26,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from agent_cli.edit import BadContextError, parse
-from agent_cli.files import without_files
+from agent_cli.edit import BadContextError, parse, unmeasured
+from agent_cli.files import media_tokens, without_files
 from agent_cli.journal import log_cause
 from agent_cli.rooms import Mark
 
@@ -153,11 +153,19 @@ class History:
         except OSError:
             return ""
 
-    def told(self) -> None:
-        """The operator has the text of ``lost``."""
+    def told(self, text: str) -> None:
+        """The operator has ``text``. So what it has of ``lost`` goes, and a newer note
+        stays."""
+        lost = self.lost
+        rest = "\n\n".join(n for n in lost.split("\n\n") if n not in text)
+        if rest == lost:
+            return
         self._unwritten = ""
         with contextlib.suppress(OSError):
-            self._note.unlink(missing_ok=True)
+            if rest:
+                write_file(self._note, rest.encode())
+            else:
+                self._note.unlink(missing_ok=True)
 
     @property
     def path(self) -> Path:
@@ -261,8 +269,15 @@ class History:
 
 
 def saved_form(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
-    """``messages`` with no instructions and no file content."""
-    return [without_files(_plain(not_open(m))) for m in messages]
+    """``messages`` with no instructions and no file content. The usage of a response
+    after a file goes too: it counts the file, and the next call does not have it."""
+    found: list[ModelMessage] = []
+    gone = False
+    for message in messages:
+        plain = without_files(_plain(not_open(message)))
+        gone = gone or bool(media_tokens([message]))
+        found.append(unmeasured(plain) if gone else plain)
+    return found
 
 
 def _plain(message: ModelMessage) -> ModelMessage:
@@ -298,6 +313,12 @@ def without_reasoning(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
     ]
 
 
+def cut_off(messages: Sequence[ModelMessage]) -> bool:
+    """True when the last response stopped at the output limit."""
+    last = next((m for m in reversed(messages) if isinstance(m, ModelResponse)), None)
+    return last is not None and last.finish_reason == "length"
+
+
 def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMessage]:
     """The history after a failed run. It keeps the finished part and adds
     ``text`` as the answer, so the next turn knows what happened.
@@ -309,7 +330,7 @@ def after_failure(messages: Sequence[ModelMessage], text: str) -> list[ModelMess
     said: list[str] = []
     if kept and isinstance(last := kept[-1], ModelResponse):
         calls = any(isinstance(p, ToolCallPart) for p in last.parts)
-        if calls or last.state != "complete" or _only_reasoning(last):
+        if calls or cut_off(kept) or last.state != "complete" or _only_reasoning(last):
             kept.pop()
             said = [p.content for p in last.parts if isinstance(p, TextPart)]
     if not kept or not isinstance(kept[-1], ModelRequest):

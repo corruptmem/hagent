@@ -83,7 +83,8 @@ async def test_the_meter_has_each_value() -> None:
     assert 100 <= int(found["messages"].split()[1]) < 200
     size = int(found["messages"].split()[1])
     assert found["cost of the messages in each call"] == (
-        f"{size * 1e-7:.4f} USD from the cache, {size * 1.25e-6:.4f} USD without it"
+        f"about {size * 1e-7:.4f} USD from the cache,"
+        f" {size * 1.25e-6:.4f} USD without it"
     )
     assert found["context edit"] == "used"
     assert "warning" not in found

@@ -438,7 +438,7 @@ class MeteredModel(WrapperModel):
         """``settings`` with the smallest useful output, when the call failed because no
         day can pay it. The app reserves the whole output limit."""
         output = self._output(settings)
-        if above_budget(err) is None or (output or MOST_OUTPUT) <= LEAST_OUTPUT:
+        if not above_budget(err) or (output or MOST_OUTPUT) <= LEAST_OUTPUT:
             return None
         log.warning("a call above the budget of a day: once more with less output")
         less = AnthropicModelSettings(max_tokens=LEAST_OUTPUT)
