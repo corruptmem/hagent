@@ -253,6 +253,9 @@ export interface MachineMessageEntry extends EntryNotice, StopState {
   view?: ChatView;
   /** Agent messages. */
   state?: "draft" | "final" | "cut";
+  /** True for a remark: a text before more work of the same turn (design-machine
+   * 5.7.2). An older agent never sets it. */
+  interim?: boolean;
   /** The revision of the text of a draft. 0: the app has none in memory. */
   live?: number;
   /** The inbox item that the message answers. */

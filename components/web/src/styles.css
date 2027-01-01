@@ -4732,7 +4732,8 @@ td.col-name > .unread-badge {
 
 .machine-turn,
 .machine-message,
-.machine-steps {
+.machine-work,
+.machine-work-list {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -4748,7 +4749,8 @@ td.col-name > .unread-badge {
  * cap keeps a wide code block or table inside the column (TASK-251). */
 .machine-turn > *,
 .machine-message > *,
-.machine-steps > * {
+.machine-work > *,
+.machine-work-list > * {
   max-width: 100%;
 }
 
@@ -4820,24 +4822,79 @@ td.col-name > .unread-badge {
   font-size: 11px;
 }
 
-.machine-steps {
-  gap: 4px;
-  color: var(--hg-color-text-muted);
-  font-size: 12px;
+/* A remark of the agent: a text before more work (TASK-323). A draft that can still
+ * become one (`is-open`) has its colour, but the size of a message. */
+.machine-message .markdown {
+  transition: color var(--hg-duration) var(--hg-easing);
 }
 
-.machine-steps p {
-  margin: 0;
+.machine-message .markdown.is-open,
+.machine-message.machine-remark .markdown,
+.machine-work-list .machine-remark {
+  color: var(--hg-color-text-muted);
+}
+
+.machine-message.machine-remark,
+.machine-work-list .machine-remark {
+  line-height: 1.5;
   overflow-wrap: anywhere;
+  font-size: var(--hg-font-size-s);
+}
+
+/* The work of a turn that ended, behind one line (TASK-323). */
+.machine-work,
+.machine-work-list {
+  gap: 6px;
+}
+
+button.machine-work-line {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-s);
+  font-weight: inherit;
+  text-align: left;
+}
+
+button.machine-work-line:hover {
+  background: none;
+  color: var(--hg-color-text);
+}
+
+button.machine-work-line .icon {
+  flex: none;
+  transition: rotate var(--hg-duration-fast) var(--hg-easing);
+}
+
+button.machine-work-line[aria-expanded="true"] .icon {
+  rotate: 90deg;
+}
+
+.machine-work-list {
+  margin-left: 5px;
+  padding-left: 11px;
+  border-left: 1px solid var(--hg-color-border);
+  animation: hg-reveal var(--hg-duration-fast) var(--hg-easing) backwards;
 }
 
 /* A step line with its trace link (TASK-210.41). The link shows on hover
  * and on focus, and always on a touch screen. */
-.machine-steps p.machine-step {
+p.machine-step {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 20px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hg-color-text-muted);
+  font-size: 12px;
 }
 
 button.ghost.machine-step-trace {
@@ -5066,7 +5123,7 @@ button.machine-meta:hover {
   text-decoration: underline;
 }
 
-/* The details of a row: time, cost, trace links, "earlier steps"
+/* The details of a row: time, cost, trace links
  * (TASK-263). They show on hover and on keyboard focus. A touch screen has no
  * hover: a tap gives the row the focus. A hidden control takes no click. */
 .machine-row {
@@ -8595,6 +8652,7 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
 
   button.pinned-label::after,
   button.machine-meta::after,
+  button.machine-work-line::after,
   button.ghost.machine-step-trace::after {
     position: absolute;
     top: 50%;

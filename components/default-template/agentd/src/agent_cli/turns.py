@@ -952,6 +952,7 @@ class Turns:
         item, record = turn.item, turn.record
         prompt_id = f"{self._session.name}:{record.folder.name}"
         speaks = ending.speaks
+        answer.settle()
         result = record.sent = Delivery(
             prompt_id if item.kind == PROMPT else item.id,
             (answer.place if speaks else None) or NOWHERE,

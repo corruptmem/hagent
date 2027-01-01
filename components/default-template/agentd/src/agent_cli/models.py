@@ -562,6 +562,9 @@ def build_model(key: str, settings: Settings, http: httpx2.AsyncClient) -> Model
         return OpenAIResponsesModel(
             _plain(key, OPENAI),
             provider=provider,
+            # Pydantic AI sends a label (``phase``) back only to models that it knows.
+            # A text has one only when the API gave it, so the API takes it.
+            profile=OpenAIModelProfile(openai_supports_phase=True),
             # The history in the machine is the only copy of the chat.
             settings=OpenAIResponsesModelSettings(openai_store=False),
         )

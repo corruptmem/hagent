@@ -31,14 +31,8 @@ export type Block =
       last: boolean;
     };
 
-/** The steps that follow one another are one group. */
-export type TurnPart =
-  | { type: "steps"; key: string; steps: MachineStepEntry[] }
-  | {
-      type: "entry";
-      key: string;
-      entry: MachineMessageEntry | MachineRequestEntry;
-    };
+/** An entry that is only work: a step, or a remark of the agent. */
+export type WorkEntry = MachineStepEntry | MachineMessageEntry;
 
 export function entryKey(entry: MachineEntry): string {
   return entry.type === "divider" ? `divider:${entry.item_id}` : entry.id;
@@ -144,18 +138,86 @@ export function blocksOf(
   return out;
 }
 
-export function partsOf(entries: TurnEntry[]): TurnPart[] {
-  const out: TurnPart[] = [];
-  for (const entry of entries) {
-    if (entry.type !== "step") {
-      out.push({ type: "entry", key: entry.id, entry });
-      continue;
-    }
-    const open = out.at(-1);
-    if (open?.type === "steps") open.steps.push(entry);
-    else out.push({ type: "steps", key: entry.id, steps: [entry] });
+/** True for a remark: a text that the agent wrote before more work. A text that
+ * carries more than words is a message, also with the mark. */
+export function isRemark(entry: MachineEntry): boolean {
+  return (
+    entry.type === "message" &&
+    entry.role === "agent" &&
+    entry.interim === true &&
+    entry.state === "final" &&
+    !entry.pin &&
+    (entry.notice ?? "none") === "none" &&
+    !entry.attachments?.length &&
+    !entry.panel &&
+    !entry.view
+  );
+}
+
+function isWork(entry: TurnEntry): entry is WorkEntry {
+  return entry.type === "step" || isRemark(entry);
+}
+
+/** What a row of a turn shows (TASK-323). */
+export interface TurnView {
+  /** The entries outside the fold, in their order. */
+  shown: TurnEntry[];
+  /** The remarks and the steps in the fold. Empty while the turn runs. */
+  work: WorkEntry[];
+  /** The place of the fold in `shown`: where the work started. */
+  at: number;
+  /** The time of the whole turn in ms. Null: nobody knows it, or the turn goes on
+   * in a later row. */
+  took: number | null;
+}
+
+/**
+ * While the turn runs, a row shows its messages, the newest remark and the step that
+ * runs now. After the turn, all its remarks and steps are in one fold. A message never
+ * gets into the fold.
+ */
+export function turnView(block: Extract<Block, { type: "turn" }>): TurnView {
+  const { entries, turn, last } = block;
+  // The answer ends the work, also before the agent ended the item.
+  const answer = entries.find(
+    (e) =>
+      e.type === "message" &&
+      e.state !== "draft" &&
+      e.in_reply_to &&
+      e.in_reply_to === turn?.item_id,
+  );
+  const end =
+    turn?.ended_at ?? (answer?.type === "message" ? answer.created_at : null);
+  const runs = last && Boolean(turn?.item_id && turn.started_at) && !end;
+  if (runs) {
+    // A text that the agent writes now takes the place of the earlier work.
+    const text = entries.findLastIndex(
+      (e) => isRemark(e) || (e.type === "message" && e.state === "draft"),
+    );
+    const step = entries.findLastIndex((e) => e.type === "step");
+    return {
+      shown: entries.filter(
+        (e, i) => !isWork(e) || i === text || (i === step && step > text),
+      ),
+      work: [],
+      at: 0,
+      took: null,
+    };
   }
-  return out;
+  const took =
+    last && turn?.started_at && end
+      ? Date.parse(end) - Date.parse(turn.started_at)
+      : NaN;
+  const shown: TurnEntry[] = entries.filter((e) => !isWork(e));
+  // An answer that started before the work still ends the turn.
+  const ends = answer ? shown.indexOf(answer) : -1;
+  const first = Math.max(0, entries.findIndex(isWork));
+  return {
+    shown,
+    work: entries.filter(isWork),
+    at: ends < 0 ? first : Math.min(first, ends),
+    took: Number.isNaN(took) ? null : Math.max(0, took),
+  };
 }
 
 /** True for an inbox other than `default`. An older app sends no name. */
@@ -212,13 +274,12 @@ export function activityOf(
         : entry.item_state === "queued"
           ? "waiting"
           : null;
-    // A draft shows its own mark.
-    if (entry.type === "message" && entry.state === "draft") return null;
     const turn = entry.turn;
     // The answer ends the work, also before the agent ended the item. Else the line
     // "Working" comes back below it for a moment (TASK-310).
     if (
       entry.type === "message" &&
+      entry.state !== "draft" &&
       entry.in_reply_to &&
       entry.in_reply_to === turn?.item_id
     )

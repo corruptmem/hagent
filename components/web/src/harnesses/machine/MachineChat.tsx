@@ -63,6 +63,7 @@ import { LINE_TEXT, type LineState } from "./workingText";
 import {
   blocksOf,
   entryKey,
+  isRemark,
   progressOf,
   runningItem,
   useMachinePages,
@@ -433,8 +434,8 @@ function Conversation({
       : disabled && progress.state
         ? "waiting"
         : progress.state;
-  // A draft has its own mark and no line. The turn still runs, so a screen
-  // reader does not hear "Working" again after it.
+  // The line goes a moment before the end of the item. The turn still runs, so a
+  // screen reader does not hear "Working" again.
   const heard = line ?? (running && !problems.isPending ? "working" : null);
   // The sends of this agent on their way, also of a chat that closed since.
   const flying = useIsMutating({ mutationKey: ["machine-chat-send", agentId] });
@@ -543,7 +544,7 @@ function Conversation({
             </div>
           ) : null}
           <FollowContext value={follow}>
-            {blocksOf(entries, rowKeys).map((block) => (
+            {blocksOf(entries, rowKeys).map((block, i) => (
               // A tap gives the row the focus, and the row shows its details.
               <div
                 key={block.key}
@@ -551,7 +552,11 @@ function Conversation({
                 className="machine-row"
                 tabIndex={-1}
               >
-                <ChatBlock agentId={agentId} block={block} />
+                <ChatBlock
+                  agentId={agentId}
+                  block={block}
+                  cut={i === 0 && pages.hasNextPage}
+                />
               </div>
             ))}
           </FollowContext>
@@ -672,12 +677,16 @@ function Conversation({
 }
 
 /**
- * The number of messages after the entry `seenKey`. A step, a request and a
- * wake line do not count, and more draft text is not a new message.
+ * The number of messages after the entry `seenKey`. A step, a remark, a request and a
+ * wake line do not count. A draft does not count either: it can become a remark.
  */
 function unseenMessages(entries: MachineEntry[], seenKey: string): number {
   const seen = entries.findIndex((entry) => entryKey(entry) === seenKey);
   if (seen < 0) return 0;
-  return entries.slice(seen + 1).filter((entry) => entry.type === "message")
-    .length;
+  return entries
+    .slice(seen + 1)
+    .filter(
+      (entry) =>
+        entry.type === "message" && entry.state !== "draft" && !isRemark(entry),
+    ).length;
 }

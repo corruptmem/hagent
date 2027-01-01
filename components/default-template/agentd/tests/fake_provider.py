@@ -187,6 +187,10 @@ class Provider:
                 case kind:
                     assert kind in (None, "message")
                     assert item["role"] in {"user", "assistant", "system", "developer"}
+                    own = re.search(r"Done (\d+)", str(item["content"]))
+                    if own and self.seen[int(own[1]) - 1][0] == RESPONSES:
+                        # OpenAI wants the label of its own text back.
+                        assert item["phase"] == "final_answer"
         assert not calls
         done = items[-1].get("type") == "function_call_output"
         output: list[dict[str, Any]] = [
@@ -205,6 +209,7 @@ class Provider:
                     "type": "message",
                     "role": "assistant",
                     "status": "completed",
+                    "phase": "final_answer",
                     "content": [text],
                 }
             )

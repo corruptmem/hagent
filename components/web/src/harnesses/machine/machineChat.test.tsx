@@ -116,6 +116,7 @@ describe("the chat of a machine agent (TASK-210.16)", () => {
     const list = await screen.findByRole("list", { name: "Chat history" });
     expect(await within(list).findByText("Is the hall damp?")).toBeVisible();
     expect(within(list).getByText("Depth: Deep")).toBeVisible();
+    await userEvent.click(within(list).getByRole("button", { name: "1 step" }));
     expect(within(list).getByText("Read 3 sensors")).toBeVisible();
     expect(within(list).getByText("Checking the hall")).toBeVisible();
     expect(within(list).getByText("Writing")).toBeVisible();
