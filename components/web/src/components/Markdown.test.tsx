@@ -19,13 +19,25 @@ function md(text: string): HTMLElement {
 describe("Markdown", () => {
   it("never renders raw HTML", () => {
     const root = md(
-      '<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n<a href="javascript:alert(1)">x</a>',
+      '<script>alert(1)</script>\n\n<img src=x onerror="alert(1)">\n\n<a href="javascript:alert(1)">x</a>\n\n' +
+        '<details ontoggle="alert(1)">\n<summary>Raw</summary>\n</details>\n\n' +
+        '<details>\n<summary onclick="alert(1)">Raw label</summary>\n\n<img src=x>\n\n' +
+        '```jinja\n</details>\n{{ "<script>" }}\n```\n</details>',
     );
     expect(root.querySelector("script")).toBeNull();
     expect(root.querySelector("img")).toBeNull();
     expect(root.querySelector("a")).toBeNull();
     expect(root).toHaveTextContent("<script>alert(1)</script>");
     expect(root).toHaveTextContent('<img src=x onerror="alert(1)">');
+    expect(root.querySelectorAll("details")).toHaveLength(1);
+    expect(root.querySelector("details")?.attributes).toHaveLength(1);
+    expect(root.querySelector("summary")).toHaveTextContent("Details");
+    expect(root.querySelector("details")).toHaveTextContent(
+      '<summary onclick="alert(1)">Raw label</summary>',
+    );
+    expect(root.querySelector("pre code")?.textContent).toBe(
+      '</details>\n{{ "<script>" }}',
+    );
   });
 
   it("links only http, https and mailto addresses", () => {
@@ -134,6 +146,13 @@ describe("Markdown hardening", () => {
     const list = md(lines);
     expect(list.querySelectorAll("ul").length).toBeLessThanOrEqual(MAX_DEPTH);
     expect(list).toHaveTextContent(`level ${String(MAX_DEPTH + 4)}`);
+    const nested = md(
+      "<details>\n<summary>Fold</summary>\n\n".repeat(MAX_DEPTH - 1) +
+        "> deep **x**\n" +
+        "</details>\n".repeat(MAX_DEPTH - 1),
+    );
+    expect(nested.querySelectorAll("details")).toHaveLength(MAX_DEPTH - 1);
+    expect(nested.querySelector(".md-plain")).toHaveTextContent("deep **x**");
   });
 
   it("shows the text as plain text when the render fails", () => {

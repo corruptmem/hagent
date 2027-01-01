@@ -2081,7 +2081,8 @@ summary:hover {
 .markdown ul,
 .markdown ol,
 .markdown blockquote,
-.markdown .md-code,
+.markdown .md-code-block,
+.markdown .md-details,
 .markdown .md-table {
   margin: 0 0 var(--hg-space-2);
 }
@@ -2105,13 +2106,175 @@ summary:hover {
   background: var(--hg-color-surface-sunken);
 }
 
-.markdown .md-code {
+.markdown code {
+  font-variant-ligatures: none;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+
+.markdown .md-code-block {
+  min-width: 0;
   max-width: 100%;
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-s);
+  background: var(--hg-color-surface-code);
+  color: var(--hg-color-text);
+}
+
+.md-code-bar {
+  --md-code-control-size: 28px;
+  display: flex;
+  gap: var(--hg-space-2);
+  align-items: center;
+  justify-content: space-between;
+  height: var(--md-code-control-size);
+  padding-inline: var(--hg-space-2);
+  border-bottom: 1px solid var(--hg-color-border);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+}
+
+.md-code-bar .md-code-copy {
+  position: relative;
+  z-index: 1;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: var(--md-code-control-size);
+  height: var(--md-code-control-size);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--hg-color-text-muted);
+}
+
+.md-code-bar .md-code-copy:hover {
+  background: var(--hg-color-hover);
+  color: var(--hg-color-text);
+}
+
+/* The control looks 28 px high and has a 44 px hit area. */
+.md-code-copy::after {
+  position: absolute;
+  inset: calc(-1 * var(--hg-space-2));
+  content: "";
+}
+
+.markdown .md-code {
+  margin: 0;
   padding: var(--hg-space-2);
   overflow-x: auto;
   border-radius: var(--hg-radius-s);
-  background: var(--hg-color-surface-sunken);
   white-space: pre;
+}
+
+.md-copy-buffer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  font-size: var(--hg-font-size-l);
+}
+
+.md-code-comment {
+  color: var(--hg-color-text-muted);
+}
+.md-code-literal {
+  color: var(--hg-color-success-text);
+}
+.md-code-keyword {
+  color: var(--hg-color-primary-text);
+}
+.md-code-name {
+  color: var(--hg-color-info-text);
+}
+.md-code-template {
+  color: var(--hg-color-accent-text);
+}
+
+.md-diff {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+}
+
+.md-diff-add,
+.md-diff-del,
+.md-diff-hunk {
+  display: inline-block;
+  min-width: 100%;
+}
+
+.md-diff-add {
+  background: var(--hg-color-diff-add);
+  color: var(--hg-color-success-text);
+}
+
+.md-diff-del {
+  background: var(--hg-color-diff-del);
+  color: var(--hg-color-error-text);
+}
+
+.md-diff-hunk {
+  background: var(--hg-color-diff-hunk);
+  color: var(--hg-color-primary-text);
+}
+
+.markdown ul:has(> .md-task) {
+  padding-inline-start: 0;
+}
+
+.markdown ul:has(> .md-task) > li:not(.md-task) {
+  margin-inline-start: var(--hg-space-5);
+}
+
+.md-task {
+  position: relative;
+  padding-inline-start: calc(14px + var(--hg-space-2));
+  list-style-type: none;
+}
+
+.md-task > input[type="checkbox"] {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: calc((1lh - 14px) / 2);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  /* The disabled box follows the text, including at phone widths. */
+  font-size: inherit !important;
+  opacity: 1;
+}
+
+@media (max-width: 720px) {
+  .machine-message:has(.md-code-block),
+  .machine-message > .markdown:has(.md-code-block) {
+    align-self: stretch;
+  }
+}
+
+.md-details {
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border: 1px solid var(--hg-color-border);
+  border-radius: var(--hg-radius-s);
+}
+
+.md-details > summary {
+  cursor: pointer;
+}
+
+.md-details[open] > summary {
+  margin-bottom: var(--hg-space-2);
+}
+
+.md-details > :last-child:not(summary) {
+  margin-bottom: 0;
 }
 
 .markdown .md-plain {

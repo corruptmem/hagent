@@ -6,7 +6,15 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { FENCE, safeUrl } from "./markdownText";
+import {
+  closesFence,
+  DETAILS_OPEN,
+  detailsPairs,
+  FENCE,
+  safeUrl,
+  SUMMARY,
+} from "./markdownText";
+import { MarkdownCode } from "./MarkdownCode";
 import { COMMAND_WORD, MarkdownCommands } from "./markdownCommands";
 import { MathTeX } from "./math/MathTeX";
 import { MAX_TEX } from "./math/limits";
@@ -18,7 +26,8 @@ import { MAX_TEX } from "./math/limits";
  * It turns a subset of Markdown into React elements: paragraphs, line
  * breaks, headings, lists, block quotes, code blocks, tables, rules,
  * emphasis, inline code, links and TeX maths. It writes no HTML from the
- * text: React escapes each text, so raw HTML in a reply shows as text. A
+ * text: React escapes each text. Only literal details and summary
+ * markers make native foldouts. A
  * link opens only an `http:`, `https:` or `mailto:` address. Any other
  * link shows its text only.
  *
@@ -37,7 +46,7 @@ import { MAX_TEX } from "./math/limits";
  * a bound: each inline token has a length limit and stays on one line,
  * a TeX expression longer than `MAX_TEX` and each expression after the
  * first `MAX_MATHS` show as their source,
- * block quotes and lists nest at most `MAX_DEPTH` levels, and a text
+ * block quotes, lists and foldouts share `MAX_DEPTH`, and a text
  * longer than `MAX_MARKDOWN` shows as plain text. A table that exceeds
  * the remaining cell budget shows as plain text. The parse runs once
  * for each text. A render error shows the text as plain text.
@@ -193,7 +202,7 @@ export class MarkdownBoundary extends Component<
   }
 }
 
-/** The deepest nesting of block quotes and lists that is formatted. */
+/** The deepest nesting of block quotes, lists and foldouts. */
 export const MAX_DEPTH = 10;
 /** A longer text (64 KiB) shows as plain text. */
 export const MAX_MARKDOWN = 64 * 1024;
@@ -209,6 +218,7 @@ const QUOTE = /^ {0,3}>[ \t]?/;
 // content so that long runs of spaces do not make the patterns backtrack.
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;
 const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/s;
+const TASK = /^\[([ xX])\](?:[ \t]+|$)/;
 
 /** The text of a heading without its closing "#" marks. */
 function headingText(raw: string): string {
@@ -261,6 +271,7 @@ function startsBlock(lines: string[], i: number): boolean {
   const line = lines[i] ?? "";
   return (
     FENCE.test(line) ||
+    DETAILS_OPEN.test(line) ||
     mathBlock(lines, i) !== null ||
     HEADING.test(line) ||
     isRule(line) ||
@@ -341,6 +352,7 @@ function blocks(
   tableBudget: TableBudget,
 ): ReactNode[] {
   const out: ReactNode[] = [];
+  let details: Map<number, number> | undefined;
   let i = 0;
   while (i < lines.length) {
     const line = lines[i] ?? "";
@@ -366,27 +378,53 @@ function blocks(
       const lang = line.slice(line.indexOf(mark) + mark.length).trim();
       const body: string[] = [];
       i += 1;
-      while (i < lines.length) {
-        const l = lines[i] ?? "";
-        const close = FENCE.exec(l);
-        if (
-          close?.[1] &&
-          close[1][0] === mark[0] &&
-          close[1].length >= mark.length &&
-          l.trim() === close[1]
-        ) {
-          i += 1;
-          break;
-        }
-        body.push(l);
+      while (i < lines.length && !closesFence(lines[i] ?? "", mark)) {
+        body.push(lines[i] ?? "");
         i += 1;
       }
+      const closed = i < lines.length;
       out.push(
-        <pre key={key} className="md-code">
-          <code data-lang={lang || undefined}>{body.join("\n")}</code>
-        </pre>,
+        <MarkdownCode
+          key={key}
+          text={body.join("\n")}
+          lang={lang}
+          closed={closed}
+        />,
       );
+      if (closed) i += 1;
       continue;
+    }
+    const foldout = DETAILS_OPEN.exec(line);
+    if (foldout) {
+      details ??= detailsPairs(lines);
+      const end = details.get(i);
+      if (end !== undefined) {
+        if (depth + 1 >= MAX_DEPTH) {
+          out.push(
+            <PlainText key={key} text={lines.slice(i, end + 1).join("\n")} />,
+          );
+        } else {
+          let from = i + 1;
+          while (from < end && isBlank(lines[from] ?? "")) from += 1;
+          const summary =
+            foldout[1] === undefined ? SUMMARY.exec(lines[from] ?? "") : null;
+          if (summary) from += 1;
+          const title = (foldout[1] ?? summary?.[1])?.trim() || "Details";
+          out.push(
+            <details key={key} className="md-details">
+              <summary>{inline(title, `${key}s`, true)}</summary>
+              {blocks(
+                lines.slice(from, end),
+                `${key}d`,
+                depth + 1,
+                tableBudget,
+              )}
+            </details>,
+          );
+        }
+        i = end + 1;
+        continue;
+      }
     }
     const heading = HEADING.exec(line);
     if (heading) {
@@ -515,6 +553,9 @@ function list(
   }
   const children = items.map((body, n) => {
     const itemKey = `${key}i${String(n)}`;
+    const task =
+      ordered || depth + 1 >= MAX_DEPTH ? null : TASK.exec(body[0] ?? "");
+    if (task) body[0] = (body[0] ?? "").slice(task[0].length);
     const content =
       depth + 1 < MAX_DEPTH
         ? blocks(body, itemKey, depth + 1, tableBudget)
@@ -529,7 +570,19 @@ function list(
             node
           ),
         );
-    return <li key={itemKey}>{shown}</li>;
+    return (
+      <li key={itemKey} className={task ? "md-task" : undefined}>
+        {task && (
+          <input
+            type="checkbox"
+            checked={task[1] !== " "}
+            disabled
+            aria-label="Task"
+          />
+        )}
+        {shown}
+      </li>
+    );
   });
   const node = ordered ? (
     <ol key={key} start={startAt === 1 ? undefined : startAt}>
