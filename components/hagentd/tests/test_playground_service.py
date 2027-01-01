@@ -8,7 +8,6 @@ the place of systemctl, tailscale and docker, so no test changes this computer.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +23,7 @@ service = load("service")
 HOST = "box.example.ts.net"
 NAME = "hagent-playground-service"
 KEY = "sk-canary-of-the-service-test"
+PLAY_FILE = "components/playground/play.py"
 MODELS = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna")
 PLAY = """\
 import json, os, pathlib, sys
@@ -33,7 +33,10 @@ if "--help" in sys.argv:
 seen = {{k: v for k, v in os.environ.items() if k.startswith(("HAGENT_", "COMPOSE_"))}}
 with open({log!r}, "a") as log:
     log.write(json.dumps([" ".join(sys.argv[1:]), {text!r}, seen]) + "\\n")
-sys.exit([{text!r}, sys.argv[-1]] in [["no build", "build"], ["older", "check"]])
+faults = pathlib.Path({log!r}).with_name("faults")
+bad = faults.read_text().split() if faults.exists() else []
+known = [["no build", "build"], ["older", "check"]]
+sys.exit([{text!r}, sys.argv[-1]] in known or sys.argv[-1] in bad)
 """
 FAKE = """\
 #!{python}
@@ -69,7 +72,7 @@ elif name == "loginctl":
 elif name == "systemctl" and "restart" in args:
     unit = (home / "config/systemd/user" / args[-1]).read_text()
     version = next(w for w in unit.split('"') if "/versions/" in w)
-    sys.exit("'no start'" in pathlib.Path(version).read_text())
+    sys.exit("'no start'" in pathlib.Path(version).with_name("play.py").read_text())
 elif name == "systemctl" and "show" in args:
     print("the model of this start")
 elif name == "systemctl" and "is-active" in args:
@@ -278,6 +281,77 @@ def test_an_update_keeps_the_data_or_changes_nothing(
     assert steps == []
 
 
+def test_work_that_something_stopped_comes_to_an_end(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-308: a power cut, a full disk or a fault of Incus in an update or a removal.
+    No version starts with half of the data, and nothing stays after a removal."""
+    faults = computer.home / "faults"
+    started: list[str] = []
+    monkeypatch.setattr(
+        service.os, "execve", lambda _, command, __: started.append(command[1])
+    )
+
+    def steps(*args: str) -> tuple[str, list[str]]:
+        computer.log.write_text("")
+        problem = str(order(monkeypatch, *args) or "")
+        lines = map(json.loads, computer.log.read_text().splitlines())
+        return problem, [step for step, *_ in lines]
+
+    def restarts() -> int:
+        return len([c for c in computer.calls("systemctl") if "restart" in c])
+
+    assert order(monkeypatch, "install") is None
+    first, other = computer.first, computer.branch("other", "other")
+    computer.branch("bad", "no start")
+    change = computer.home / f"data/{NAME}/change.json"
+
+    # The copy fails: the old version, which has its data, starts again.
+    faults.write_text("save")
+    before = restarts()
+    problem, _ = steps("update", "other")
+    assert "The old version is active" in problem
+    assert restarts() == before + 1
+    assert f"/versions/{first}/" in computer.unit
+    assert not change.exists()
+    # The same version needs no copy, and it starts again with new settings.
+    assert steps("update") == ("", ["build", "data check"])
+
+    # The restore fails too: each start tries it again before a version runs.
+    faults.write_text("restore")
+    problem, _ = steps("update", "bad")
+    assert "not back yet" in problem
+    assert "data restore" in steps("serve")[1]
+    assert started == []
+    faults.write_text("")
+    assert steps("serve") == ("", ["data restore"])
+    assert started == [str(computer.home / f"data/{NAME}/versions/{first}/{PLAY_FILE}")]
+    assert f"/versions/{first}/" in computer.unit
+    assert steps("serve") == ("", [])
+
+    # The update is gone before the restore. The next one first takes it back.
+    def gone(*_: object) -> None:
+        raise SystemExit(9)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.Service, "wait_for_answer", gone)
+        steps("update", "other")
+    assert f"/versions/{other}/" in computer.unit
+    assert json.loads(change.read_text())["phase"] == service.START
+    _, done = steps("update", "other")
+    assert done == ["data restore", "build", "data check", "data save", "data forget"]
+    assert not change.exists()
+
+    # A removal that failed: the next one does the same work, and no version starts.
+    faults.write_text("stop")
+    assert "failed" in steps("remove")[0]
+    assert "run remove again" in steps("serve")[0]
+    assert "run remove again" in steps("update")[0]
+    faults.write_text("")
+    assert steps("remove") == ("", ["stop"])
+    assert not (computer.home / f"data/{NAME}").exists()
+
+
 def test_the_service_only_names_the_file_with_the_keys(
     computer: Computer,
     monkeypatch: pytest.MonkeyPatch,
@@ -289,12 +363,15 @@ def test_the_service_only_names_the_file_with_the_keys(
     file.chmod(0)
     order(monkeypatch, "install")
     assert KEY not in computer.unit
-    assert f'Environment="{play.KEY_FILE}={file}"' in computer.unit
-    (unset,) = re.findall("^UnsetEnvironment=(.*)$", computer.unit, re.MULTILINE)
-    assert set(unset.split()) == {*play.KEYS, "HAGENT_AGENT_DIR"}
-    # The build gets the settings of the service and not the ones of the person.
+    # The build and the start get the settings of the service and not the ones of the
+    # person.
     ((name, _, env),) = map(json.loads, computer.log.read_text().splitlines())
     assert name == "build"
+    starts: list[dict[str, str]] = []
+    monkeypatch.setattr(service.os, "execve", lambda *args: starts.append(args[2]))
+    order(monkeypatch, "serve")
+    given = ("HAGENT_", "COMPOSE_")
+    assert env == {k: v for k, v in starts[0].items() if k.startswith(given)}
     assert env == {
         "HAGENT_PLAYGROUND_HOST": HOST,
         "HAGENT_PLAYGROUND_SUDO": "0",
@@ -305,6 +382,7 @@ def test_the_service_only_names_the_file_with_the_keys(
         "HAGENT_PLAYGROUND_CALLS_PORT": "8502",
         "HAGENT_PLAYGROUND_PAGE_PORT": "8510",
         play.KEY_FILE: str(file),
+        play.CHANGE: str(computer.home / f"data/{NAME}/change.json"),
         play.MODELS: " ".join(MODELS),
     }
     assert order(monkeypatch, "remove") is None

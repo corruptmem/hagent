@@ -48,6 +48,8 @@ MODELS = "HAGENT_PLAYGROUND_MODELS"
 MODEL = re.compile(r"(openai|anthropic|openrouter)/[A-Za-z0-9][A-Za-z0-9._:/-]*")
 KEY_LINE = re.compile(r"(\w+)=([\"']?)([^\s\"']+)\2")
 SUDO = "HAGENT_PLAYGROUND_SUDO"
+# The file with the open work of an update (service.py).
+CHANGE = "HAGENT_PLAYGROUND_CHANGE"
 HOST = "HAGENT_PLAYGROUND_HOST"
 HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 PAGE_PORTS = 8
@@ -355,6 +357,9 @@ class Playground:
 
     def data(self, order: str) -> None:
         """``save``, ``restore`` or ``forget`` the copy of the data (data.sh)."""
+        if order != "forget":
+            # After a ``kill -9`` or a power cut, containers can still write.
+            replace(self, keep=True).down()
         self.compose("run", "--rm", "--no-deps", "-T", "copy", order, quiet=True)
 
 
@@ -515,6 +520,9 @@ def play(playground: Playground, *, service: bool = False) -> None:
         print("Starting.", flush=True)
         since = time.time()
         playground.up()
+        if service and (change := os.environ.get(CHANGE)):
+            # From now on the data of this version count, also when the update is gone.
+            Path(change).unlink(missing_ok=True)
         print(
             f"\nThe playground is ready after {time.monotonic() - started:.0f} s:"
             f" {playground.address(playground.port)}\n\n"

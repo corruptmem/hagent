@@ -86,7 +86,8 @@ mise run playground:service remove
 When Docker, Incus and Tailscale need sudo, set `HAGENT_PLAYGROUND_SUDO=1` for `install`.
 The service then needs sudo with no password. `install` writes the settings to
 `~/.config/hagent-playground-service.json`: the name of the computer, the first port, the
-use of sudo and the models. A change of this file applies with the next `update`.
+use of sudo and the models. A change of this file applies at the next start, so run
+`update`.
 
 - **The data stay.** The service behaves as a real installation. The agents with their
   machines, the chats, the settings and Home Assistant stay after an update, a restart of
@@ -97,6 +98,11 @@ use of sudo and the models. A change of this file applies with the next `update`
   as at a real update. When the new version does not start, the old one starts again with
   the copy. So it loses nothing from before the update. The machines are not in the copy.
   The command ends when the UI answers, and it prints the commit and the addresses.
+- **An update that something stops**, for example a power cut. `service.py` writes each
+  step in the file `change.json` of the service before it does the step. Each start reads
+  this file first. When the new version was not ready yet, the start puts the copy back
+  and runs the old version. When this fails, for example because the disk is full,
+  systemd tries it again each ten seconds. No version starts with half of the data.
 - **A branch with an older database** cannot use the data. A database cannot go back.
   The update says so before it stops the old version, and it changes nothing.
 - **An empty service:** `mise run playground:service update --fresh feat/x`. This deletes
@@ -120,7 +126,7 @@ use of sudo and the models. A change of this file applies with the next `update`
 - **`remove`** deletes the containers, the machines, all data, the images, the source
   copies, the unit, the settings and the Tailscale rules of the service. The image of HA
   and the build cache of Docker stay, because others can use them. The file with your keys
-  stays too.
+  stays too. When `remove` fails, run it again: it goes on with the work that is left.
 
 **Who can use it.** Each device that can connect to these ports of the computer has full
 control of this playground. It can also run commands in the machines. Read "The border of
@@ -175,14 +181,15 @@ start, so run `update`. `status` shows the models of this start.
 - **No quick check of a room.** The default agent looks for a small model with the
   provider of its chat model. The default list has none, so the chat model reads each
   message of a room.
-- **The keys** are in no unit file, log, page or machine. The unit names only the path of
-  the file. The app gets the keys in its environment, so a user of this computer who
+- **The keys** are in no unit file, log, page or machine. The service knows only the path
+  of the file. The app gets the keys in its environment, so a user of this computer who
   controls Docker can read them. **One limit:** the app sends a stream of a provider on as
   it is. A provider that repeats the key in a stream shows it to the machine. So use keys
   with a credit limit.
 
-`service.py` makes a systemd user unit. The unit runs `play.py serve`: a start with the
-built images that ends when a container ends. Then systemd starts it again after ten
+`service.py` makes a systemd user unit. The unit runs `service.py serve`. This ends the
+work of an update that something stopped, and then it becomes `play.py serve`: a start
+with the built images that ends when a container ends. Then systemd starts it again after ten
 seconds. The files of a version are in
 `~/.local/share/hagent-playground-service/versions/<commit>`.
 For each port there is one rule of Tailscale:
