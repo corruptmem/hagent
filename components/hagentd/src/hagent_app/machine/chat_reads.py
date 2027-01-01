@@ -8,8 +8,8 @@ Terms:
 - **Reader**: the HA user who signed in, or ``ALL`` for all people while the
   login is off. So two devices of one person show the same count.
 
-A text message of the agent and the card of a harness request count. A step
-and a message of the operator do not count.
+A text message of the agent and the card of a harness request count. A step, an
+interim message and a message of the operator do not count.
 
 A reader has one position in each chat. A chat with no position of the reader
 uses the position at which the reader first asked: a new person does not start
@@ -32,13 +32,13 @@ def message_ended(
     conn: sqlite3.Connection, agent_id: str, ident: str, now: str
 ) -> None:
     """Give a message its position, in the transaction of the caller. Do
-    nothing for a draft, a step and a message with no text."""
+    nothing for a draft, a step, an interim message and a message with no text."""
     conn.execute(
         "INSERT OR IGNORE INTO machine_chat_order (agent_id, message_id, at)"
         " SELECT m.agent_id, m.id, ? FROM machine_messages m"
         " JOIN code_chat_posts p ON p.id = m.id"
         " WHERE m.id = ? AND m.agent_id = ? AND m.kind = 'text'"
-        " AND m.state != 'draft' AND p.text != ''",
+        " AND m.state != 'draft' AND m.interim = 0 AND p.text != ''",
         (now, ident, agent_id),
     )
 

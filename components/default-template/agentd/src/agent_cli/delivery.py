@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from agent_cli.history import read_json, write_file
 
@@ -44,6 +44,15 @@ DELIVERED = "delivered"
 _PLAIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
+class Remark(TypedDict):
+    """A text before a tool call, on its way to the chat. ``key`` is the one of its
+    post, and ``draft`` the ID of its draft or empty."""
+
+    text: str
+    key: str
+    draft: str
+
+
 @dataclass(slots=True)
 class Delivery:
     """One result. ``place`` is as the option ``--default-reply`` names it, a room
@@ -51,7 +60,9 @@ class Delivery:
     item decides.
     ``item`` is empty for a prompt. ``file`` has the whole text of a long reply.
     ``count`` tells how many triggers, events or messages the app had merged into the
-    item: with more of them, the item has new work."""
+    item: with more of them, the item has new work. ``said`` has the texts of the turn
+    that are messages of their own, and ``before`` the ones of them that nobody saw
+    arrive."""
 
     id: str
     place: str | None
@@ -64,6 +75,13 @@ class Delivery:
     usage: dict[str, Any] = field(default_factory=dict)
     file: str = ""
     count: int = 0
+    said: str = ""
+    before: list[Remark] = field(default_factory=list)
+
+    @property
+    def whole(self) -> str:
+        """All that the model wrote in the turn."""
+        return "\n\n".join(t for t in (self.said, self.text) if t)
 
     @property
     def key(self) -> str:

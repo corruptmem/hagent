@@ -1,5 +1,9 @@
 """The answer to an inbox item: one message for each item.
 
+In the chat, a text before a tool call is no answer. It becomes an **interim message**
+of its own before the step of the call (``Answer.split``), so the chat shows the work in
+its order. The text after the last call is the answer.
+
 A short answer goes out at once. A long answer goes out as a draft that
 grows, at most once each second. The final message has ``in_reply_to``, so
 the app takes it as the reply of the chat invocation. So the
@@ -11,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterable, Callable
 
 from pydantic_ai.messages import (
@@ -28,7 +33,7 @@ from agent_cli.channel import (
     Draft,
     Item,
 )
-from agent_cli.delivery import Delivery
+from agent_cli.delivery import Delivery, Remark
 from agent_cli.journal import log_cause
 
 log = logging.getLogger(__name__)
@@ -46,16 +51,16 @@ DRAFT_SECONDS = 1.0
 WAITS = (1.0, 2.0, 5.0, 10.0, 30.0, 30.0, 60.0, 60.0, 60.0)
 
 
-async def must_arrive[T](call: Callable[[], T]) -> T:
-    """Run ``call`` in a thread. Try again while the channel is not there, and
-    after ``rate_limited``: the requests of other agents can fill the memory
-    of the app."""
+async def must_arrive[T](call: Callable[[], T], *, limited: bool = True) -> T:
+    """Run ``call`` in a thread. Try again while the channel is not there, and with
+    ``limited`` also after ``rate_limited``: the requests of other agents can fill the
+    memory of the app."""
     for wait in WAITS:
         try:
             return await asyncio.to_thread(call)
         except ChannelError as err:
             gone = isinstance(err, ChannelUnavailableError)
-            if not gone and err.code != "rate_limited":
+            if not gone and not (limited and err.code == "rate_limited"):
                 raise
             log.info(
                 "the channel refused a call (%s); retry in %.0f s", log_cause(err), wait
@@ -76,13 +81,28 @@ class Answer:
     # The place of the answer, as an event names it. ``None``: the answer goes nowhere.
     place: str | None = "operator"
 
-    def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
+    def __init__(
+        self,
+        channel: Channel,
+        item_id: str,
+        *,
+        again: bool = False,
+        splits: bool = False,
+    ) -> None:
         self._channel = channel
         self._item = item_id
         # True when the chat can hold the final answer already.
         self._unsure = again
-        # One text for each text part of the run. The answer joins them, so
-        # no text that the model wrote for the operator gets lost.
+        self._splits = splits
+        # The interim messages of this turn, and the ones of them that can still be on
+        # their way: the channel was gone before it confirmed them.
+        self._said: list[str] = []
+        self._open: list[Remark] = []
+        # The interim messages of an earlier attempt that did not come again yet.
+        self._old: list[str] = []
+        self._recalled = not (splits and again)
+        # One text for each text part since the last interim message. The answer joins
+        # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
         self._draft: Draft | None = None
         self._last = 0.0
@@ -93,6 +113,7 @@ class Answer:
 
     async def stream(self, events: AsyncIterable[AgentStreamEvent]) -> None:
         """Take the text of a run as the model writes it."""
+        await self._recall()
         async for event in events:
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                 self._parts.append(event.part.content)
@@ -106,12 +127,92 @@ class Answer:
                 continue
             await self._grow()
 
+    async def _recall(self) -> None:
+        """Read what an earlier attempt of the item left in the chat. The model can
+        write the same remarks again. An open draft goes on."""
+        if self._recalled:
+            return
+        found = await must_arrive(lambda: list(self._channel.texts_after(self._item)))
+        for message in found:
+            raw = message.raw
+            if raw.get("started_by") != self._item:
+                continue
+            if raw.get("interim"):
+                self._old.append(str(raw["text"]))
+            elif message.state == "draft" and raw.get("in_reply_to") == self._item:
+                self._draft = self._channel.draft_of(message)
+        self._recalled = True
+
+    async def split(self) -> None:
+        """A tool call comes next: end the text so far as an interim message. When the
+        app refuses it, the text goes into the next message."""
+        text, draft = _cut(self.text, self.limit), self._draft
+        if not self._splits or not text or (draft and not draft.can_split):
+            return
+        if text in self._old:
+            self._old.remove(text)
+        else:
+            key = f"interim:{uuid.uuid4().hex}"
+            remark = Remark(text=text, key=key, draft=draft.id if draft else "")
+            self._open.append(remark)
+            self._draft = None
+        self._said.append(text)
+        self._parts, self._last = [], 0.0
+        try:
+            while self._open:
+                await self._send(self._open[0])
+                self._open.pop(0)
+        except ChannelUnavailableError as err:
+            # It can be there or not. The next text, or the end of the turn, asks again.
+            log.info("nobody knows if a text arrived: %s", log_cause(err))
+        except ChannelError as err:
+            log.info("the text before a call waits: %s", log_cause(err))
+            self._parts = self._take_back(self._open)
+            del self._said[-len(self._open) :]
+            self._open = []
+
+    def _take_back(self, refused: list[Remark]) -> list[str]:
+        """The texts of ``refused``. The next message has them, in the first draft."""
+        for remark in refused:
+            if remark["draft"] and self._draft is None:
+                self._draft = Draft(remark["draft"], self._channel, can_split=True)
+        return [r["text"] for r in refused]
+
+    async def _send(self, remark: Remark) -> None:
+        """Bring ``remark`` to the chat. A second call never makes a second message: the
+        state of the draft and the key of the post tell if the first one arrived."""
+        text = remark["text"]
+        if remark["draft"]:
+            draft = Draft(remark["draft"], self._channel)
+            if await self._finish_draft(draft, text, interim=True):
+                return
+        await must_arrive(
+            lambda: self._channel.post(
+                text, started_by=self._item, key=remark["key"], interim=True
+            ),
+            limited=False,
+        )
+
+    @property
+    def said(self) -> str:
+        """The texts of this turn that are messages of their own."""
+        return "\n\n".join(self._said)
+
+    @property
+    def before(self) -> list[Remark]:
+        """The remarks that must be in the chat before the answer."""
+        return list(self._open)
+
     def take(self, text: str) -> None:
         """Make ``text`` the whole text of the answer."""
         self._parts = [text]
 
     async def _grow(self) -> None:
         text = self.text
+        # A text that can still become a remark of an earlier attempt waits. So does one
+        # after a remark that is not there yet, for the order.
+        if self._open or any(old.startswith(text) for old in self._old):
+            return
         now = time.monotonic()
         if not DRAFT_FROM <= len(text) <= MAX_TEXT or now - self._last < DRAFT_SECONDS:
             return
@@ -148,7 +249,7 @@ class Answer:
     @property
     def begun(self) -> bool:
         """True when the chat shows the start of the answer."""
-        return self._draft is not None
+        return self._draft is not None or bool(self._said)
 
     async def arrived(self, result: Delivery) -> bool:
         """True when ``result`` is at its place. One look, for a turn that ends."""
@@ -162,35 +263,46 @@ class Answer:
         return self._channel.reply_to(self._item) is not None
 
     async def finish(self, result: Delivery) -> None:
-        """Post the text of ``result`` as the final answer, one time."""
-        draft = self._draft
-        if draft is None or not await self._finish_draft(draft, result.text):
-            await must_arrive(lambda: self._post(result))
+        """Post the text of ``result`` as the final answer, one time. The remarks before
+        it come first. The answer takes the ones that the app refuses."""
+        refused: list[Remark] = []
+        for remark in result.before:
+            try:
+                await self._send(remark)
+            except ChannelError as err:
+                if isinstance(err, ChannelUnavailableError) or err.code == "stopped":
+                    raise
+                refused.append(remark)
+        text = "\n\n".join([*self._take_back(refused), result.text])
+        text, draft = _cut(text, self.limit), self._draft
+        if draft is None or not await self._finish_draft(draft, text):
+            await must_arrive(lambda: self._post_answer(text, result.key))
 
-    def _post(self, result: Delivery) -> None:
+    def _post_answer(self, text: str, key: str) -> None:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and self._channel.reply_to(self._item) is not None:
             return
         self._unsure = True
-        self._channel.post(
-            result.text,
-            in_reply_to=self._item,
-            started_by=self._item,
-            key=result.key,
-        )
+        self._channel.post(text, in_reply_to=self._item, started_by=self._item, key=key)
 
-    async def _finish_draft(self, draft: Draft, text: str) -> bool:
+    async def _finish_draft(
+        self, draft: Draft, text: str, *, interim: bool = False
+    ) -> bool:
         """Make the draft final. Return false when the app closed it."""
         try:
-            await must_arrive(lambda: draft.finish(text))
+            await must_arrive(
+                lambda: draft.finish(text, interim=interim), limited=not interim
+            )
         except ChannelError as err:
             if err.code not in {"conflict", "not_found"}:
                 raise
             if err.code == "not_found":
                 return False
-            # An earlier try can have worked although its answer got lost.
+            # An earlier try can have worked although its answer got lost. An interim
+            # message answers nothing, so the item shows what the draft became.
             found = await must_arrive(lambda: self._channel.message(draft.id))
-            return found.state == "final"
+            answers = found.raw.get("in_reply_to") == self._item
+            return found.state == "final" and answers != interim
         return True
 
 

@@ -190,6 +190,9 @@ END
 - A command that failed sent nothing. Read its error, and tell the operator in
   another way when they must know.
 - Do not repeat a message in your answer: the chat shows both.
+- In the chat, a text before a tool call goes out at once as a message of its own. Only
+  your last text is the answer, and only the answer counts as unread. Do not repeat the
+  earlier texts in it, but give the result.
 - A notice goes to everyone. When it matters to one person only, name them with
   `--to PERSON_ID`. The ID is the `user_id` of the frame `person`, or from
   `hagent-cli person list`. All people can still read the message in the chat. For

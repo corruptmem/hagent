@@ -205,13 +205,16 @@ TEXTS: Mapping[str, str] = {
     "GET /messages": "The chat. Query: after, limit.",
     "POST /messages": (
         "Post a message: {text, title, pin, notify, to, choices, expires_at,"
-        ' inbox, in_reply_to, draft, kind: "step", key}.'
+        ' inbox, in_reply_to, draft, interim, kind: "step", key}.'
         " A second post with the same key gives the first message."
+        " interim: true for a remark before more work, which is never unread."
         " The answer of a question comes in its inbox. to: the IDs of the people"
         " who get the notice; all people can read the message."
     ),
     "GET /messages/<id>": "One message.",
-    "PATCH /messages/<id>": "Grow a draft: {append} or {text}, {final: true}.",
+    "PATCH /messages/<id>": (
+        "Grow a draft: {append} or {text}, {final: true}, {interim: true}."
+    ),
     "POST /messages/<id>/pin": "Pin a message.",
     "DELETE /messages/<id>/question": "Withdraw an open question.",
     "GET /messages/options": "The options of the message box that you declared.",

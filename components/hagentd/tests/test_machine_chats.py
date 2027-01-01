@@ -112,6 +112,44 @@ async def test_a_message_is_unread_until_the_reader_reads_it(box: Box) -> None:
     assert box.events == [agent.id]
 
 
+async def test_an_interim_message_is_no_answer_and_never_unread(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TASK-306: a turn with more texts gives one unread answer."""
+    env = box.env
+    agent = await env.machine_agent()
+    response = await env.api.post(
+        f"/api/agents/{agent.id}/chat/messages", json={"text": "Check"}
+    )
+    item = (await response.json())["item_id"]
+    await env.read(agent.id)
+    await box.chats()
+    assert env.machine.messages is not None
+    fields = {"text": "I look", "in_reply_to": item, "started_by": item}
+    draft = await env.post(agent.id, {**fields, "draft": True})
+    path, end = f"/messages/{draft['id']}", {"text": "I look.", "final": True}
+    status, body = await env.call(agent.id, "PATCH", path, {**end, "interim": True})
+    assert (status, body["interim"], body["in_reply_to"]) == (200, True, None)
+    await env.post(agent.id, {"text": "One more.", "interim": True})
+    assert await env.machine.messages.reply_text(agent.id, item) is None
+    chat = (await box.chats())[agent.id]
+    assert (chat["unread"], chat["newest"]["role"]) == (0, "operator")
+
+    status, _ = await env.call(
+        agent.id, "POST", "/messages", {**fields, "interim": True}
+    )
+    assert status == 400
+    # The last posts of the hour are for the answers.
+    monkeypatch.setattr("hagent_app.machine.messages.MAX_INTERIM_PER_HOUR", 2)
+    status, _ = await env.call(
+        agent.id, "POST", "/messages", {"text": "More", "interim": True}
+    )
+    assert status == 429
+    await env.post(agent.id, {**fields, "text": "All good."})
+    assert await env.machine.messages.reply_text(agent.id, item) == "All good."
+    assert await box.unread(agent) == 1
+
+
 async def test_the_newest_message_of_the_operator_is_not_a_removed_one(
     box: Box,
 ) -> None:

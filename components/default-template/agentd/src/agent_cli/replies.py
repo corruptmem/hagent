@@ -184,7 +184,9 @@ def answer_at(  # noqa: PLR0911 - one return for each place
     # The ID of a prompt is only for this process.
     if item.kind == PROMPT:
         return OperatorAnswer(channel, item.id)
-    return Answer(channel, item.id, again=again or item.attempt > 1)
+    # A connected program waits for one complete text.
+    splits = item.cause != "outside"
+    return Answer(channel, item.id, again=again or item.attempt > 1, splits=splits)
 
 
 __all__ = [

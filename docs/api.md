@@ -1458,7 +1458,8 @@ messages").
  "entries": [
    {"type": "message", "cursor": "<time>~post-<32 hex>", "id": "post-<32 hex>",
     "role": "agent", "kind": "text", "text": "The hall is at 19.5 °C.",
-    "state": "final", "title": null, "in_reply_to": "inbox-1234",
+    "state": "final", "interim": false, "title": null,
+    "in_reply_to": "inbox-1234",
     "started_by": "inbox-1234", "choices": null, "question": null,
     "pin": null, "notify": null, "notice": "none", "notice_to": null,
     "to": null, "expires_at": null,
@@ -1542,7 +1543,8 @@ off, all requests are one reader. A request cannot name a reader.
 ```
 
 - `unread` counts the messages of the agent and the cards of harness requests. A
-  draft counts from its end. A step and an operator message do not count. The app
+  draft counts from its end. A step, an operator message and an interim message (a text
+  before more work of the same turn, `interim: true`) do not count. The app
   counts to 100, so 100 means "100 or more".
 - `newest` is the newest message, or null. `role` is `agent`, `operator`, `program` or
   `app` (the card of a harness request). `text` is the start of the text in one

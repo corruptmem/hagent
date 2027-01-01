@@ -397,24 +397,96 @@ async def test_a_long_answer_grows_as_a_draft(settings: Settings) -> None:
     assert [p.get("final") for p in patches] == [None] * (len(patches) - 1) + [True]
 
 
-async def test_text_before_a_tool_call_stays_in_the_answer(settings: Settings) -> None:
-    class Both(FakeModel):
-        async def stream(self, messages: list[ModelMessage], info: AgentInfo) -> Any:
-            if _returned(messages) is None:
-                yield "I look first."
-            async for piece in super().stream(messages, info):
-                yield piece
+LONG = "I look at each room. " * 30
+
+
+def _looks(*texts: str, end: Reply) -> Script:
+    """A turn that writes each text before a tool call. ``end`` ends it."""
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        done = sum(
+            isinstance(p, ToolReturnPart)
+            for m in messages
+            if isinstance(m, ModelRequest)
+            for p in m.parts
+        )
+        if done >= len(texts):
+            return end
+        return {TEXT: texts[done], "shell": {"command": f"# Step {done + 1}"}}
+
+    return script
+
+
+async def test_the_chat_has_the_texts_and_the_calls_in_their_order(
+    settings: Settings,
+) -> None:
+    """The second text is a draft first. A lost response doubles nothing."""
+    fake = FakeChannel(lost_posts=1)
+    item = fake.put("message", {"text": "Check."})
+    await _do(settings, fake, _looks("I look first.", LONG, " ", end="All good."), item)
+    found = [
+        (m["text"], m.get("interim", False), m.get("in_reply_to"), m["state"])
+        for m in fake.messages.values()
+    ]
+    assert found == [
+        ("I look first.", True, None, "final"),
+        ("Step 1", False, None, "final"),
+        (LONG.strip(), True, None, "final"),
+        ("Step 2", False, None, "final"),
+        ("Step 3", False, None, "final"),
+        ("All good.", False, item, "final"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("end", "text"),
+    [
+        (ValueError("broken"), "I could not finish this. Cause: broken."),
+        ({"end_silently": {}}, "Done."),
+    ],
+)
+async def test_a_turn_with_no_text_after_a_remark_still_has_an_answer(
+    settings: Settings, end: Exception | dict[str, Any], text: str
+) -> None:
+    fake = FakeChannel()
+    item = fake.put("message", {"text": "Check."})
+    await _do(settings, fake, _looks("I look first.", end=end), item)
+    remark, answer = fake.posted()
+    assert (remark["text"], remark["interim"]) == ("I look first.", True)
+    assert (answer["text"], answer["in_reply_to"]) == (text, item)
+
+
+@pytest.mark.parametrize("why", ["older app", "program", "limit"])
+async def test_a_text_that_cannot_split_stays_in_the_answer(
+    settings: Settings, why: str
+) -> None:
+    remarks = "refused" if why == "limit" else ""
+    fake = FakeChannel(older=why == "older app", remarks=remarks)
+    cause = "outside" if why == "program" else "operator"
+    item = fake.put("message", {"text": "Check."}, cause=cause)
+    await _do(settings, fake, _looks(LONG, end="All good."), item)
+    (answer,) = fake.posted()
+    assert answer["text"] == f"{LONG.strip()}\n\nAll good."
+    assert answer["in_reply_to"] == item
+
+
+@pytest.mark.parametrize("text", ["I look first.", LONG.strip()])
+async def test_an_outage_after_a_remark_loses_and_doubles_nothing(
+    settings: Settings, text: str
+) -> None:
+    """The app has the remark, and the agent cannot know it before the answer."""
+    fake = FakeChannel(remarks="lost")
+    item = fake.put("message", {"text": "Check."})
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
         if _returned(messages) is None:
-            return {"shell": {"command": "true"}}
-        return "All good."
+            return {TEXT: text, "shell": {"command": "true"}}
+        fake.down = 0
+        return "Finished."
 
-    fake = FakeChannel()
-    item = fake.put("message", {"text": "Check."})
-    async with _running(settings, fake, Both(script)):
-        await _until(lambda: fake.state(item) == "acked")
-    assert [m["text"] for m in fake.posted()] == ["I look first.\n\nAll good."]
+    await _do(settings, fake, script, item)
+    found = [(m["text"], m["interim"], m.get("in_reply_to")) for m in fake.posted()]
+    assert found == [(text, True, None), ("Finished.", False, item)]
 
 
 async def test_a_lost_ack_gives_no_second_answer(settings: Settings) -> None:
@@ -2202,6 +2274,40 @@ async def test_a_plain_text_for_an_agent_goes_back_and_never_wakes_it(
     posts = [c.body for c in fake.calls if c.path == "/rooms/room-1/messages" if c.body]
     assert posts == [{"text": "You are welcome."}]
     assert fake.posted() == []
+
+
+@pytest.mark.parametrize("posts", [True, False])
+@pytest.mark.parametrize("place", ["chat", "room"])
+async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
+    settings: Settings, place: str, posts: bool
+) -> None:
+    """TASK-311. A message of another item is no post of this turn."""
+    fake = FakeChannel()
+    other = fake.channel()
+    old = fake.put("message", {"text": "Hi"}, state="acked")
+    if place == "room":
+        item = fake.mention(BOILER, "Is it warm?")
+    else:
+        item = fake.put("event", {"name": "job", "text": "It is done."})
+
+    def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
+        if posts and len(messages) == 1:
+            if place == "room":
+                other.room_post("room-1", "News.")
+            else:
+                other.post("News.", started_by=item)
+        elif len(messages) == 1:
+            other.post("Something else.", started_by=old)
+        return "I told them."
+
+    model = await _do(settings, fake, script, item)
+    found = _own(fake) if place == "room" else [m["text"] for m in fake.posted()]
+    if posts:
+        assert (len(model.seen), found) == (1, ["News."])
+    else:
+        # The program asks, and the text of the last try goes out.
+        assert len(model.seen) == 3
+        assert found[-1] == "I told them."
 
 
 @pytest.mark.parametrize("lost", ["response", "crash"])
