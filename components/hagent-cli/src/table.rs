@@ -2017,18 +2017,19 @@ route. For tools, images, a history or a stream, send the whole payload with api
 probabilities, and it pays from your budget.",
         routes: &["POST /llm/openai/v1/decisions"],
         args: &[
-            pos("input", "INPUT", To::Body("input"), Ty::Text, "The values, as text. JSON is also a text."),
+            pos("input", "INPUT", To::Part, Ty::Text, "Text to evaluate.").opt(),
+            arg("image", "FILE", To::Part, Ty::Word, "A PNG, JPEG, WebP or non-animated GIF file. Repeat for more images. The request can hold up to 32 MiB after encoding.").many(),
             arg("model", "MODEL", To::Body("model"), Ty::Word, "A key of model list with decisions true, for example openai/gpt-6-luna.").req(),
             arg("question", "JSON", To::Body("questions"), Ty::Value, "One question. Repeat the flag for more, at most 400.").many().req(),
         ],
         errors: &["bad_request", "model_not_allowed", "request_not_allowed", "budget_spent", "rate_limited", "too_large", "upstream_error"],
-        example: "hagent-cli model decide 'Tank: 12 %. Rain tomorrow: 80 %.' --model openai/gpt-6-luna \
---question '{\"type\": \"predicate\", \"name\": \"water\", \"instructions\": \"Must the garden get water today?\"}'",
+        example: "hagent-cli model decide --image /srv/jobs/plot.png --model openai/gpt-6-luna \
+--question '{\"type\":\"predicate\",\"name\":\"rising\",\"instructions\":\"Does the chart show a rising trend?\"}'",
         notes: "Three types of question exist. predicate gives the probability of yes. choice has \
 choices: [{value, description}] and gives one of them. score has levels: [{label, description}] \
 from low to high and gives a number, 0 for the first level. Each one has type, name and \
-instructions. For images or JSON values, send the whole payload with --body. Its form is the \
-Decisions API of OpenAI. Decision models of OpenRouter do not work here.",
+instructions. To send structured data, give input in --body in the form of the OpenAI \
+Decisions API. Use INPUT and --image only when --body has no input field. Use an OpenAI decision model.",
         check: "The call can have a cost: hagent-cli self get shows the spend of today.",
         wait: 600,
         ..DEFAULT
