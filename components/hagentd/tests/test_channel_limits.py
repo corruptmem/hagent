@@ -98,6 +98,7 @@ EMPTY = {
     "DELETE /pins/<id>",
     "GET /files/<id>",
     "GET /inbox",
+    "GET /inboxes",
     "GET /inbox/<id>",
     "GET /inbox/<item>/files/<id>",
     "GET /requests",
