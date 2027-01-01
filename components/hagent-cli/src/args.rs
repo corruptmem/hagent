@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 
 use crate::error::{Failure, Result};
-use crate::table::{self, Arg, COMMANDS, Command, NOUNS, To, Ty};
+use crate::table::{self, Arg, COMMANDS, Command, NOUNS, Run, To, Ty};
 
 pub enum Parsed {
     Help(Vec<String>, bool),
@@ -240,7 +240,9 @@ fn read_words(cmd: &'static Command, words: &[String]) -> Result<Args> {
         wait: None,
         body: None,
     };
-    let mut stdin = Stdin { used: false };
+    let mut arguments: Vec<(&Arg, String)> = Vec::new();
+    let mut body = None;
+    let mut stdin_readers = usize::from(cmd.run == Run::Draft);
     let mut positional: Vec<&String> = Vec::new();
     let mut words = words.iter();
     let mut flags = true;
@@ -280,11 +282,10 @@ fn read_words(cmd: &'static Command, words: &[String]) -> Result<Args> {
             } else {
                 value()?
             };
-            if !arg.multi && args.is_on(arg.name) {
+            if !arg.multi && arguments.iter().any(|(seen, _)| seen.name == arg.name) {
                 return Err(Failure::usage(format!("{name} can come once only")));
             }
-            let found = convert(arg, &raw, &mut stdin)?;
-            args.values.push((arg.name, found));
+            arguments.push((arg, raw));
             continue;
         }
         match name {
@@ -302,16 +303,32 @@ fn read_words(cmd: &'static Command, words: &[String]) -> Result<Args> {
             }
             "--body" if cmd.takes_body() => {
                 let raw = value()?;
-                args.body = Some(if raw == "-" {
-                    stdin.read()?
-                } else {
-                    raw.into_bytes()
-                });
+                stdin_readers += usize::from(raw == "-");
+                body = Some(raw);
             }
             _ => return Err(unknown_flag(cmd, name)),
         }
     }
-    place(&mut args, &positional, &mut stdin)?;
+    place(cmd, &positional, &mut arguments)?;
+    stdin_readers += arguments
+        .iter()
+        .filter(|(arg, raw)| {
+            raw == "-"
+                && (matches!(arg.ty, Ty::Text | Ty::Raw | Ty::Value)
+                    || (cmd.run == Run::Upload && arg.name == "path"))
+        })
+        .count();
+    if stdin_readers > 1 {
+        return Err(Failure::usage("only one argument can read stdin"));
+    }
+    args.body = match body {
+        Some(raw) if raw == "-" => Some(read_stdin()?),
+        Some(raw) => Some(raw.into_bytes()),
+        None => None,
+    };
+    for (arg, raw) in arguments {
+        args.values.push((arg.name, convert(arg, &raw)?));
+    }
     check(&args)?;
     Ok(args)
 }
@@ -336,8 +353,12 @@ fn unknown_flag(cmd: &Command, name: &str) -> Failure {
     ))
 }
 
-fn place(args: &mut Args, words: &[&String], stdin: &mut Stdin) -> Result<()> {
-    let slots: Vec<&'static Arg> = args.cmd.args.iter().filter(|a| a.positional).collect();
+fn place(
+    cmd: &'static Command,
+    words: &[&String],
+    arguments: &mut Vec<(&'static Arg, String)>,
+) -> Result<()> {
+    let slots: Vec<&'static Arg> = cmd.args.iter().filter(|a| a.positional).collect();
     for (index, word) in words.iter().enumerate() {
         let slot = slots
             .get(index)
@@ -348,8 +369,7 @@ fn place(args: &mut Args, words: &[&String], stdin: &mut Stdin) -> Result<()> {
                     "{word:?} is one argument too many; put a text with spaces in quotes"
                 ))
             })?;
-        let found = convert(slot, word, stdin)?;
-        args.values.push((slot.name, found));
+        arguments.push((slot, (*word).clone()));
     }
     Ok(())
 }
@@ -379,22 +399,8 @@ fn check(args: &Args) -> Result<()> {
     Ok(())
 }
 
-struct Stdin {
-    used: bool,
-}
-
-impl Stdin {
-    fn read(&mut self) -> Result<Vec<u8>> {
-        if self.used {
-            return Err(Failure::usage("only one argument can read stdin"));
-        }
-        self.used = true;
-        read_stdin()
-    }
-
-    fn text(&mut self) -> Result<String> {
-        String::from_utf8(self.read()?).map_err(|_| Failure::usage("stdin is not UTF-8 text"))
-    }
+fn stdin_text() -> Result<String> {
+    String::from_utf8(read_stdin()?).map_err(|_| Failure::usage("stdin is not UTF-8 text"))
 }
 
 /// The whole of stdin. A terminal is refused: the program never waits for a
@@ -418,14 +424,14 @@ pub fn not_a_terminal() -> Result<()> {
     Ok(())
 }
 
-fn convert(arg: &Arg, raw: &str, stdin: &mut Stdin) -> Result<Value> {
+fn convert(arg: &Arg, raw: &str) -> Result<Value> {
     let bad = |what: &str| {
         let name = if arg.positional { arg.value } else { arg.name };
         Failure::usage(format!("{name} is not {what}: {raw:?}"))
     };
     Ok(match arg.ty {
         Ty::Switch => Value::Bool(true),
-        Ty::Text | Ty::Raw if raw == "-" => Value::from(stdin.text()?),
+        Ty::Text | Ty::Raw if raw == "-" => Value::from(stdin_text()?),
         Ty::Word | Ty::Text | Ty::Raw => Value::from(raw),
         Ty::Int => Value::from(raw.parse::<i64>().map_err(|_| bad("a whole number"))?),
         Ty::Num => {
@@ -444,7 +450,7 @@ fn convert(arg: &Arg, raw: &str, stdin: &mut Stdin) -> Result<Value> {
         Ty::Bool => Value::Bool(raw.parse().map_err(|_| bad("true or false"))?),
         Ty::Value => {
             let text = if raw == "-" {
-                stdin.text()?
+                stdin_text()?
             } else {
                 raw.to_owned()
             };
@@ -604,6 +610,18 @@ mod tests {
     #[test]
     fn a_body_can_hold_a_required_field() {
         assert!(parse_line(&["message", "post", "--body", r#"{"text": "x"}"#]).is_ok());
+    }
+
+    #[test]
+    fn two_stdin_readers_are_refused_before_reading() {
+        for line in [
+            &["model", "decide", "-", "--question=-"][..],
+            &["message", "post", "-", "--body=-"][..],
+            &["message", "stream", "--body=-"][..],
+        ] {
+            let failure = parse_line(line).err().unwrap();
+            assert_eq!(failure.reason, "only one argument can read stdin");
+        }
     }
 
     #[test]
