@@ -331,9 +331,11 @@ release, read the notes in `docs/changes/`. Do the steps in one shell.
      sudo rsync -a /var/lib/hagent/ "$backup/data/" &&
      printf 'Backup folder: %s\n' "$backup"
    sudo cp -a /etc/containers/systemd/hagent.container "$backup/hagent.container"
+   sudo cp -a /etc/containers/systemd/hagent.container.d "$backup/"
    ```
 
-   Keep the folder name that the command prints. If a copy fails, stop here.
+   The last command copies the drop-in files of the unit. Without such a folder, leave it
+   out. Keep the folder name that the command prints. If a copy fails, stop here.
 
 **Stop the agents.** An agent can control a device at this moment. So look at the agents
 first, and choose a good time. The **maintenance mode** is the state in which no agent
@@ -389,9 +391,11 @@ Name only the machines of this installation. The new version starts them again b
    ```sh
    sudo systemctl stop hagent
    sudo rsync -a --delete /var/lib/hagent/ "$backup/data/"
+   sudo sync
    ```
 
-   If the copy fails, stop here, and start the app again.
+   `sync` writes the copy to the disk, so that a power cut cannot damage it. If the copy
+   fails, stop here, and start the app again.
 2. Install the unit again. It belongs to the new image, so do not leave this step out:
 
    ```sh
@@ -413,9 +417,15 @@ Name only the machines of this installation. The new version starts them again b
 
    ```sh
    sudo podman tag localhost/hagent:next localhost/hagent:latest
+   sudo sync
    sudo systemctl daemon-reload
    sudo systemctl start hagent
    ```
+
+   `sync` writes the unit files to the disk. Without it, a power cut in the next half
+   minute can leave them empty. Then `systemctl status hagent` says
+   `Unit hagent.service could not be found`: do step 2 and step 3 again. A migration that
+   a power cut interrupted goes on at the next start.
 
    The app migrates its database at the start: it changes the tables to the form that the
    new version needs. This can take minutes. The health check does not end the app in this
@@ -488,7 +498,9 @@ of the rooms.
    sudo mv /var/lib/hagent /var/lib/hagent.new
    sudo cp -a "$backup/data" /var/lib/hagent
    sudo cp "$backup/hagent.container" /etc/containers/systemd/hagent.container
+   sudo cp -a "$backup/hagent.container.d" /etc/containers/systemd/
    sudo podman tag localhost/hagent:previous localhost/hagent:latest
+   sudo sync
    sudo systemctl daemon-reload
    ```
 
@@ -524,6 +536,8 @@ of the rooms.
 
    The agent then starts again at the next message that the app gives it. An older default
    agent has the file in another folder: `find /var/lib -name room-reads.json` shows it.
+   An agent program from before the rooms has no such file and no `agentd` service. Then
+   there is nothing to do.
 
 3. Only for a version from step 1: prepare the machines (below).
 4. Start the app: `sudo systemctl start hagent`. When the copy is from the maintenance mode,
