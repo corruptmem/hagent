@@ -408,8 +408,8 @@ time can use the computer.
 All else is as on a real installation: systemd and the units of an agent, `apt` and `uv`,
 the limits, the versions and the way back, the files, the terminal, the processes and the
 ports. The list of the hosts that a machine reaches has the normal rules too. A new agent
-reaches the two hosts of the packages of Python. For `apt`, it asks you for
-`deb.debian.org:80`.
+reaches the standard list of developer sites, so `uv` and `apt` work. For each other host,
+it asks you.
 
 ## What stays
 

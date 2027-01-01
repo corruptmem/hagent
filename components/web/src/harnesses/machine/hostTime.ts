@@ -36,6 +36,17 @@ export function openHosts(
   });
 }
 
+/** All hosts that the machine can reach at `now`. `standard` is the standard list
+ * (`useStandardHosts`). The app has the same rule (`common/egress_hosts.py`). */
+export function reachableHosts(
+  machine: AgentDefinition["machine"],
+  standard: readonly string[],
+  now = Date.now(),
+): string[] {
+  const own = openHosts(machine, now);
+  return machine.egress_standard ? [...own, ...standard] : own;
+}
+
 /** The definition with the host `text` on the list, open for `time` from now. */
 export function withHost(
   definition: AgentDefinition,

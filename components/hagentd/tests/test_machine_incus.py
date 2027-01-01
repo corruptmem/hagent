@@ -1761,6 +1761,7 @@ async def _egress(live: Live) -> AsyncIterator[Out]:
         lambda: "2026-12-11",
         protected=frozenset({8099}),
         refused=lambda: tuple(refused),
+        standard=tuple,
         lookup=lambda _name: [ipaddress.ip_address(PUBLIC)],
         connect=connect,
     )
