@@ -328,7 +328,7 @@ async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
     rows[2]["ticks"] = 150
     rows.extend(row(n, 1, "system", "system@2") for n in range(10, 32))
     rows += [
-        row(33, 4, "sh\0-c\0# Gather\x1b data\nsleep 100"),
+        row(33, 4, "sh\0-c\0export TRACEPARENT=00\n# Gather\x1b data\nsleep 9"),
         row(34, 2, "sh\0-c\0limit() {\n  ulimit\n}"),
         row(35, 34, "newest"),
     ]

@@ -36,7 +36,9 @@ def _script(args: tuple[str, ...]) -> str | None:
 
 
 def _comment(args: tuple[str, ...]) -> str | None:
-    first = (_script(args) or "").lstrip().partition("\n")[0]
+    # The default agent exports the trace context before each command.
+    lines = (_script(args) or "").lstrip().split("\n")
+    first = next((s for s in lines if not s.startswith("export TRACEPARENT=")), "")
     return clean(first[1:].strip(), 100) or None if first.startswith("#") else None
 
 
