@@ -35,6 +35,7 @@ AGENT = {
     "skills/shell-and-sub-agents/SKILL.md",
     "skills/shell-and-sub-agents/programs.md",
     "skills/shell-and-sub-agents/sub-agents.md",
+    "skills/show-in-hagent/SKILL.md",
     "skills/systemd-services/SKILL.md",
     "skills/systemd-services/more.md",
     "skills/systemd-services/page.md",

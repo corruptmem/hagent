@@ -2391,10 +2391,10 @@ Body fields with another name: `method` sets `methods`.
 
 Errors: `bad_request`, `rate_limited`.
 
-A webhook waits for the operator: its state is then waiting_opt_in.
+ui is a page for the operator. A webhook waits for the operator: its state is then waiting_opt_in. The chat shows no view of an mcp port in this version.
 
 ```sh
-hagent-cli port set views --port 8080 --mode mcp --path /mcp
+hagent-cli port set tank --port 8090 --mode ui --title Tank
 ```
 
 ### hagent-cli port remove

@@ -407,8 +407,8 @@ port:
 ```sh
 # An HTTP API for the operator and for your peers
 /hagent/bin/hagent-cli port set data --port 8081 --mode api --title Data --peers true
-# An MCP server (Model Context Protocol), for views in the hagent UI
-/hagent/bin/hagent-cli port set views --port 8080 --mode mcp --path /mcp
+# A page for the operator
+/hagent/bin/hagent-cli port set page --port 8080 --mode ui --title Page
 ```
 
 - Without `--peers true`, only the operator reaches an `api` port. With it, each

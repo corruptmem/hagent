@@ -238,6 +238,7 @@ of each skill, and loads the text only when it needs it.
   | `own-code` | changes to its own program and settings, and programs that react to events |
   | `shell-and-sub-agents` | files, long commands, `tmux`, sub-agents and their shared files |
   | `own-context` | the meter, and how to make the history smaller |
+  | `show-in-hagent` | what the operator can see: pictures, files, questions, pins, pages, controls and entities, and what does not work yet. Change it together with each change of the chat |
 - **The skills of hagent** are in `/hagent/run/skills`. When a skill of hagent has the
   name of a skill of the template, the one of hagent applies.
 - **The settings** are variables of `agentd.service`. `settings.env` names each one.
