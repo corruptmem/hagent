@@ -60,7 +60,7 @@ description = "Static type checking"
 run = "uv run mypy"
 
 # pytest-xdist runs the app tests in HAGENT_TEST_WORKERS processes (default 8:
-# the start of each worker costs about 35 CPU seconds). Each worker gets its own
+# the start of each worker costs about 10 CPU seconds). Each worker gets its own
 # folder under the base temp folder. Set HAGENT_TEST_WORKERS=0 to run in one
 # process.
 [tasks.test]
