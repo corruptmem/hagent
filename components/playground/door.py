@@ -1,10 +1,10 @@
 """The door of the playground: it takes the connections of the person.
 
 The other containers are in a network with no way out, and Docker publishes no port of
-such a network. So this container is in a second network too, and there Docker does
-not keep it away from this computer. This program does: it connects only to the fixed
-places of ``targets``. It reads nothing of what it forwards, so no request can name
-another place, and no code of an agent runs here.
+such a network. So this container is in a second network too, and the filter of
+``door-net`` lets only answers out there (filter.sh). This program also connects only to
+the fixed places of ``targets``. It reads nothing of what it forwards, so no request can
+name another place, and no code of an agent runs here.
 """
 
 from __future__ import annotations

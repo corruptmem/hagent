@@ -1,14 +1,16 @@
 """Start, restart and stop the playground. The mise tasks run this program:
 ``mise run playground`` and the tasks that start with ``playground:``.
 
-It needs only the standard library, docker-compose (mise gives it) and a running
-Docker.
+It needs only the standard library, docker-compose (mise gives it), a running Docker and
+Incus (``machines.py``).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -19,11 +21,16 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, cast
+
+from machines import IDMAP_SLOTS, POOL, POOL_DIR, IncusError, Machines, own_networks
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -41,13 +48,31 @@ MODELS = "HAGENT_PLAYGROUND_MODELS"
 MODEL = re.compile(r"(openai|anthropic|openrouter)/[A-Za-z0-9][A-Za-z0-9._:/-]*")
 KEY_LINE = re.compile(r"(\w+)=([\"']?)([^\s\"']+)\2")
 SUDO = "HAGENT_PLAYGROUND_SUDO"
+# The file with the open work of an update (service.py).
+CHANGE = "HAGENT_PLAYGROUND_CHANGE"
 HOST = "HAGENT_PLAYGROUND_HOST"
 HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
-MACHINES = ("machine-1", "machine-2", "machine-3", "machine-4")
 PAGE_PORTS = 8
-# The containers that never end by themselves, with ``Playground.parts``. Docker starts
-# the machines again.
-PARTS = ("door", "ha", "hagentd", "incus", "recorder", "web")
+# The machine folders of all playgrounds. The path of a socket of Linux has 107
+# characters at most, and a real installation uses almost all of them. So the path of a
+# machine folder here is as short as the one there, /var/lib/hagent-machines.
+ROOTS = "/var/lib/hagent-p"
+# The containers that never end by themselves, with ``Playground.parts``.
+PARTS = (
+    *("door", "door-net", "ha", "hagentd", "image"),
+    *("incus", "net", "quota", "recorder", "web"),
+)
+# Read the database with the migrations of an image. It changes nothing.
+CHECK = """
+import pathlib, sqlite3, sys
+from hagent_app.storage.migrate import default_source, discover
+if not pathlib.Path("/data/hagent.db").exists():
+    sys.exit()
+read = sqlite3.connect("file:/data/hagent.db?mode=ro", uri=True)
+done = {row[0] for row in read.execute("SELECT version FROM schema_migrations")}
+if new := done - {m.version for m in discover(default_source())}:
+    sys.exit(f"its database is older than the data: no migration {max(new)}")
+"""
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -75,9 +100,17 @@ class Playground:
     # The only models that an agent may use. Empty: each model.
     models: tuple[str, ...] = ()
     agent_dir: Path = DEFAULT_AGENT_DIR
+    # The service keeps its data and its machines after a stop. Each other playground
+    # deletes them.
+    keep: bool = False
     # Home Assistant shows this value, so the other programs know that it is the one of
     # this start (net.py).
     proof: str = field(default_factory=lambda: secrets.token_hex(16))
+
+    @property
+    def machines(self) -> Machines:
+        """The machines of the agents, in Incus."""
+        return Machines(self.project, sudo=os.environ.get(SUDO) == "1")
 
     @property
     def url(self) -> str:
@@ -91,6 +124,12 @@ class Playground:
     def calls_url(self) -> str:
         return f"http://127.0.0.1:{self.calls_port}"
 
+    @property
+    def root(self) -> str:
+        """The machine folder of the app. Incus and the app need the same path, so it is
+        no volume of Docker."""
+        return f"{ROOTS}/{hashlib.sha256(self.project.encode()).hexdigest()[:6]}"
+
     def address(self, port: int) -> str:
         """The address of a port for the browser of the person."""
         if self.host:
@@ -99,8 +138,8 @@ class Playground:
 
     @property
     def parts(self) -> tuple[str, ...]:
-        """The containers whose end is a fault. Without the last one, no model works."""
-        return (*PARTS, "model" if self.scripted else "way-out")
+        """The containers whose end is a fault. The last ones lead to the models."""
+        return (*PARTS, *(("model",) if self.scripted else ("way-out", "way-out-net")))
 
     def variables(self, *, keys: bool = False) -> dict[str, str]:
         """The variables of compose.yaml. Only the command that makes the containers
@@ -120,6 +159,14 @@ class Playground:
             "PLAYGROUND_SCRIPTED": "1" if self.scripted else "0",
             "PLAYGROUND_MODELS": "" if self.scripted else " ".join(self.models),
             "PLAYGROUND_PROOF": self.proof,
+            "PLAYGROUND_ROOT": self.root,
+            "PLAYGROUND_POOL": POOL,
+            "PLAYGROUND_POOL_DIR": POOL_DIR,
+            "PLAYGROUND_IDMAP_SLOTS": str(IDMAP_SLOTS),
+            # ``up`` knows these. Each other command needs only some value.
+            "PLAYGROUND_IDMAP_FIRST": "0",
+            "PLAYGROUND_INCUS_CERTIFICATE": "",
+            "PLAYGROUND_REFUSED": "",
             "COMPOSE_PROFILES": "scripted" if self.scripted else "real",
             **{k: given.get(k, "") for k in KEYS},
         }
@@ -149,9 +196,30 @@ class Playground:
             *args,
         ]
 
-    def compose(self, *args: str, quiet: bool = False) -> None:
-        variables = self.variables(keys=args[0] == "up")
+    def compose(
+        self, *args: str, quiet: bool = False, more: Mapping[str, str] | None = None
+    ) -> None:
+        variables = self.variables(keys=args[0] == "up") | dict(more or {})
         run(self.command(*args), variables, quiet=quiet)
+
+    def docker(self, *args: str) -> bytes:
+        """The output of Docker itself."""
+        sudo = ["sudo"] if os.environ.get(SUDO) == "1" else []
+        command = [*sudo, "docker", *args]
+        return subprocess.run(command, check=True, capture_output=True).stdout  # noqa: S603
+
+    def alone(self, part: str, *command: str, volume: str = "") -> bytes:
+        """The output of a program in the image of a part, in a container that is no
+        part of the playground. The image has the labels of docker-compose. With them,
+        the end of this container counts as a fault of the part (``wait_for_fault``)."""
+        program, *args = command
+        options = [f"--entrypoint={program}", "--network=none"]
+        options += [f"--label=com.docker.compose.{n}=" for n in ("project", "service")]
+        if volume:
+            options.append(f"--volume={volume}")
+        return self.docker(
+            "run", "--rm", *options, f"{self.project}-{part}:{self.tag}", *args
+        )
 
     def output(self, *args: str) -> str:
         return subprocess.run(  # noqa: S603 - fixed commands
@@ -168,6 +236,7 @@ class Playground:
         if not (self.agent_dir / "image/Dockerfile").is_file():
             msg = f"no agent in {self.agent_dir}: set {AGENT_DIR} to its source"
             raise PlaygroundError(msg)
+        self.machines.check()
 
     def build(self) -> None:
         script = [str(ROOT / "scripts/package-app.sh"), str(ROOT / "build/playground")]
@@ -177,13 +246,45 @@ class Playground:
 
     def up(self) -> None:
         """Start everything and wait until a person can use it."""
-        self.compose("up", "--detach", "--no-build", "--quiet-pull", quiet=True)
-        try:
-            self.compose("wait", "setup", quiet=True)
-        except PlaygroundError:
-            self.compose("logs", "--no-color", "--tail=15", "setup", "hagentd")
-            msg = "the set-up failed: the lines above say why"
-            raise PlaygroundError(msg) from None
+        certificate, first = self.machines.start(self.root)
+        addresses = subprocess.run(
+            ["ip", "-json", "address"],  # noqa: S607
+            check=True,
+            capture_output=True,
+        ).stdout
+        more = {
+            "PLAYGROUND_IDMAP_FIRST": str(first),
+            "PLAYGROUND_INCUS_CERTIFICATE": certificate,
+            "PLAYGROUND_REFUSED": ", ".join(own_networks(json.loads(addresses))),
+        }
+        # Incus takes the image while Home Assistant starts.
+        with ThreadPoolExecutor(1) as pool:
+            image = pool.submit(self.give_image)
+            self.compose(
+                *("up", "--detach", "--no-build", "--quiet-pull"), quiet=True, more=more
+            )
+            try:
+                self.compose("wait", "setup", quiet=True)
+            except PlaygroundError:
+                self.compose(
+                    "logs", "--no-color", "--tail=15", "setup", "net", "hagentd"
+                )
+                msg = "the set-up failed: the lines above say why"
+                raise PlaygroundError(msg) from None
+            current = image.result()
+        if self.keep:
+            # An image that stays only takes space. The next start tries again.
+            with contextlib.suppress(IncusError):
+                self.machines.trim(current)
+
+    def give_image(self) -> str:
+        """Give Incus the machine image of this version, and return its fingerprint."""
+        with tempfile.TemporaryDirectory() as folder:
+            files = ("metadata.tar", "machine.tar.xz", "fingerprint")
+            packed = self.alone("image", "tar", "-C", "/image", "-c", *files)
+            with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
+                tar.extractall(folder, filter="data")
+            return self.machines.give_image(Path(folder))
 
     def wait_for_fault(self, since: float) -> None:
         """Wait until one of ``parts`` ends, or Docker itself, and raise."""
@@ -211,16 +312,55 @@ class Playground:
         raise PlaygroundError(msg)
 
     def down(self) -> None:
-        """Delete the containers and all their data, also the ones of a start with
-        another kind of model."""
-        self.compose(
-            "--profile=*",
-            "down",
-            "--volumes",
-            "--remove-orphans",
-            "--timeout=1",
-            quiet=True,
-        )
+        """Delete the containers, also the ones of a start with another kind of model,
+        and the machines and all data. With ``keep``, the data stay, and the machines
+        run on, as with a real app that stops."""
+        # The app of the service gets the time of a real one to end its work.
+        rest = ("--timeout=40",) if self.keep else ("--timeout=1", "--volumes")
+        try:
+            self.compose("--profile=*", "down", "--remove-orphans", *rest, quiet=True)
+        finally:
+            if self.keep:
+                self.machines.lock_out()
+            else:
+                self.machines.stop()
+                self.delete_root()
+
+    def delete_root(self) -> None:
+        """Delete the machine folder. Docker made it as root, so Docker deletes it."""
+        if not Path(self.root).exists():
+            return
+        place = f"/roots/{Path(self.root).name}"
+        try:
+            self.alone(
+                *("tools", "rm", "--one-file-system", "-r", place),
+                volume=f"{ROOTS}:/roots",
+            )
+        except subprocess.CalledProcessError as err:
+            problem = err.stderr.decode(errors="replace").strip()
+            msg = f"cannot delete {self.root}: {problem}"
+            raise PlaygroundError(msg) from None
+
+    def check_data(self) -> None:
+        """Raise when this version cannot go on with the data of the service. Only a
+        newer database stops it: the app changes an older one at its start."""
+        volume = f"{self.project}_data"
+        volumes = self.docker("volume", "ls", "--format={{.Name}}").decode()
+        if volume not in volumes.split():
+            return
+        try:
+            self.alone("app", "python", "-c", CHECK, volume=f"{volume}:/data")
+        except subprocess.CalledProcessError as err:
+            lines = err.stderr.decode(errors="replace").strip().splitlines()
+            msg = lines[-1] if lines else "the check of the data failed"
+            raise PlaygroundError(msg) from None
+
+    def data(self, order: str) -> None:
+        """``save``, ``restore`` or ``forget`` the copy of the data (data.sh)."""
+        if order != "forget":
+            # After a ``kill -9`` or a power cut, containers can still write.
+            replace(self, keep=True).down()
+        self.compose("run", "--rm", "--no-deps", "-T", "copy", order, quiet=True)
 
 
 @contextlib.contextmanager
@@ -252,6 +392,15 @@ def _free(port: int) -> bool:
         except OSError:
             return False
     return True
+
+
+def sync(place: Path) -> None:
+    """The names in the folder are on the disk."""
+    number = os.open(place, os.O_RDONLY)
+    try:
+        os.fsync(number)
+    finally:
+        os.close(number)
 
 
 def run(
@@ -363,7 +512,9 @@ def tell_systemd(status: str) -> None:
 
 def play(playground: Playground, *, service: bool = False) -> None:
     """Run the playground until Ctrl-C, then delete it. The service (``service.py``) has
-    its images already. It ends after a fault, and systemd starts it again."""
+    its images already, and it keeps its data. It ends after a fault, and systemd starts
+    it again."""
+    playground = replace(playground, keep=service)
     playground.check()
     started = time.monotonic()
     # A program that starts this one in the background can turn SIGINT off.
@@ -378,6 +529,10 @@ def play(playground: Playground, *, service: bool = False) -> None:
         print("Starting.", flush=True)
         since = time.time()
         playground.up()
+        if service and (change := os.environ.get(CHANGE)):
+            # From now on the data of this version count, also when the update is gone.
+            Path(change).unlink(missing_ok=True)
+            sync(Path(change).parent)
         print(
             f"\nThe playground is ready after {time.monotonic() - started:.0f} s:"
             f" {playground.address(playground.port)}\n\n"
@@ -396,11 +551,11 @@ def play(playground: Playground, *, service: bool = False) -> None:
     finally:
         for number in SIGNALS:
             signal.signal(number, signal.SIG_IGN)
-        print("\nDeleting the playground.", flush=True)
+        print("\nStopping." if service else "\nDeleting the playground.", flush=True)
         playground.down()
 
 
-def main() -> None:
+def main() -> None:  # noqa: PLR0912 - one branch for each order
     parser = argparse.ArgumentParser(description=__doc__)
     orders = parser.add_subparsers(dest="order", required=True)
     start = orders.add_parser("start", help="build, start, and delete at Ctrl-C")
@@ -409,8 +564,12 @@ def main() -> None:
     )
     orders.add_parser("build", help="only build the images")
     orders.add_parser("serve", help="what the service runs (service.py)")
+    data = orders.add_parser("data", help="the data of the service, for an update")
+    data.add_argument("step", choices=("check", "save", "restore", "forget"))
     orders.add_parser("restart", help="start the app again after a change of its code")
-    orders.add_parser("stop", help="delete the containers and all their data")
+    orders.add_parser("agent", help="copy the source of the agent to each machine")
+    orders.add_parser("stop", help="delete the playground and all its data")
+    orders.add_parser("clean", help="delete the kept machine images of this computer")
     logs = orders.add_parser("logs", help="show the logs of the containers")
     logs.add_argument("service", nargs="*")
     args = parser.parse_args()
@@ -422,17 +581,26 @@ def main() -> None:
             playground.build()
         elif args.order == "serve":
             play(playground, service=True)
+        elif args.order == "data":
+            if args.step == "check":
+                playground.check_data()
+            else:
+                playground.data(args.step)
         elif args.order == "start":
             if args.scripted:
                 playground = replace(playground, scripted=True)
             play(playground)
         elif args.order == "restart":
             playground.compose("restart", "hagentd")
+        elif args.order == "agent":
+            playground.machines.copy_source(playground.agent_dir / "agentd")
         elif args.order == "stop":
             playground.down()
+        elif args.order == "clean":
+            playground.machines.clean()
         else:
             playground.compose("logs", "--follow", "--tail=200", *args.service)
-    except PlaygroundError as err:
+    except (PlaygroundError, IncusError) as err:
         sys.exit(f"playground: {err}")
     except KeyboardInterrupt:
         pass

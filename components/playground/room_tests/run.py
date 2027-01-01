@@ -2,9 +2,8 @@
 
 It starts a playground of its own, with the project ``PROJECT`` and free ports, and it
 deletes it at the end. The agents of ``Talk.briefs`` are real. The script plays the
-others: two agents with a stopped machine, two people and a connected program. Each try
-has new agents and a new room. At most ``LANES`` talks run at the same time, because the
-playground has four machines.
+others: two agents whose program is off, two people and a connected program. Each try
+has new agents and a new room. At most ``LANES`` talks run at the same time.
 
 The cost limit is the daily budget of the app for all agents.
 """
@@ -233,8 +232,8 @@ class Stage:
         return Seen(agent, name, chat, found, traces, usd)
 
     def all(self, jobs: Sequence[tuple[Talk, int]], results: list[Result]) -> None:
-        """Play the talks: first the ones with played agents. Then these agents go, and
-        their machines are free for the talks with two real agents."""
+        """Play the talks: first the ones with played agents, and then, without these,
+        the ones with two real agents."""
         first = [j for j in jobs if len(j[0].briefs) == 1]
         second = [j for j in jobs if len(j[0].briefs) > 1]
         for ident in sorted({a for talk, _ in first for a in talk.others}):

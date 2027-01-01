@@ -37,6 +37,7 @@ EGRESS_DEVICE = "hagent-egress"
 BROKEN_DEVICE = "hagent-broken"
 BROKEN_PATH = "/mnt/broken"
 MANAGED_KEY = "user.hagent.managed"
+NESTING_KEY = "security.nesting"
 # The name of a version (an Incus snapshot) that the outer shell makes:
 # the reason, the UTC time and a random part (TASK-210.7).
 # The full fingerprint of an image: Incus also takes the start of one.
@@ -271,6 +272,8 @@ CONFIG_KEYS: Mapping[str, Check] = {
     # No /dev/incus in the machine: it shows the devices (host paths) and
     # the user keys, and the machine has no need for it.
     "security.guestapi": lambda v, _p, _c: v == "false",
+    # Only a host that needs it (``machine.nesting``).
+    NESTING_KEY: lambda v, _p, c: c.nesting and v == "true",
     MANAGED_KEY: lambda v, _p, _c: v == "true",
     AGENT_KEY: lambda v, _p, _c: _AGENT_ID.fullmatch(v) is not None,
     INSTALLATION_KEY: lambda v, _p, c: v == c.installation_id,
@@ -609,9 +612,8 @@ def check_create(
     check_config(config, paths, settings)
     # Defence in depth: a create sets each key, so no machine starts without
     # its limits, its isolated idmap or the hagent keys. A new disk has no reserve.
-    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS) - {
-        RESERVE_KEY
-    }:
+    left_out = {RESERVE_KEY} if settings.nesting else {RESERVE_KEY, NESTING_KEY}
+    if not isinstance(config, Mapping) or set(config) != set(CONFIG_KEYS) - left_out:
         msg = "a machine needs exactly the config keys of the outer shell"
         raise ForbiddenConfigError(msg)
     devices = body.get("devices", {})

@@ -277,6 +277,7 @@ guardrail.
 | `processes` | 2000 | Process limit. |
 | `disk_gib` | 10 | Disk limit of the root file system. |
 | `disk_reserve_mib` | 64 | The reserve that the app adds to a full disk while the switch `quota_override` is off (section 6). It does not always help. |
+| `nesting` | `false` | `true` gives each new machine the Incus setting `security.nesting`. Only a host with the kernel setting below needs it (section 8). |
 | `timeout_seconds` | 120 | The time limit of one Incus operation. |
 | `pool_dir` | `/var/lib/incus/storage-pools/<pool>` | The host path of the pool. The default follows `pool`. `/mnt/broken` and the export use the snapshots below it. It must be a read-only mount of the drop-in. |
 | `version_cap_gib` | 10 | The version disk cap of a machine: the sum of the exclusive sizes of its versions. |
@@ -347,6 +348,12 @@ the access control of the Linux kernel. With this setting, the rules of the AppA
 profile that Incus writes do not match, and systemd in the machine waits for ever.
 Read the value with `sysctl kernel.apparmor_restrict_unprivileged_unconfined`. Run
 the tests in a Debian 13 virtual machine instead: the value is 0 there.
+
+The option `nesting` also solves it: with `security.nesting`, Incus writes other rules,
+and the machine boots. The machine stays an unprivileged container. But it can then mount
+file systems and start containers of its own, so a fault of the kernel is easier to reach.
+Use a virtual machine for an installation, and keep the option off there. The playground
+uses the option, because it runs on the computer of a developer.
 
 ## 9. Machines that exist
 

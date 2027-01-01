@@ -45,7 +45,7 @@ def options(  # noqa: PLR0913 - keyword-only parts
     login: str | None = None,
 ) -> dict[str, object]:
     providers: dict[str, object] = {
-        # This list comes from GitHub, and no container reaches it.
+        # The list of this commit: each start has the same prices.
         "genai_prices_auto_update": False,
         # This one comes through the recorder. The app refuses a model with no price.
         "refresh_openrouter_prices": not scripted,
@@ -66,15 +66,19 @@ def options(  # noqa: PLR0913 - keyword-only parts
         "ingress": ingress,
         "link": {"host": "app.playground.invalid"},
         "machine": {
-            "incus_socket": os.environ["PLAYGROUND_INCUS_SOCKET"],
+            # The gate to the project of this playground (incus_gate.py).
+            "incus_socket": "/run/incus/unix.socket",
+            "project": os.environ["PLAYGROUND_PROJECT"],
+            "pool": os.environ["PLAYGROUND_POOL"],
             "root_dir": os.environ["PLAYGROUND_ROOT"],
-            "image_origins": ["http://incus.playground.invalid:8080"],
+            # Two playgrounds at the same time have other ranges (machines.py).
+            "idmap_base_first": int(os.environ["PLAYGROUND_IDMAP_FIRST"]),
+            "idmap_slots": int(os.environ["PLAYGROUND_IDMAP_SLOTS"]),
+            # An Ubuntu computer needs it (deploy/machine/README.md, section 8).
+            "nesting": True,
+            "image_origins": ["http://image.playground.invalid:8080"],
             "origin_port_first": first_port,
             "origin_port_last": last_port,
-            # The real limits of a machine (compose.yaml): its files and its programs
-            # have this memory together.
-            "memory_mib": 2048,
-            "disk_gib": 2,
         },
         "providers": providers,
     }

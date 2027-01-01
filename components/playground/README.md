@@ -10,21 +10,33 @@ These parts are the real ones:
 - the management UI, with your source code;
 - hagent-cli and the channel. Each route of the channel goes to the real app;
 - Home Assistant (HA) with its demo devices, and the hagent integration;
-- the default agent, from its image, with your source code.
+- the default agent, from its image, with your source code;
+- **Incus**, the program that runs the machines of the agents. The playground uses the
+  Incus of your computer, in a project of its own. A project is a part of Incus with its
+  own machines and images.
 
-These parts are not:
-
-- **Incus** and its virtual machine. Four ordinary containers take the place of the
-  machines. A small program answers the calls that the app sends to Incus.
-- **The model**, when you set no key. A scripted model with a few fixed answers takes
-  its place. It costs nothing.
+**The model** is not real when you set no key. A scripted model with a few fixed answers
+takes its place. It costs nothing.
 
 ## Start
 
-You need mise, and Docker 28 or newer with a user that can use it. The computer needs an
-x86-64 processor. Its Linux needs version 2 of the control groups (cgroups), which each
-current distribution has. Without it, the page shows no numbers of a machine. Podman is
-not supported: a test with it did not start.
+You need:
+
+- a computer with Linux and an x86-64 processor;
+- mise;
+- Docker 28 or newer. Podman is not supported: a test with it did not start;
+- Incus 6.0 or later, with btrfs, and the program `openssl`.
+
+On Debian or Ubuntu:
+
+```sh
+sudo apt install incus btrfs-progs openssl
+sudo incus admin init --minimal
+```
+
+Your user needs the right to use Docker and Incus. Join the groups `docker` and
+`incus-admin`, or set `HAGENT_PLAYGROUND_SUDO=1`. Then the playground calls both with
+sudo. When something is missing, the start says what to install.
 
 ```sh
 mise run playground
@@ -41,8 +53,8 @@ address of the UI. You do not need to set up anything in HA.
    the second address that the command printed.
 4. Open the third address. It shows each call that the agent made to the model.
 
-Press Ctrl-C to stop. This deletes the containers and their data. The built images
-stay, so the next start takes less than a minute.
+Press Ctrl-C to stop. This deletes the containers, the machines and all their data. The
+built images stay, so the next start is fast. "What stays" names all that stays.
 
 The playground listens only on the computer that runs it. To open it from another
 computer, make a tunnel with SSH, and keep the same port numbers:
@@ -71,20 +83,37 @@ mise run playground:service logs hagentd  # one container
 mise run playground:service remove
 ```
 
-When Docker and Tailscale need sudo, set `HAGENT_PLAYGROUND_SUDO=1` for `install`. The
-service then needs sudo with no password. `install` writes the settings to
+When Docker, Incus and Tailscale need sudo, set `HAGENT_PLAYGROUND_SUDO=1` for `install`.
+The service then needs sudo with no password. `install` writes the settings to
 `~/.config/hagent-playground-service.json`: the name of the computer, the first port, the
-use of sudo and the models. A change of this file applies with the next `update`.
+use of sudo and the models. A change of this file applies at the next start, so run
+`update`.
 
-- **Each start is fresh.** An update deletes the agents and the chats. A restart of the
-  computer and a fault do it too. Ask the others before you update it.
+- **The data stay.** The service behaves as a real installation. The agents with their
+  machines, the chats, the settings and Home Assistant stay after an update, a restart of
+  the computer and a fault. The machines run on while the app stops.
 - **An update** first builds the new version next to the old one. When the build fails,
-  the old version runs on, with its agents. When the new version does not start, the old
-  one starts again, with no agents. The command ends when the UI answers, and it prints
-  the commit and the addresses.
+  the old version runs on. Then the update stops the app and copies the data: the
+  database of the app, the files of HA and the token. The new app migrates its database,
+  as at a real update. When the new version does not start, the old one starts again with
+  the copy. So it loses nothing from before the update. The machines are not in the copy.
+  The command ends when the UI answers, and it prints the commit and the addresses.
+- **An update that something stops**, for example a power cut. `service.py` writes each
+  step in the file `change.json` of the service before it does the step. Each start reads
+  this file first. When the new version was not ready yet, the start puts the copy back
+  and runs the old version. When this fails, for example because the disk is full,
+  systemd tries it again each ten seconds. No version starts with half of the data.
+- **A branch with an older database** cannot use the data. A database cannot go back.
+  The update says so before it stops the old version, and it changes nothing.
+- **An empty service:** `mise run playground:service update --fresh feat/x`. This deletes
+  the agents, the chats and HA first. Ask the others before you do it. Use it also for a
+  branch with an older database.
+- **The machine image.** A machine keeps the system of its create. A new version of the
+  agent changes only the new machines, as on a real installation.
 - **The commit.** `update` looks for a branch of this name in `origin` first. Then it
   looks for the name in the repository that you are in. For work that you did not push,
-  commit it and use `update HEAD`. A commit from before this service cannot run.
+  commit it and use `update HEAD`. A commit from before the real Incus (TASK-308) cannot
+  run.
 - **One update at a time.** A second one stops with an error.
 - **The model** is the scripted one until you give the service keys. See "Real models of
   the service".
@@ -94,13 +123,29 @@ use of sudo and the models. A change of this file applies with the next `update`
   service.
 - **The start with the computer** needs `loginctl enable-linger` once. `install` tells
   you when it is missing.
-- **`remove`** deletes the containers, the images, the source copies, the unit, the
-  settings and the Tailscale rules of the service. The image of HA and the build cache
-  of Docker stay, because others can use them. The file with your keys stays too.
+- **`remove`** deletes the containers, the machines, all data, the images, the source
+  copies, the unit, the settings and the Tailscale rules of the service. The image of HA
+  and the build cache of Docker stay, because others can use them. The file with your keys
+  stays too. When `remove` fails, run it again: it goes on with the work that is left.
 
 **Who can use it.** Each device that can connect to these ports of the computer has full
-control of this playground. It can also run commands in the containers of the machines.
-Read "A weaker border" below. The access rules of Tailscale can limit who connects.
+control of this playground. It can also run commands in the machines. Read "The border of
+a machine" below. The access rules of Tailscale can limit who connects.
+
+### The move of a service from before TASK-308
+
+The old service had containers in the place of machines. Their files were in memory, and
+each start deleted all. So nothing can move. **The first update deletes the agents, the
+chats and the notes of the old service.**
+
+1. Tell the persons who use the service. Each one saves what they need: the texts of a
+   chat, and the files of an agent from its page **Files**.
+2. Install Incus (see "Start"). Check it with `sudo incus project list`.
+3. Run `mise run playground:service update --fresh`. Without `--fresh`, the update
+   refuses and changes nothing. The settings, the keys, the ports and the addresses stay.
+4. Make the agents again. From now on, they stay.
+
+When the new version does not start, the old version starts again, with no agents.
 
 ### Real models of the service
 
@@ -124,8 +169,8 @@ start, so run `update`. `status` shows the models of this start.
   one. To name others, set `HAGENT_PLAYGROUND_MODELS` for `install`, or
   change `models` in the settings of the service.
 - **The budgets** are the defaults of hagent: 0.50 USD for each agent and 5 USD for all
-  agents, for each day. **Each update and each other start makes a new database, so the
-  count starts again at zero.** Each device of the private network can also change the
+  agents, for each day. The count stays after an update and a restart. `update --fresh`
+  starts it again at zero. Each device of the private network can also change the
   budgets and the allowed models on the page **Settings**. Set a limit at the provider
   for a limit that nobody here can change.
 - **The prices.** The app refuses a model with no known price. At the start it gets the
@@ -136,14 +181,15 @@ start, so run `update`. `status` shows the models of this start.
 - **No quick check of a room.** The default agent looks for a small model with the
   provider of its chat model. The default list has none, so the chat model reads each
   message of a room.
-- **The keys** are in no unit file, log, page or machine. The unit names only the path of
-  the file. The app gets the keys in its environment, so a user of this computer who
+- **The keys** are in no unit file, log, page or machine. The service knows only the path
+  of the file. The app gets the keys in its environment, so a user of this computer who
   controls Docker can read them. **One limit:** the app sends a stream of a provider on as
   it is. A provider that repeats the key in a stream shows it to the machine. So use keys
   with a credit limit.
 
-`service.py` makes a systemd user unit. The unit runs `play.py serve`: a start with the
-built images that ends when a container ends. Then systemd starts it again after ten
+`service.py` makes a systemd user unit. The unit runs `service.py serve`. This ends the
+work of an update that something stopped, and then it becomes `play.py serve`: a start
+with the built images that ends when a container ends. Then systemd starts it again after ten
 seconds. The files of a version are in
 `~/.local/share/hagent-playground-service/versions/<commit>`.
 For each port there is one rule of Tailscale:
@@ -249,18 +295,28 @@ below "No known agent".
 
 | You change | You do |
 |---|---|
-| The agent (`agentd/src/`) | Nothing. The machine copies the change, and the agent starts again in about two seconds. |
+| The agent (`agentd/src/`) | `mise run playground:agent` |
 | The UI (`components/web/src/`) | Load the page again. The build takes a few seconds. |
 | The app (`components/hagentd/src/`) | `mise run playground:restart` |
-| hagent-cli, or the packages of a part | Stop the playground and start it again. |
+| hagent-cli, the image of the agent, or the packages of a part | Stop the playground and start it again. |
 | The integration | Stop the playground and start it again. |
 | The page of the model calls (`page/`) | Load the page again. |
 
-The agent can change its own program. A file of yours replaces the file of the agent
-only when you change it.
+`playground:agent` copies the `.py` and `.md` files of `agentd/src/` into each machine
+that runs, and starts the agents again. No machine gets another file of your folder, for
+example a `.env`. A machine is the home of its agent, and the agent can change its own
+program. So your files replace its files only when you run this command. It does not
+delete a file that you removed. A new agent has the files from the last build of the
+image.
 
 `mise run playground:logs` follows the logs. Name a container to see only one, for
-example `mise run playground:logs machine-1`.
+example `mise run playground:logs hagentd`. The page of an agent has the log of its
+machine. To look into a machine yourself, use Incus:
+
+```sh
+sudo incus --project=hagent-playground list
+sudo incus --project=hagent-playground exec <the machine> bash
+```
 
 ## Test
 
@@ -268,10 +324,15 @@ example `mise run playground:logs machine-1`.
 mise run playground:test
 ```
 
-The test starts its own playground with the scripted model, next to one that you use.
-It does the steps of "Start" in a browser at the width of a phone, then it tests the
-other functions with the API. At the end it deletes everything that it made. It is no
-part of `mise run check`.
+The test starts its own playground with the scripted model, next to one that you use. It
+does the steps of "Start" in a browser at the width of a phone, then it tests the other
+functions with the API. One test takes the real addresses of your computer and of its
+router, and proves that no part of the playground reaches them. The test needs the
+internet, because a machine installs a package with `uv` and one with `apt`. At the end it
+deletes its containers, machines and images, also after Ctrl-C or a `kill`. After a
+`kill -9`, find its name with `docker ps` and run
+`HAGENT_PLAYGROUND_PROJECT=<name> mise run playground:stop`. It is no part of
+`mise run check`.
 
 ## Room tests
 
@@ -289,15 +350,15 @@ mise run room-tests -- --list                      # The names of the talks.
 
 The command starts a playground of its own, with the name `hagent-room-tests` and free
 ports. It deletes this playground at the end, also after Ctrl-C. When something kills the
-command, the next start deletes what is left. The built images stay. Only one run at a time
-can use the computer.
+command, the next start deletes what is left. The built images stay. Only one run at a
+time can use the computer.
 
-- **The members.** The agents that a talk tests are real. Two other agents, two people
-  and a program follow the script. The two agents have a stopped machine, so they call no
-  model. The people sign in with Home Assistant, and the program is a connected program.
-- **Each try** has new agents and a new room. The playground has four machines, so two
-  talks run at the same time. The agents of the second one have a number in their names,
-  for example "Heating 2".
+- **The members.** The agents that a talk tests are real. Two other agents, two people and
+  a program follow the script. In the machines of the two agents, the service `agentd` is
+  off, so they call no model. The people sign in with Home Assistant, and the program is a
+  connected program.
+- **Each try** has new agents and a new room. Two talks run at the same time. The agents
+  of the second one have a number in their names, for example "Heating 2".
 - **The cost limit** (`--limit`, in USD) is the daily budget of hagent for all agents. No
   new model call starts after it, and the other talks do not start. The clock of this
   playground starts at 9 o'clock, so that the budget day does not end in a run.
@@ -324,56 +385,67 @@ can use the computer.
 | `HAGENT_PLAYGROUND_HOST` | empty | The name of the computer for others, for example `box.example.ts.net`. The UI and the page of the model calls then also answer to `https://` with this name and the same ports. A TLS proxy must be there (see "A permanent service"). |
 | `HAGENT_PLAYGROUND_MODELS` | empty | The only models that an agent can use with a real key, for example `openai/gpt-6-luna`. A comma or a space separates them. "Real models of the service" tells which one a new agent gets. Empty: each model. The service has its own default. |
 | `HAGENT_PLAYGROUND_KEY_FILE` | empty | A private file with the keys. Then no key of the environment counts. The service sets it. |
-| `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. With another name and other ports, two playgrounds run at the same time. |
-| `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker with sudo. |
+| `HAGENT_PLAYGROUND_PROJECT` | `hagent-playground` | The name before each container. It is also the name of the project in Incus. With another name and other ports, two playgrounds run at the same time. |
+| `HAGENT_PLAYGROUND_SUDO` | empty | `1` calls Docker and Incus with sudo. |
 | `HAGENT_PLAYGROUND_TAG` | `latest` | The tag of the images. The service has one for each commit. |
 | `HAGENT_PLAYGROUND_SERVICE` | `hagent-playground-service` | The name of the service. Only this name, or this name with `-<text>` after it, is allowed. With another name and other ports, two services run at the same time. |
 
-## What differs from a real machine
+## What differs from a real installation
 
-- **Four agents at most.** A fifth agent gets no machine: its status page shows "No
-  machine yet" and "The machine did not start". Delete an agent first.
-- **No systemd.** `systemctl`, timers and `systemd-run` fail. The instructions of the
-  agent name them. Use a background process or `tmux`. For `systemctl reload agentd`,
-  use `kill -HUP $(pgrep -o -f 'python -m agentd')`.
-- **No internet.** An agent cannot install packages, also not from a host that you
-  allow. The app cannot fetch skills. It fetches new prices only from OpenRouter, and
-  only with a real key.
-- **No versions.** The list of the versions is empty. A save or a revert fails with
-  an error. The log of the app says that it saved a version before a change of the
-  definition. This is not true here: the stand-in keeps nothing.
-- **Fixed limits.** Each machine has 1 CPU, and 2 GiB for its files and its programs
-  together, with no swap. A change of a limit has no effect. The page shows the limits
-  that the kernel holds, not the ones that you set.
-- **The numbers** come from the kernel, but from inside the container. So a hostile agent
-  can make its own numbers and its own list of files wrong. It can also cause a false
-  fault below "Machine disks" on the page System health. The app of a real machine
-  reads the numbers from outside. The use of the memory includes the files. The use of the
-  disk counts the folders that the agent can write to, not the system of the image.
-- **The processes** include two of the playground: `docker-init` and `runner.py`.
-- **A short log.** It has the output of the agent and of the programs that the agent
-  started with it. There is no log of the system. The log says so below "system".
-- **The files are in memory.** An agent can write to `/srv`, `/root`, `/home`, `/opt`,
-  `/var`, `/run` and `/tmp`. The rest of its system is read-only. Its files and its
-  programs together have 2 GiB of memory. A machine with an agent uses about 170 MB for
-  its files at the start. When a machine takes more than 2 GiB, or when its container
-  starts again, the agent starts from the beginning.
-- **A weaker border.** A real machine is an unprivileged system container in its own
-  virtual machine. Here it is an ordinary container on your computer. Do not test an
-  agent with bad intent here.
-- **The image** on the page is a small file with the manifest of the real image. So the
-  page shows the skills and the settings of the agent. Its files never start: the containers
-  have the real image already. So an address of another image has no effect.
+- **The border of a machine.** A real installation has Incus in a virtual machine of its
+  own. Here Incus runs on your computer. A machine is an unprivileged container: its root
+  user has no rights on your computer. But a fault of the Linux kernel is nearer. Do not
+  test an agent with bad intent here.
+- **Nesting.** The machines have the Incus setting `security.nesting`
+  (`machine.nesting`). Without it, systemd does not start on a computer with the kernel
+  setting `kernel.apparmor_restrict_unprivileged_unconfined=1`, for example Ubuntu. The
+  playground changes no kernel setting and no AppArmor profile of your computer.
+- **The image** of a machine comes from your source, and a container of the playground
+  serves it. Its address has no meaning outside. Nobody publishes this image.
+- **The home.** HA has demo devices, and the egress proxy reaches no address of your home
+  network, also not one that you allow. See "Security".
+
+All else is as on a real installation: systemd and the units of an agent, `apt` and `uv`,
+the limits, the versions and the way back, the files, the terminal, the processes and the
+ports. The list of the hosts that a machine reaches has the normal rules too. A new agent
+reaches the two hosts of the packages of Python. For `apt`, it asks you for
+`deb.debian.org:80`.
+
+## What stays
+
+Two things stay in Incus after a stop, so that the next start is fast. All playgrounds of
+a computer share them:
+
+- the storage pool `hagent-playground-machines`. A pool is the place of the files of the
+  machines. It is one file in `/var/lib/incus/disks`. It grows with its content, to 100
+  GiB at most.
+- the project `hagent-playground-images`, with the newest three images of the machines.
+  The name of an image is the hash of its content. So a start with the same agent imports
+  nothing.
+
+`mise run playground:clean` deletes both. It refuses while a playground runs. The
+playground marks what it makes in Incus. It does not use or delete a pool, a project, an
+image or a certificate that it did not make. The Docker
+images and the build cache of Docker also stay.
+
+The empty folder `/var/lib/hagent-p` stays too. Each playground has its machine folder
+there while it runs: the sockets between the app and the machines.
+
+The stop deletes the project of the playground with its machines, its versions and its
+certificate. When something kills the playground, run `mise run playground:stop`. The next
+start also deletes what is left.
 
 ## How it works
 
 ```text
-your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
-                      │            ├── recorder ─┬─ model (only with no key)
-                      │            │             └─ way-out ── the model providers
-                      │            │                           (only with a key)
-                      │            └── incus (the stand-in) ── runner.py ┐
-                      ├─ ha        two folders of each slot ──── machine-1 … machine-4
+your browser ── door ─┬─ net ── hagentd ──┬── ha (Home Assistant)
+                      │   │               ├── recorder ─┬─ model (only with no key)
+                      │   │               │             └─ way-out ── the model providers
+                      │   │               │                           (only with a key)
+                      │   │               ├── image (the image of the machines)
+                      │   │               └── incus (the gate) ── Incus ── the machines
+                      │   └─ the filter ── the internet           of your computer
+                      ├─ ha
                       └─ recorder (the page with the model calls)
 ```
 
@@ -387,19 +459,19 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `setup.py` runs once. It makes the user of HA, adds the integration, and names the
   image of a new agent and the allowed models. It uses the APIs that a person uses in the
   browser.
-- `incus.py` is the stand-in for Incus. It gives each new machine a free container.
-  When you delete an agent, it ends the container, and Docker starts it again. So the
-  next agent finds no file, no process and no log of the one before. It also copies the
-  source of the agent for the machines: only the `.py` and `.md` files of
-  `agentd/src/`. No machine sees another file of your folder, for example a `.env`.
-  For the page System health, it writes the file that the quota service of a real host
-  writes. The file says that something else than a btrfs quota holds the disk limits. It
-  says this only while each machine has a container that proves its limit.
-- `runner.py` is the first program of a machine. It starts the agent and connects it
-  to the sockets of the app. `wire.py` is its connection to the stand-in.
-- `files.py` gives the stand-in the files of the machine, with the file protocol that
-  Incus has (SFTP). It can only read. `use.py` reads the numbers and the limits that the
-  kernel has for the container. Both run in the machine, as a part of `runner.py`.
+- `machines.py` makes the project in Incus, its certificate and the storage pool. It gives
+  Incus the image, and it deletes the project at the end.
+- `incus_gate.py` is the way from the app to Incus. The app connects to a socket, as on a
+  real installation. The gate adds the certificate of this playground. Incus accepts it
+  only for this one project.
+- `filter.sh` is the filter on the way out of the app, of `door` and of `way-out`. It runs
+  in the containers `net`, `door-net` and `way-out-net`. Each of the three uses the
+  network of its container.
+- `Dockerfile` makes the files of the machine image from the image of the agent, as a
+  release does. The container `image` serves them.
+- The container `quota` runs the quota service of a real host for the storage pool
+  (`deploy/machine/hagent-qgroup-check.sh`).
+- `data.sh` copies the data of the service before an update.
 - `recorder.py` sends each model call on. `call_record.py` keeps the copies in memory.
   `conversation.py` makes the chats and the forks from them. The
   folder `page/` has the page. `withhold.py` looks for the key in each answer.
@@ -408,41 +480,60 @@ your browser ── door ─┬─ hagentd ──┬── ha (Home Assistant)
 - `model.py` is the scripted model.
 - `door.py` takes your connections. `way_out.py` leads to the model providers.
 
-The app has no code for the playground. It uses these options, which each install can
-use: `ingress.allowed_addresses`, `ingress.ui_dir`, `ingress.ui_origins`, `link.host`,
-`providers.base_urls`, `machine.incus_socket`, `machine.root_dir`,
-`machine.image_origins`, `machine.memory_mib`, `machine.disk_gib` and the range of the
-page ports. The test of the login also uses `login.ha_url`.
+The app has no code for the playground. It uses these options, which each install can use:
+`ingress.allowed_addresses`, `ingress.ui_dir`, `ingress.ui_origins`, `link.host`,
+`providers.base_urls`, `machine.incus_socket`, `machine.project`, `machine.pool`,
+`machine.root_dir`, `machine.idmap_base_first`, `machine.idmap_slots`, `machine.nesting`,
+`machine.image_origins` and the range of the page ports. The test of the login also uses
+`login.ha_url`.
 
 ## Security
 
-**The playground never reaches a real HA in your home.** Three rules make this true.
-Each one works without the others. The door and the way out are exceptions to the first
-rule, see below:
+**The playground never reaches a real HA in your home.** Four rules make this true. Each
+one works without the others:
 
-1. The containers are in an internal network. It has no route to your computer, to
-   your home network or to the internet. A machine has no network at all.
-2. The containers use only names below `playground.invalid`. No other network has such
-   a name. They have no name server and no search domain, so a wrong name finds
-   nothing.
-3. Each start makes a random value, and the HA of the playground shows it. The app and
+1. The containers are in an internal network. It has no route to your computer, to your
+   home network or to the internet. The exceptions are below. A machine has no network at
+   all: its only way out is the egress proxy of the app.
+2. **The filter** (`filter.sh`). Three containers have a second network, and a filter in
+   the kernel closes it before they start. It looks at the address of each packet. So it
+   also holds when a name gets another address after a check, and when the program starts
+   again. The programs have no right to change it. For the app, it refuses each IPv4
+   address that is not on the internet: private, link-local, multicast and shared ones,
+   and so the ones of a tailnet too. It also refuses the networks of your computer, also
+   public ones, and each IPv6 address.
+3. The containers use only names below `playground.invalid`. No other network has such a
+   name. Most containers have no name server.
+4. Each start makes a random value, and the HA of the playground shows it. The app and
    the set-up program read this value before they send HA anything else. When the
    value is wrong or missing, they stop.
 
 This HA also does not look for devices, and it does not show itself in a network.
 
-Two containers have a second network:
+**The project in Incus.** The app has full control of its machines, as on a real
+installation. Its certificate works only for the project of this playground. Incus refuses
+each call to another project, and the app cannot see the real socket. The project refuses
+a network device and a folder that is not of this playground. Incus calls two settings
+that the app needs "low-level": the filter of system calls and the range of the user IDs.
+With these settings, an app with bad intent can perhaps leave the project. So the border
+stops mistakes and not an attack by the app. An agent does not control the app.
 
-- `door`, because Docker publishes no port of an internal network. **The network does
-  not fully close this container.** Its second network has a gateway, and the gateway is
-  your computer. So the container can connect to a program that listens on all addresses
-  of your computer. Other computers get no usable address from it, so their answers do
-  not come back. Only the program `door.py` prevents such connections: it connects each
-  port to one fixed container, no request can name another one, and no code of an agent
-  runs there.
-- `way-out`, only when you set a real key. It leads to `api.openai.com`,
-  `api.anthropic.com` and `openrouter.ai`, and only to addresses on the internet. The
-  recorder encrypts its connections, so this container sees no key.
+These three containers have a second network:
+
+- The app, for its egress proxy. It knows the names of your home network, because Docker
+  asks the name server of your computer. So a program in the app can read such an
+  address, but it cannot connect to it.
+- `door`, because Docker publishes no port of an internal network. The filter lets only
+  the answers to your connections out. The program `door.py` also connects each port to
+  one fixed container, and no request can name another one.
+- `way-out`, only when you set a real key. The filter lets it reach only port 443 of the
+  addresses on the internet, with the same exceptions as for the app. The program
+  `way_out.py` leads only to `api.openai.com`, `api.anthropic.com` and `openrouter.ai`.
+  The recorder encrypts its connections, so this container sees no key.
+
+The filter also refuses a name server of your home network. This is no problem when your
+computer has a name server of its own, as `systemd-resolved` of Debian and Ubuntu. Docker
+then asks it from outside the container.
 
 More rules:
 
@@ -463,14 +554,10 @@ More rules:
   because it asks for the names of the agents.
 - The page of the model calls shows each text of a model or an agent as text. The browser
   runs only the script of the page. Another web site cannot read the page.
-- A machine mounts only the folders of its own slot, and it cannot write to them. The
-  app follows links in its machine folder, but only the stand-in can make a link
-  there: no machine mounts that folder.
-- The view of the files, the processes and the numbers of a machine uses the connection
-  that `runner.py` makes for the terminal too. It needs no other socket or right.
-- The programs of a machine are read-only mounts of single files: `runner.py`, `wire.py`,
-  `files.py` and `use.py`. They are public source code. The rule for a mount is: a machine
-  sees no data of the computer, and it gets no right.
-  The stand-in cannot look into a container. It asks the container and takes only whole
-  numbers. The app checks each path and each file as for a real machine.
-- No container has the socket of Docker or more rights than normal.
+- The egress proxy of the app has its normal checks above the filter. The app refuses a
+  name that leads to a private address, unless you allow this address.
+- The container `quota` has the right to change the storage pool, as the service of a real
+  host. It has no network, and no code of an agent runs there.
+- No container has the socket of Docker. Only `quota` and the containers of the filter
+  (`net`, `door-net` and `way-out-net`) have a right that a normal container does not
+  have.

@@ -54,8 +54,8 @@ The default agent uses Python 3.13 in its own uv project.
   channel (Rust). A new channel route needs a command in its `src/table.rs`.
   `docs/hagent-cli.md` is generated from this table.
 - `components/playground/`: the whole of hagent with a throwaway Home Assistant in
-  containers, for a test by hand (`mise run playground`) and by a program
-  (`mise run playground:test`). The app has no code for it. To try a branch on the
+  containers and its machines in the real Incus, for a test by hand
+  (`mise run playground`) and by a program (`mise run playground:test`). The app has no code for it. To try a branch on the
   shared playground, run `mise run playground:service status`, then `… update <branch>`.
   `mise run room-tests` plays talks in a room with real models on a playground of its own.
 - `components/web/`: the management UI (React, TanStack, Vite). Read
