@@ -4,10 +4,11 @@ title: Choose the number of test workers after the import is smaller
 status: In Progress
 assignee: []
 created_date: '2026-12-31 22:29'
-updated_date: '2026-12-31 23:14'
+updated_date: '2027-01-01 00:31'
 labels:
   - tooling
   - tests
+  - observing
 dependencies:
   - TASK-305
   - TASK-280.3
@@ -29,8 +30,14 @@ After both, measure the start again, remove the largest cost that is left, and c
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The CPU time of the app import, of one small test file and of the load of the suite in one worker is measured after TASK-305; the goal is a start of 3 s or less for one file
+- [x] #1 The CPU time of the app import, of one small test file and of the load of the suite in one worker is measured after TASK-305; the goal is a start of 3 s or less for one file
 - [ ] #2 The app suite is measured with 16, 24 and 32 workers on a quiet build server, with wall time, CPU time and peak memory
-- [ ] #3 The worker count on kraken follows from these runs, and the default stays safe on a small host
-- [ ] #4 docs/tooling.md gives the new times and the reason for the count
+- [x] #3 The worker count on kraken follows from these runs, and the default stays safe on a small host
+- [x] #4 docs/tooling.md gives the new times and the reason for the count
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2027-01-01: on main as 7960c036 and 2a26233f. One small test file takes 2.6 s (3.8 s before this task, 8.6 s before TASK-305). 16 workers on kraken and the default 8 stay: 24 and 32 gave no proven gain. Criterion 2 is open: the server was never quiet, the lowest load in 38 minutes was 28. The last landing took 165 s for the full check at a load of 66, and 2,929 CPU s.
+<!-- SECTION:NOTES:END -->
