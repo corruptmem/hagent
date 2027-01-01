@@ -174,7 +174,8 @@ them.
 ### Current check (TASK-280)
 
 `mise run check` runs its parts in parallel. Pytest-xdist starts separate
-processes called workers. The app uses 14 workers. The HA 2026.10 and
+processes called workers. The app uses 8 workers, and 16 on kraken (see "The
+number of test workers"). The HA 2026.10 and
 2026.11 integration suites run at the same time with 8 and 2 workers,
 respectively. The four front-end checks run as separate tasks. ESLint uses
 2 threads and checks every file. Vitest uses one worker for each 5 CPUs, at
@@ -226,6 +227,32 @@ medians of 5 runs, before and after in turns. The suite has 2 runs.
 The load of the whole suite is the same, because a test file imports Pydantic AI.
 The rest of this load has many small parts: the search of pytest for tests, the
 test modules and the model classes of the app. No single part is above 0.6 s.
+
+## The number of test workers (TASK-280.2)
+
+Measured on kraken (40 CPUs) on 2027-01-01 with the app tests alone, commit
+`b136161f`. The computer was busy with other work for the whole time: the lowest load in
+38 minutes before the runs was 28. So these are not the times of a quiet computer.
+The order was 16, 24, 32, 32, 24, 16. All runs passed.
+
+| Workers | Wall time | CPU time | Peak memory | Mean load |
+| --- | --- | --- | --- | --- |
+| 16 | 143 s, 115 s | 834 s, 677 s | 5.0 GB, 5.0 GB | 49, 63 |
+| 24 | 123 s, 112 s | 892 s, 787 s | 6.7 GB, 6.4 GB | 61, 68 |
+| 32 | 114 s, 116 s | 904 s, 918 s | 8.1 GB, 8.5 GB | 65, 66 |
+
+The peak memory is the sum of the proportional memory of all processes of the run,
+read every 2 s.
+
+- 32 workers are not faster than 24. They use more CPU time and more memory.
+- The means of 24 and 16 workers differ by 12 s. The two runs with 16 workers differ by
+  28 s. So these runs do not prove that 24 is faster.
+- Each more worker costs about 10 s of CPU time, the time to load the suite, and about
+  0.2 GB.
+
+So kraken keeps 16 workers. The full check also runs the other suites at the same time,
+so the app tests do not have all CPUs. A run on a quiet computer can show that 24 is
+better. The default stays at 8 for a small host.
 
 ## How to find a slow test
 
