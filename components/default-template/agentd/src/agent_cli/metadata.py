@@ -139,15 +139,18 @@ def _description(name: str, data: bytes) -> str | None:
     return _line(f"{about} {head.get('when_to_use') or ''}")
 
 
-def _digest(folder: Path, trusted: bool) -> str:
+def _digest(folder: Path, *, trusted: bool, own: bool) -> str:
     """A short hash of the trust and of each file. A link is refused: it can lead to a
-    file of another skill."""
+    file of another skill. Python can write a cache into a skill of the template
+    (``own``). The folder of the app is read-only, so each file there is a part of the
+    skill."""
     found = hashlib.sha256(b"operator" if trusted else b"other")
     for path in [folder, *sorted(folder.rglob("*"))]:
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             msg = f"{path.name} is a link or no file"
             raise ValueError(msg)
-        if path.is_file() and "__pycache__" not in path.parts:
+        cache = own and "__pycache__" in path.relative_to(folder).parts
+        if path.is_file() and not cache:
             name = str(path.relative_to(folder)).encode(errors="replace")
             data = hashlib.sha256(path.read_bytes()).digest()
             found.update(b"%d:%s%s" % (len(name), name, data))
@@ -162,7 +165,7 @@ def _read(folder: Path, trusted: Collection[str] | None) -> list[Skill]:
         name, place = file.parent.name, file.parent
         good = trusted is None or name in trusted
         try:
-            digest = _digest(place, good)
+            digest = _digest(place, trusted=good, own=trusted is None)
             text = _description(name, file.read_bytes())
         except (
             OSError,

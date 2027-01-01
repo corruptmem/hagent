@@ -2061,7 +2061,12 @@ def test_a_path_of_a_skill_stands_for_one_text_and_one_trust(tmp_path: Path) -> 
     assert not first.exists()
     other = listed()
     new_set(4, "More.\n", trusted=False)
-    assert len({first, other, listed()}) == 3
+    more = listed()
+    # The app takes a file with each name.
+    cache = run / ".gen-4/skills/heating/__pycache__"
+    cache.mkdir()
+    (cache / "rule.md").write_text("Rule.")
+    assert len({first, other, more, listed()}) == 4
 
 
 def test_an_installed_skill_hides_the_one_of_the_template(tmp_path: Path) -> None:
