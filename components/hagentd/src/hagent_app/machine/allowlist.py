@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
-from hagent_app.machine.stop_command import is_stop
+from hagent_app.machine.process_commands import SCAN, SNAPSHOT, is_stop
 
 CHANNEL_SOCKET = "hagent.sock"
 CHANNEL_TCP = "tcp:127.0.0.1:3180"
@@ -207,8 +207,8 @@ OOM_COMMAND = (
 
 
 def check_exec(command: Sequence[str]) -> None:
-    """Refuse each command but journal reads and the fixed process stop."""
-    if tuple(command) == OOM_COMMAND or is_stop(command):
+    """Refuse each command but journal reads and the fixed process commands."""
+    if tuple(command) in (OOM_COMMAND, SCAN, SNAPSHOT) or is_stop(command):
         return
     fixed = command[: len(_EXEC)]
     if (

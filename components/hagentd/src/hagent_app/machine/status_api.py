@@ -154,16 +154,12 @@ class StatusApi:
                 async with audited(
                     parts.audit, agent, "stop_command", "machine", body, MACHINE_ORIGIN
                 ):
-                    if not await parts.monitor.stop(
-                        agent.id, body["pid"], body["started"]
-                    ):
-                        raise RequestError(  # noqa: TRY301 - mark the audit row as failed
-                            "command_changed",
-                            "Cannot stop this command. Check the process list again.",
-                        )
+                    await parts.monitor.stop(agent.id, body["pid"], body["started"])
         except RequestError as err:
             raise ApiError(
-                409 if err.code == "command_changed" else 503, err.code, err.message
+                409 if err.code in {"command_changed", "machine_not_running"} else 503,
+                err.code,
+                err.message,
             ) from err
         return json_response({"stopped": True}, headers=HEADERS)
 

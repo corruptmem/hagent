@@ -32,11 +32,12 @@ from hagent_app.machine.monitor import (
     MachineMonitor,
     MonitorLimits,
 )
+from hagent_app.machine.process_commands import SCAN, SNAPSHOT, STOP
 from hagent_app.machine.states import MachineStatus
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.wait import wait_until
-from test_machine_browse import AGENT, FIFO, Disk, Node, _front, _Reader, link
+from test_machine_browse import AGENT, FIFO, Disk, Node, _front, _Reader
 from test_machine_terminal import Audit
 
 if TYPE_CHECKING:
@@ -274,83 +275,109 @@ async def test_all_open_panels_share_one_read(env: Env) -> None:
 
 
 async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
-    def add(pid: int, parent: int, line: bytes, unit: str = "custom") -> None:
-        env.process(pid, "test", line, 0, 1)
-        path = f"/proc/{pid}".encode()
-        env.disk.add(
-            path + b"/stat",
-            kernel_file(
-                stat_line(pid, "test", 0, 1).replace(b"S 1 ", f"S {parent} ".encode())
-            ),
-        )
-        env.disk.add(
-            path + b"/cgroup",
-            kernel_file(f"0::/lxc.payload.test/system.slice/{unit}.service\n".encode()),
-        )
+    def row(pid: int, parent: int, cmd: str, unit: str = "custom") -> dict[str, Any]:
+        return {
+            "pid": pid,
+            "parent": parent,
+            "started": 50,
+            "cmd": cmd,
+            "unit": unit + ".service",
+            "name": "test",
+            "pages": 1,
+            "ticks": 0,
+        }
 
-    add(2, 1, b"supervisor")
-    add(3, 2, b"custom\0--primary")
-    add(4, 3, b"sh\0-c\0# Gather\x1b data\nsleep 100")
-    add(5, 4, b"sleep\x00100")
-    add(6, 2, b"detached")
-    add(7, 1, b"web", "views")
-    add(8, 1, b"log", "system")
-    env.disk.add(
-        b"/etc/systemd/system/views.service",
-        kernel_file(b"[Unit]\nDescription=Graphs\x1b daily\n[Service]\n"),
-    )
-    env.disk.add(b"/etc/systemd/system/system.service", kernel_file(b""))
-    env.disk.add(
-        b"/proc/1/net/tcp",
-        kernel_file(b"header\n0: 0100007F:1F90 0 0A 0 0 0 0 0 921\n"),
-    )
-    env.disk.add(b"/proc/7/fd/3", link(b"socket:[921]"))
+    rows = [
+        row(2, 1, "supervisor"),
+        row(3, 2, "custom\0--primary"),
+        row(4, 3, "sh\0-c\0# Gather\x1b data\nsleep 100"),
+        row(6, 1, "detached"),
+        row(7, 1, "web", "views@1"),
+        row(8, 1, "log", "system@2"),
+    ]
+    rows[4]["ports"] = [8080]
+
+    def snapshot() -> None:
+        env.says(
+            json.dumps(
+                {
+                    "rows": rows,
+                    "uptime": 1000,
+                    "more": False,
+                    "descriptions": {"views@1.service": "Graphs\x1b daily"},
+                }
+            ).encode()
+        )
+        env.clock.now += 2
+
+    snapshot()
     _, body = await env.get("state")
     old = body["processes"]["groups"]
     assert not old["commands"] and not old["services_known"]
+    assert [e["command"] for e in env.fake.execs] == [list(SNAPSHOT)]
+    assert env.disk.connections == 0
     env.values.manifest = Manifest(
         manifest=1,
         name="Test",
         agent_service="custom.service",
         agent_worker=("--primary",),
-        image_services=("system.service",),
+        image_services=("system@.service",),
     )
-    env.clock.now += 2
+    rows[2]["ticks"] = 150
+    rows.extend(row(n, 1, "system", "system@2") for n in range(10, 32))
+    rows.append(row(33, 4, "sleep 100"))
+    rows.append(row(34, 2, "newest"))
+    snapshot()
     _, body = await env.get("state")
     groups = body["processes"]["groups"]
+    assert body["processes"]["more"]
     assert [p["pid"] for p in groups["program"]["items"]] == [2, 3]
     jobs = {j["pid"]: j for j in groups["commands"]}
-    assert set(jobs) == {4, 6}
+    assert set(jobs) == {4, 6, 34} and not jobs[6]["stoppable"]
     assert jobs[4]["memory"] == 8192 and jobs[4]["title"] == "Gather  data"
+    assert jobs[4]["cpu"] == 0.75
     assert groups["services"][0]["description"] == "Graphs  daily"
     assert [(s["title"], s["ports"]) for s in groups["services"]] == [
-        ("views.service", [8080])
+        ("views@1.service", [8080])
     ]
-    assert [p["pid"] for p in groups["system"]] == [8]
 
-    async def stop(pid: int, started: int = 50) -> int:
+    async def stop(pid: int, started: int = 50) -> str:
         async with env.api.post(
             f"/api/agents/{AGENT}/machine/processes/stop",
             json={"pid": pid, "started": started},
         ) as response:
-            return response.status
+            body = await response.json()
+            return "ok" if response.status == 200 else str(body["error"]["code"])
 
-    for pid in (2, 3, 5, 7, 8):
-        assert await stop(pid) == 409
-    assert await stop(4, 51) == 409
-    assert not env.fake.execs
-    env.says(b"")
-    assert await stop(4) == 200
-    assert env.fake.execs[0]["command"][-3:] == ["custom.service", "4:50:3", "5:50:4"]
+    env.fake.execs.clear()
+    for pid in (2, 3, 6, 7, 8, 33):
+        assert await stop(pid) == "command_changed"
+    assert await stop(4, 51) == "command_changed"
+    assert all(e["command"] == list(SCAN) for e in env.fake.execs)
+    assert await stop(4) == "ok"
+    assert env.fake.execs[-1]["command"] == [*STOP, "custom.service", "4:50:3"]
     assert env.values.audit.calls[-1].request == {"pid": 4, "started": 50}
     assert env.values.audit.ends[-1][1] == "ok"
+    rows[1]["cmd"] = "custom --changed"
+    snapshot()
+    _, body = await env.get("state")
+    assert not any(j["stoppable"] for j in body["processes"]["groups"]["commands"])
+    assert await stop(3) == "processes_unknown"
+    env.says(b"", code=127)
+    assert await stop(4) == "stop_unavailable"
+    await env.machines.stop(AGENT)
+    env.fake.execs.clear()
+    assert await stop(4) == "machine_not_running"
+    assert not env.fake.execs and not env.disk.connections
 
 
 async def test_hostile_processes_cannot_grow_the_answer(env: Env) -> None:
+    env.says(b'{"rows":[{"pid":true}]}')  # Invalid guest data falls back to SFTP.
     for pid in range(100, 400):
         env.process(pid, "a) S (b", b"x" * 100_000, 1, 10**18)
     _, body = await env.get("state")
     found = body["processes"]
+    assert "groups" not in found
     assert found["more"] is True
     assert len(found["items"]) == LIMITS.shown
     assert found["count"] == LIMITS.processes

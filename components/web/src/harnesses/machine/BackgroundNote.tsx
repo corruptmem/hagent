@@ -30,7 +30,8 @@ export function BackgroundNote({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const count = state.data?.processes?.groups?.commands.length;
+  const groups = state.data?.processes?.groups;
+  const count = groups?.program_known === false ? 0 : groups?.commands.length;
   if (!idle || !count || state.isError || state.data?.state !== "running")
     return null;
   return (

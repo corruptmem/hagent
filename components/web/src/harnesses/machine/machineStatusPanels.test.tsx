@@ -273,7 +273,8 @@ describe("/status (TASK-210.25)", () => {
       started: 42,
       age: 5,
       items: [],
-      ports: [],
+      ports: [8811, 8812],
+      stoppable: true,
       cpu: null,
       memory: 0,
     };
@@ -284,7 +285,7 @@ describe("/status (TASK-210.25)", () => {
         groups: {
           program: null,
           commands: [entry],
-          services: [],
+          services: [{ ...entry, title: "worker.service", ports: [8811] }],
           system: [],
           omitted: 0,
           agent_known: true,
@@ -294,6 +295,8 @@ describe("/status (TASK-210.25)", () => {
     });
     const { panel } = await open("status", "Status");
     fireEvent.click(await panel.findByText("Build"));
+    expect(panel.getByText(/shared by Build, worker.service/)).toBeVisible();
+    expect(panel.getByText("Listening on :8812")).toBeVisible();
     fireEvent.click(panel.getByText("Stop command"));
     expect(reads("processes/stop")).toHaveLength(0);
     fireEvent.click(panel.getByText("Stop now"));

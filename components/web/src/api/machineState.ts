@@ -32,6 +32,7 @@ export interface MachineProcess {
 export interface ProcessGroup extends Omit<MachineProcess, "command"> {
   title: string;
   description?: string | null;
+  stoppable?: boolean;
   started: number;
   age: number | null;
   ports: number[];
@@ -42,6 +43,7 @@ export interface ProcessGroups {
   program: ProcessGroup | null;
   commands: ProcessGroup[];
   services: ProcessGroup[];
+  program_known?: boolean;
   agent_known: boolean;
   services_known: boolean;
   system: MachineProcess[];

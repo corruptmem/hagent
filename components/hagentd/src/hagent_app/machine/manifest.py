@@ -257,7 +257,13 @@ class Manifest(_Part):
     name: _Label
     agent_service: _Unit | None = None
     agent_worker: Annotated[tuple[_Label, ...], Field(max_length=16)] = ()
-    image_services: Annotated[tuple[_Unit, ...], Field(max_length=256)] | None = None
+    image_services: (
+        Annotated[
+            tuple[Annotated[str, Field(max_length=255), _Plain], ...],
+            Field(max_length=1024),
+        ]
+        | None
+    ) = None
     description: _Text = ""
     skills: Annotated[tuple[Skill, ...], Field(max_length=MAX_SKILLS)] = ()
     settings: Annotated[tuple[Setting, ...], Field(max_length=MAX_SETTINGS)] = ()

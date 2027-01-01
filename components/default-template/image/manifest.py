@@ -26,7 +26,11 @@ def manifest(folder: Path = SKILLS) -> dict[str, Any]:
         "agent_service": "agentd.service",
         "agent_worker": ["-m", "agent_cli", "--session", "main"],
         "image_services": sorted(
-            p.name for p in Path("/etc/systemd/system").glob("*.service")
+            {
+                p.name
+                for base in ("/etc", "/usr/lib", "/run")
+                for p in (Path(base) / "systemd/system").glob("*.service")
+            }
         ),
         "name": "Default agent",
         "description": "Works in its own Debian machine with a shell. It can write"

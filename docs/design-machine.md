@@ -396,8 +396,8 @@ Three optional fields help the Status panel identify processes. Older apps
 ignore them. `agent_service` names the systemd unit of the agent, for example
 `worker.service`. For a supervisor, `agent_worker` lists the first arguments
 after the program name of its main child. The panel treats both as the agent.
-`image_services` lists the service file names in `/etc/systemd/system` at build
-time. An empty list means that the image has none there.
+`image_services` lists the service file names in the systemd system folders under
+`/etc`, `/usr/lib` and `/run` at build time. An empty list means that the image has none there.
 
 | Type | Value | Default |
 |---|---|---|
@@ -7970,44 +7970,50 @@ sends nothing for them.
   both, the use is not known.
 - **Invalid PID.** Incus gives this error for a moment while a machine stops.
   The panel then shows the state "Stopping".
-- **Processes and ports** come from `/proc` of the machine, through the SFTP
-  call of section 18.10. So the app runs no program of the machine for them.
-  Root in the machine can change what is there. The app limits the bytes, the
-  number and the time, and shows text only.
+- **Processes and ports** come from one fixed Python command in the machine.
+  It reads `/proc` and gives socket and description lookups half a second.
+  The app checks the answer as untrusted data. It limits the read to four
+  seconds, 8 MiB and 5000 processes. It limits only the system group to
+  400 processes. If the command fails, the app tries a flat list through
+  SFTP (section 18.10), with its own four seconds and 400 processes.
 - **Health of a port** is only: a program listens there. The app sends no
   request to it.
 
 A **control group** is a set of processes that the kernel tracks together.
-The app reads the service name from the end of `/proc/PID/cgroup`. Incus can
-add the container path before `system.slice`. A new session or a double fork
+The reader takes the last service name in `/proc/PID/cgroup` at any depth.
+It treats the oldest child of PID 1 in the agent unit as its leader. A new session or a double fork
 keeps the group. Each child of the agent program starts a row. Its descendants
 in the same group contribute their CPU and memory. The supervisor can adopt
 a detached child. It then has a row of its own. A tmux server has one row for
 all its sessions. A shell comment can supply the title only while the shell
 still has it in its arguments. The panel falls back to the current command.
 
-A running service counts as local if it has a regular unit file in
-`/etc/systemd/system` whose name was absent from the image list. This test
-cannot tell who installed it. The app matches the socket number in the TCP
+The page folds a service only when the image list has its name or its
+template name. For example, `worker@1.service` can use `worker@.service`.
+Other services include temporary units and packages installed later.
+The list cannot tell who installed them. The app matches the socket number in the TCP
 table to links in `/proc/PID/fd`. A declared port stays visible even when
 the owner is unknown or nothing listens. The state of a service means that
 its group has live processes. It does not prove that the service works.
 The closed Machine details section holds system processes, image data and
 state changes. History holds the current definition after the versions.
 
-Without the image list or a directory read, the page groups all other
+Without the image list, the page groups all other
 services by name and marks their origin unknown. Without the agent service
 name, it does not guess which service runs the agent. Stop is unavailable
 in that case. A service can restart after a signal. The page offers Stop
-only for individual command trees.
+only for individual command trees. A detached child of PID 1 stays
+visible without Stop. If the main worker no longer matches its arguments,
+the page explains why Stop is unavailable.
 
 After confirmation the app records the command ID and start time and reads
 the tree again. It runs a fixed Python 3 command inside the machine. A
 **pidfd** is a file descriptor that identifies one process even if its
-number gets used again. The command opens these descriptors and checks
-the group, parent and start time before it sends TERM. One second later
-it sends KILL to survivors in the same group. A later child can escape
-this snapshot. The machine can replace Python or change its own data.
+number gets used again. The stop command checks the root, its parent,
+group and start time. It finds the current children and opens descriptors.
+A child that already ended needs no signal. The command sends TERM, waits
+one second and looks again before KILL. It keeps the descriptors for
+children that lost their parent. A child that escapes both reads can survive. The machine can replace Python or change its own data.
 The app limits time and output and never treats the result as host data.
 
 #### Logs panel
@@ -8663,7 +8669,7 @@ device that makes a program act as if a person types at a real terminal.
   revert it, stop it and read its files. A shell adds no new access to the
   host: root in the machine is the unprivileged root of the container.
 - **The allowlist.** The new check `check_terminal` takes this one command
-  only. `check_exec` permits journal reads and the fixed command stop. The
+  only. `check_exec` permits journal reads and fixed process commands. The
   app sends no command of its own to the shell. Only the operator types.
 - **Incus.** The app starts an interactive exec with a PTY of the size of the
   panel. Incus gives an interactive command one data stream and one control

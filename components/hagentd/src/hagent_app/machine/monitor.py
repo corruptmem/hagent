@@ -7,8 +7,7 @@
 - **The state, CPU, memory and disk** come from Incus and the kernel of the
   host. The machine cannot change them.
 - **The processes and the open ports** come from ``/proc`` of the machine,
-  through the SFTP call of Incus (``sftp.py``). The state read runs no program
-  of the machine. Root in the machine can still change what is there. The app
+  through a fixed program or the SFTP fallback. The machine controls both. The app
   limits the bytes, the number and the time, and shows text only.
 
 An argument of a process can hold a key. No log and no table of the app gets
@@ -28,11 +27,19 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError
 
+from hagent_app.machine.grants import RequestError
 from hagent_app.machine.incus import IncusError
-from hagent_app.machine.process_groups import Process, clean, groups, title_of, trees
+from hagent_app.machine.process_commands import SCAN, SNAPSHOT, STOP
+from hagent_app.machine.process_groups import (
+    Process,
+    clean,
+    groups,
+    system_unit,
+    trees,
+)
 from hagent_app.machine.sftp import SftpClient, SftpError, SftpProtocolError
+from hagent_app.machine.snapshot import MAX_OUTPUT, Snapshot
 from hagent_app.machine.states import start_time
-from hagent_app.machine.stop_command import STOP
 
 if TYPE_CHECKING:
     from hagent_app.machine.incus import IncusClient
@@ -80,8 +87,9 @@ class Inside:
     listening: frozenset[int] | None
     at: float
     uptime: int | None
-    local: dict[str, str | None] | None
+    descriptions: dict[str, str]
     ports: dict[int, set[int]]
+    grouped: bool = True
 
 
 @dataclass(slots=True)
@@ -131,7 +139,7 @@ def parse_stat(data: bytes) -> tuple[int, int, int, str, int] | None:
     return started, min(ticks, _MAX), min(pages * _PAGE, _MAX), name, parent
 
 
-def listening_ports(table: bytes, sockets: dict[bytes, int]) -> set[int]:
+def listening_ports(table: bytes) -> set[int]:
     """The TCP ports of ``/proc/<pid>/net/tcp`` or ``tcp6`` that answer on
     127.0.0.1."""
     found: set[int] = set()
@@ -148,10 +156,7 @@ def listening_ports(table: bytes, sockets: dict[bytes, int]) -> set[int]:
         }
         with contextlib.suppress(ValueError):
             if loopback:
-                number = int(port, 16)
-                found.add(number)
-                if len(parts) > 9 and parts[9].isdigit():  # noqa: PLR2004 - socket inode
-                    sockets[b"socket:[" + parts[9] + b"]"] = number
+                found.add(int(port, 16))
     return found
 
 
@@ -188,83 +193,7 @@ async def _process(
     started, ticks, memory, name, parent = found
     args = tuple(line.rstrip(b"\0").decode("utf-8", "replace").split("\0"))
     command = clean(" ".join(args) or f"[{name}]", limits.chars)
-    unit = ""
-    # Incus can put the container path before system.slice.
-    with contextlib.suppress(SftpError):
-        group = await _file(sftp, b"/proc/" + pid + b"/cgroup", 1024)
-        match = re.fullmatch(
-            rb"0::/(?:[^\n]+/)?system\.slice/([^/\n]+\.service)\n", group
-        )
-        if match:
-            unit = clean(match[1].decode("utf-8", "replace"), 255)
-    return Process(
-        int(pid),
-        started,
-        ticks,
-        memory,
-        command,
-        parent,
-        unit,
-        args,
-        title_of(args, command),
-    )
-
-
-async def _description(sftp: SftpClient, name: bytes) -> str | None:
-    """Read a literal Description in [Unit]. Do not expand systemd specifiers."""
-    with contextlib.suppress(SftpError):
-        data = await _file(sftp, b"/etc/systemd/system/" + name, 8192)
-        unit = False
-        for raw in data.splitlines():
-            line = raw.strip()
-            if line.startswith(b"["):
-                unit = line == b"[Unit]"
-            key, equals, value = line.partition(b"=")
-            if unit and equals and key.strip() == b"Description":
-                return clean(value.decode("utf-8", "replace"), 100).strip() or None
-    return None
-
-
-async def _units(
-    sftp: SftpClient, limit: int, processes: list[Process]
-) -> dict[str, str | None] | None:
-    running = {p.unit.encode() for p in processes if p.unit}
-    found: dict[str, str | None] = {}
-    with contextlib.suppress(SftpError):
-        async with contextlib.aclosing(sftp.entries(b"/etc/systemd/system")) as entries:
-            count = 0
-            async for name, attrs in entries:
-                count += 1
-                if count > limit:
-                    return None
-                if attrs.is_file and name in running:
-                    found[name.decode()] = await _description(sftp, name)
-        return found
-    return None
-
-
-async def _owners(
-    sftp: SftpClient, processes: list[Process], sockets: dict[bytes, int], limit: int
-) -> dict[int, set[int]]:
-    """Match the socket inode to a file descriptor. A missing match is unknown."""
-    owners: dict[int, set[int]] = {}
-    if not sockets:
-        return owners
-    for p in processes:
-        if not p.unit:
-            continue
-        path = f"/proc/{p.pid}/fd".encode()
-        with contextlib.suppress(SftpError):
-            async with contextlib.aclosing(sftp.entries(path)) as entries:
-                async for name, _ in entries:
-                    limit -= 1
-                    if limit < 0:
-                        return owners
-                    with contextlib.suppress(SftpError):
-                        target = await sftp.readlink(path + b"/" + name)
-                        if target in sockets:
-                            owners.setdefault(p.pid, set()).add(sockets[target])
-    return owners
+    return Process(int(pid), started, ticks, memory, command, parent, "", args, command)
 
 
 async def read_inside(
@@ -277,18 +206,20 @@ async def read_inside(
     async with contextlib.aclosing(sftp.entries(b"/proc")) as found:
         async for name, _ in found:
             entries += 1
-            if entries > limits.entries or len(pids) >= limits.processes:
+            if entries > limits.entries:
                 more = True
                 break
             if len(name) <= 7 and name.isdigit():  # noqa: PLR2004 - the largest PID
                 pids.append(name)
+    if len(pids) > limits.processes:
+        more = True
+        pids = sorted(pids, key=int)[-limits.processes :]
     at = clock()
     processes = [
         process
         for pid in pids
         if (process := await _process(sftp, pid, limits)) is not None
     ]
-    sockets: dict[bytes, int] = {}
     listening: set[int] | None = set()
     for file in (b"tcp", b"tcp6"):
         try:
@@ -300,20 +231,47 @@ async def read_inside(
                 break
             continue
         if listening is not None:
-            listening |= listening_ports(table, sockets)
-    uptime = None
-    with contextlib.suppress(SftpError, ValueError):
-        uptime = min(
-            _MAX, int((await _file(sftp, b"/proc/uptime", 64)).partition(b".")[0])
-        )
+            listening |= listening_ports(table)
     return Inside(
         processes,
         more,
         None if listening is None else frozenset(listening),
         at,
-        uptime,
-        await _units(sftp, limits.entries, processes),
-        await _owners(sftp, processes, sockets, limits.entries),
+        None,
+        {},
+        {},
+        grouped=False,
+    )
+
+
+def _decode(
+    output: bytes, at: float, limits: MonitorLimits, manifest: Manifest | None
+) -> Inside:
+    data = Snapshot.model_validate_json(output, strict=True)
+    image = set(manifest.image_services or ()) if manifest else set()
+    agent = manifest.agent_service if manifest else None
+    processes = []
+    system = []
+    seen: set[int] = set()
+    for row in data.rows:
+        if row.pid in seen:
+            raise ValueError
+        seen.add(row.pid)
+        process = row.process(limits.chars)
+        if process.unit != agent and system_unit(process.unit, image):
+            system.append(process)
+        else:
+            processes.append(process)
+    # Never spend the command budget on system processes. Retain all commands
+    # and services within the independent wire limit.
+    return Inside(
+        processes + system[: limits.processes],
+        data.more or len(system) > limits.processes,
+        None if data.listening is None else frozenset(data.listening),
+        at,
+        data.uptime,
+        {k: clean(v, 100) for k, v in data.descriptions.items()},
+        {r.pid: set(r.ports) for r in data.rows if r.ports},
     )
 
 
@@ -386,30 +344,65 @@ class MachineMonitor:
             return entry.value
         return {**entry.value, "state": moving}
 
-    async def stop(self, agent_id: str, pid: int, started: int) -> bool:
-        """A new read, independent of the cache. Never take child IDs from the UI."""
-        machine = await self._machines.find(agent_id)
-        if machine is None:
-            return False
-        inside = await self._inside(machine)
-        if inside is None or inside.more:
-            return False
-        _, commands = trees(inside.processes, self._manifest_of(agent_id))
-        for tree in commands:
-            root = tree[0]
-            if (root.pid, root.started) == (pid, started):
-                command = (
-                    *STOP,
-                    root.unit,
-                    *(f"{p.pid}:{p.started}:{p.parent}" for p in tree),
+    async def stop(self, agent_id: str, pid: int, started: int) -> None:
+        """Check membership again without reading ports or unit files."""
+        async with asyncio.timeout(self._limits.state_seconds):
+            machine = await self._machines.find(agent_id)
+            if machine is None or await self._machines.state(agent_id) != "running":
+                raise RequestError("machine_not_running", "The machine does not run.")
+            try:
+                inside = await self._snapshot(machine, SCAN)
+            except ValueError:
+                raise RequestError(
+                    "processes_unknown",
+                    "The machine did not give a usable process list.",
+                ) from None
+            except IncusError:
+                raise _unavailable() from None
+            program, commands, identified = trees(
+                inside.processes, self._manifest_of(agent_id)
+            )
+            if not identified:
+                raise RequestError(
+                    "processes_unknown", "The app cannot identify the agent program."
                 )
-                async with asyncio.timeout(self._limits.state_seconds):
-                    result = await self._incus.run_fixed(
-                        machine.name, machine.paths, command, 1024
-                    )
-                self.forget(agent_id)
-                return result.code == 0
-        return False
+            parents = {p.pid for p in program}
+            for tree in commands:
+                root = tree[0]
+                if (root.pid, root.started) == (
+                    pid,
+                    started,
+                ) and root.parent in parents:
+                    await self._signal(machine, root)
+                    self.forget(agent_id)
+                    return
+            raise _changed()
+
+    async def _signal(self, machine: Machine, root: Process) -> None:
+        command = (*STOP, root.unit, f"{root.pid}:{root.started}:{root.parent}")
+        try:
+            result = await self._incus.run_fixed(
+                machine.name, machine.paths, command, 1024
+            )
+        except IncusError:
+            raise _unavailable() from None
+        if result.code == 2:  # noqa: PLR2004 - identity changed
+            raise _changed()
+        if result.code != 0:
+            raise _unavailable()
+
+    async def _snapshot(self, machine: Machine, command: tuple[str, ...]) -> Inside:
+        at = self._clock()
+        result = await self._incus.run_fixed(
+            machine.name, machine.paths, command, MAX_OUTPUT
+        )
+        if result.cut:
+            raise ValueError
+        if result.code != 0:
+            raise _unavailable()
+        return _decode(
+            result.output, at, self._limits, self._manifest_of(machine.agent_id)
+        )
 
     def forget(self, agent_id: str) -> None:
         """The state changed: the next read asks Incus. A read that runs now can
@@ -507,6 +500,12 @@ class MachineMonitor:
             return None
         self._reads += 1
         try:
+            with contextlib.suppress(
+                TimeoutError, RequestError, IncusError, OSError, ClientError, ValueError
+            ):
+                async with asyncio.timeout(self._limits.seconds):
+                    return await self._snapshot(machine, SNAPSHOT)
+            # Old images may have no Python. The flat list needs only SFTP.
             async with (
                 asyncio.timeout(self._limits.seconds),
                 self._incus.files(machine.name, machine.paths) as sftp,
@@ -526,6 +525,20 @@ class MachineMonitor:
             return None
         finally:
             self._reads -= 1
+
+
+def _changed() -> RequestError:
+    return RequestError(
+        "command_changed",
+        "The command changed or is protected. Check the process list again.",
+    )
+
+
+def _unavailable() -> RequestError:
+    return RequestError(
+        "stop_unavailable",
+        "Stop needs Python 3 and process descriptor support in the machine.",
+    )
 
 
 def _off(state: str) -> dict[str, Any]:
@@ -580,6 +593,13 @@ def _processes(
     rows: list[dict[str, Any]] = []
     for process in now.processes:
         ticks = before.get((process.pid, process.started))
+        if (
+            ticks is None
+            and last
+            and last.uptime is not None
+            and process.started > last.uptime
+        ):
+            ticks = 0
         rate = (
             None
             if ticks is None or seconds <= 0 or process.ticks < ticks
@@ -596,7 +616,9 @@ def _processes(
     rows.sort(key=lambda r: (-(r["cpu"] or 0), -r["memory"], r["pid"]))
     return {
         "items": rows[: limits.shown],
-        "groups": groups(now, manifest, rows, limits.shown),
+        **(
+            {"groups": groups(now, manifest, rows, limits.shown)} if now.grouped else {}
+        ),
         "count": len(rows),
         "more": now.more,
     }

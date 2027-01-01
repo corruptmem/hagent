@@ -18,6 +18,7 @@ import {
   type MachineAction,
   type MachineGauge,
   type MachinePort,
+  type ProcessGroup,
   type MachineRunState,
   type MachineState,
 } from "../../../api/machineState";
@@ -123,7 +124,7 @@ export default function StatusPanel({ agentId }: PanelProps) {
           </p>
         ) : null}
         <Origin agentId={agentId} />
-        {state.data?.processes ? (
+        {state.data?.processes?.groups ? (
           <>
             <h3 className="machine-previous">System processes</h3>
             <Processes data={state.data} />
@@ -204,44 +205,88 @@ function Activity({ agentId, data }: { agentId: string; data: MachineState }) {
   const groups = found?.groups;
   const services = groups?.services ?? [];
   const running = data.state === "running";
-  const portsFor = (number: number) => {
-    const owners = services.filter((service) => service.ports.includes(number));
-    return owners.length === 1 ? owners[0] : undefined;
+  // Keep each port control in one place. A shared socket has a row at
+  // each owner, with the declaration and its controls below the services.
+  const owners = new Map<number, ProcessGroup[]>();
+  for (const entry of [
+    ...(groups?.commands ?? []),
+    groups?.program,
+    ...services,
+  ]) {
+    if (entry)
+      for (const port of entry.ports)
+        owners.set(port, [...(owners.get(port) ?? []), entry]);
+  }
+  const sole = (port: number) => {
+    const matches = owners.get(port);
+    return matches?.length === 1 ? matches[0] : undefined;
   };
-  const other = data.ports.filter((port) => !portsFor(port.port));
+  const other = data.ports.filter((port) => !sole(port.port));
+  function listeners(entry: ProcessGroup) {
+    return (
+      <>
+        <Ports
+          agentId={agentId}
+          running={running}
+          ports={data.ports.filter((port) => sole(port.port) === entry)}
+        />
+        {entry.ports
+          .filter(
+            (port) => !sole(port) || !data.ports.some((p) => p.port === port),
+          )
+          .map((port) => (
+            <div className="meta" key={port}>
+              Listening on :{port}
+            </div>
+          ))}
+      </>
+    );
+  }
   return (
     <>
-      <h3 className="machine-previous">Under the agent</h3>
-      {!found ? (
+      <h3 className="machine-previous">
+        {groups ? "Under the agent" : "Processes"}
+      </h3>
+      {!groups ? (
         <Processes data={data} />
-      ) : !groups?.agent_known ? (
+      ) : !groups.agent_known ? (
         <p className="meta">The image does not identify the agent service.</p>
       ) : (
         <>
+          {groups.program_known === false ? (
+            <p className="meta">
+              The agent program is not identified. Stop is unavailable.
+            </p>
+          ) : null}
           {groups.commands.map((entry) => (
-            <ProcessEntry
-              key={String(entry.pid) + "-" + String(entry.started)}
-              agentId={agentId}
-              entry={entry}
-              stop={!found.more}
-            />
+            <div key={String(entry.pid) + "-" + String(entry.started)}>
+              <ProcessEntry
+                agentId={agentId}
+                entry={entry}
+                stop={entry.stoppable ?? !found?.more}
+              />
+              {listeners(entry)}
+            </div>
           ))}
           {groups.program ? (
-            <ProcessEntry agentId={agentId} entry={groups.program} quiet />
+            <>
+              <ProcessEntry agentId={agentId} entry={groups.program} quiet />
+              {listeners(groups.program)}
+            </>
           ) : (
             <p className="meta">No agent program found.</p>
           )}
         </>
       )}
       {found?.more ? (
-        <p className="meta">Partial list. The machine has more processes.</p>
+        <p className="meta">Partial list. Some processes are missing.</p>
       ) : null}
       <h3 className="machine-previous">
         {groups?.services_known ? "Its services" : "Services"}
       </h3>
       {groups && !groups.services_known ? (
         <p className="meta">
-          These services can include system services. The image list is unknown.
+          The image list is unknown. This list can include system services.
         </p>
       ) : null}
       {services.map((entry) => (
@@ -251,30 +296,33 @@ function Activity({ agentId, data }: { agentId: string; data: MachineState }) {
           key={entry.title}
         >
           <ProcessEntry agentId={agentId} entry={entry} service />
-          <Ports
-            agentId={agentId}
-            running={running}
-            ports={data.ports.filter((port) => portsFor(port.port) === entry)}
-          />
-          {entry.ports
-            .filter(
-              (number) => !data.ports.some((port) => port.port === number),
-            )
-            .map((number) => (
-              <span className="meta" key={number}>
-                {" "}
-                Listening on :{number}{" "}
-              </span>
-            ))}
+          {listeners(entry)}
         </section>
       ))}
       {other.length ? (
         <>
-          {groups && other.some((p) => p.listening) ? (
-            <p className="meta">No matching service for these ports.</p>
-          ) : null}
+          {groups
+            ? other
+                .filter((p) => p.listening)
+                .map((p) => {
+                  const matches = owners.get(p.port) ?? [];
+                  return (
+                    <p key={p.name} className="meta">
+                      :{p.port}{" "}
+                      {matches.length
+                        ? "shared by " +
+                          matches
+                            .map((owner) => nameText(owner.title, 255))
+                            .join(", ")
+                        : "owner unknown"}
+                    </p>
+                  );
+                })
+            : null}
           <Ports agentId={agentId} running={running} ports={other} />
         </>
+      ) : !groups ? (
+        <p className="meta">Running services are unknown.</p>
       ) : services.length ? null : (
         <p className="meta">No running services or declared ports.</p>
       )}
