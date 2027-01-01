@@ -761,6 +761,23 @@ main.main-chat {
     grid-row: 1;
   }
 
+  .agent-menu-button > .mode-pill.mode-live {
+    display: none;
+  }
+
+  /* Give the name a second line in the narrow top bar. */
+  .agent-menu-name {
+    display: -webkit-box;
+    font-size: 13px;
+    line-height: 1.2;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
   main {
     padding: var(--hg-space-4) max(var(--hg-space-3), var(--hg-safe-right))
       calc(var(--hg-space-5) + var(--hg-safe-bottom))
@@ -3312,9 +3329,16 @@ a.agent-name:hover {
     min-height: 44px;
   }
 
-  /* The status pill of the top bar (TASK-231.1): 44 px high. */
+  /* The healthy state uses a dot in a 44 px touch target. */
   .status-pill {
+    justify-content: center;
+    min-width: 44px;
     height: 44px;
+  }
+
+  .status-pill-ms,
+  .status-pill.success .status-pill-word {
+    display: none;
   }
 
   .status-pill-link {
@@ -8295,33 +8319,8 @@ button.machine-fs-row[aria-current]:hover:not(:disabled) {
     font-size: 16px;
   }
 
-  /* The name of the agent needs the room. */
-  .topbar:has(.pins-button, .agent-links-menu)
-    :is(
-      .status-pill-ms,
-      .status-pill.success .status-pill-word,
-      .agent-avatar,
-      .mode-pill.mode-live
-    ) {
+  .topbar:has(.pins-button, .agent-links-menu) .agent-avatar {
     display: none;
-  }
-
-  /* The name has two lines, so that it is not cut after two letters. */
-  .topbar:has(.pins-button, .agent-links-menu) .agent-menu-name {
-    display: -webkit-box;
-    font-size: 13px;
-    line-height: 1.2;
-    text-align: left;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
-
-  .topbar:has(.pins-button, .agent-links-menu) .status-pill {
-    justify-content: center;
-    min-width: 44px;
   }
 
   .machine-files li {
