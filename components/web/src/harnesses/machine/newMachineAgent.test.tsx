@@ -146,6 +146,11 @@ describe("the New machine agent page (TASK-210.30)", () => {
     expect(within(el).queryByLabelText(TEXT.templateSkills)).toBeNull();
     expect(within(el).queryByLabelText(TEXT.templateSettings)).toBeNull();
     expect(body.definition.machine).not.toHaveProperty("template");
+    // The standard list is a switch, not a copy of its hosts (TASK-321).
+    expect(body.definition.machine).toMatchObject({
+      egress: [],
+      egress_standard: true,
+    });
     expect(body.definition.kind).toBe("machine");
     expect(body.definition.skills).toEqual([
       { name: "tariff-math", version: null },

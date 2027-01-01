@@ -17,6 +17,24 @@ REVERT = (
 HOSTS = ["b.example:443", "a.example:443", "*.c.example:80"]
 
 
+def test_the_revert_of_the_standard_list_keeps_the_own_hosts(tmp_path: Path) -> None:
+    """TASK-321: the older release refuses ``machine.egress_standard`` too."""
+    conn = connect(tmp_path / "db.sqlite")
+    migrate(conn)
+    machine = {"egress": HOSTS, "egress_standard": True}
+    agent = old_agent(conn, definition(name="On", kind="machine", machine=machine))
+    revert = REVERT.with_name("20270101184258_egress_standard.sql")
+    conn.executescript(revert.read_text())
+    (found,) = conn.execute(
+        "SELECT json_extract(definition, '$.machine') FROM agent_versions"
+        " WHERE agent_id = ?",
+        (agent.id,),
+    ).fetchone()
+    assert "egress_standard" not in json.loads(found)
+    assert json.loads(found)["egress"] == HOSTS
+    conn.close()
+
+
 def test_the_revert_leaves_only_the_hosts_with_no_end(tmp_path: Path) -> None:
     conn = connect(tmp_path / "db.sqlite")
     migrate(conn)

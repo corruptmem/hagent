@@ -66,6 +66,7 @@ const PERMISSIONS = new Set([
   ...BUDGETS,
   "allowed_models",
   "egress_refused_networks",
+  "egress_standard_hosts",
   "default_image",
 ]);
 
@@ -98,6 +99,9 @@ export function compareSettings(
       if (bare(name) === "allowed_models") {
         out.back.push(...added.map((v) => P.models(itemText(v))));
         out.gone.push(...removed.map((v) => P.models(itemText(v))));
+      } else if (bare(name) === "egress_standard_hosts") {
+        out.back.push(...added.map((v) => P.standardHost(itemText(v))));
+        out.gone.push(...removed.map((v) => P.standardHost(itemText(v))));
       } else if (bare(name) === "egress_refused_networks") {
         // A network that is refused no more is open again.
         out.back.push(...removed.map((v) => P.network(itemText(v))));

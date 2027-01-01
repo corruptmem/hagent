@@ -6,6 +6,7 @@ const DEFAULTS = {
   "machine.agent_daily_budget_usd": 0.5,
   "machine.allowed_models": ["*"],
   "machine.egress_refused_networks": [],
+  "machine.egress_standard_hosts": ["pypi.org:443", "github.com:443"],
   "machine.default_image": "",
   database_warning_mb: 4096,
 };
@@ -22,6 +23,7 @@ describe("the comparison of two states of the settings", () => {
         "machine.daily_budget_usd": null,
         "machine.allowed_models": ["openai/*", "anthropic/*"],
         "machine.egress_refused_networks": [],
+        "machine.egress_standard_hosts": ["pypi.org:443", "a.example:443"],
         "machine.agent_daily_budget_usd": 0.1,
       },
       DEFAULTS,
@@ -31,9 +33,11 @@ describe("the comparison of two states of the settings", () => {
       "Agents use the models anthropic/*",
       "Harness budget (USD per day): 1 → Default (2)",
       "Agents reach the network 203.0.113.0/24",
+      "Agents with the common developer sites connect to a.example:443",
     ]);
     expect(found.gone).toEqual([
       "Default agent budget (USD per day): Default (0.5) → 0.1",
+      "Agents with the common developer sites connect to github.com:443",
     ]);
   });
 });

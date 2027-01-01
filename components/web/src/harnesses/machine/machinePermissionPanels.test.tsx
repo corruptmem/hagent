@@ -503,6 +503,24 @@ describe("/permissions (TASK-210.28)", () => {
     ).toEqual(["d.example:443"]);
   });
 
+  it("turns the standard list on with one switch and no copy of its hosts (TASK-321)", async () => {
+    const { saves } = app(machine());
+    const panel = await open("permissions", "Permissions");
+    await userEvent.click(
+      await panel.findByRole("switch", {
+        name: "Allow common developer sites",
+      }),
+    );
+    await waitFor(() => {
+      expect(saves()).toHaveLength(1);
+    });
+    expect(saves()[0]?.definition.machine).toEqual({
+      notify_critical: false,
+      egress: ["github.com:443"],
+      egress_standard: true,
+    });
+  });
+
   describe("the rights on the automations (TASK-290)", () => {
     const RIGHTS = {
       view: false,

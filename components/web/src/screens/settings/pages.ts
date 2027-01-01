@@ -84,12 +84,13 @@ const AGENT_TYPE_PAGES: readonly AgentTypePage[] = [
     Content: NewMachinesPage,
     settings: ["default_image"],
   },
-  // TASK-210.40: the refused networks of the egress proxy.
+  // TASK-210.40 and TASK-321: the refused networks and the standard hosts of the
+  // egress proxy.
   {
     id: "network",
     title: "Network",
     Content: NetworkPage,
-    settings: ["egress_refused_networks"],
+    settings: ["egress_standard_hosts", "egress_refused_networks"],
   },
 ];
 

@@ -40,7 +40,7 @@ systemd-run --on-active=20 --timer-property=AccuracySec=1s systemctl restart age
 - **Step 5** first gets and checks everything in a new folder of its own. It never deletes
   your folder: remove it after the update (`git -C /srv/agent worktree remove FOLDER`). With a fault there,
   nothing changed in `/srv/agent`: correct it and run it again. It needs `pypi.org` and
-  `files.pythonhosted.org` when the packages changed (both are in the default allowlist).
+  `files.pythonhosted.org` when the packages changed (both are in the standard list of a new agent: see `egress.allow` in `hagent-cli self get`).
 - **Your own files outside `/srv/agent` stay.** When you changed a file that a release also
   has, for example `/etc/tmux.conf`, the script writes the new one beside it as
   `/etc/tmux.conf.new` and names it. Compare the two before step 6. For

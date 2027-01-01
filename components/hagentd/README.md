@@ -1011,6 +1011,14 @@ the field from each definition version, the two `manifest` columns and the row o
 migration. The chosen skills and settings of each template are lost. Run it with
 `sqlite3 -bail` and the steps above.
 
+Migration `20270101184258_egress_standard` (TASK-321) changes no row, but it has a revert
+file. The release before it has no definition field `machine.egress_standard`, and refuses
+a definition with it. The revert file
+`src/hagent_app/storage/revert/20270101184258_egress_standard.sql` removes the field from
+each definition version and the row of the migration. These agents then reach only the
+hosts of their own list. The older release ignores the setting
+`machine.egress_standard_hosts`. Run the file with `sqlite3 -bail` and the steps above.
+
 To go back over more than one migration, run the revert files from the newest
 to the oldest. Run each with `sqlite3 -bail` and the steps above. A copy of
 the data folder from before the update is the only way back with all rows.

@@ -1,4 +1,5 @@
-"""TASK-210.40: the setting ``egress_refused_networks`` of the machine harness.
+"""TASK-210.40 and TASK-321: the settings ``egress_refused_networks`` and
+``egress_standard_hosts`` of the machine harness.
 
 The operator lists more networks that the egress proxy refuses for each machine
 agent. A save checks each network and writes its canonical form. An agent
@@ -17,11 +18,15 @@ from pathlib import Path
 
 import pytest
 from hagent_app.app import AppContext
-from hagent_app.common.egress_hosts import MAX_NETWORKS
+from hagent_app.common.egress_hosts import MAX_NETWORKS, STANDARD_HOSTS
 from hagent_app.config import Config
 from hagent_app.ha import HAClient, StateCache
 from hagent_app.harness.interface import HarnessRuntimes
-from hagent_app.machine.component import REFUSED_NETWORKS, MachineComponent
+from hagent_app.machine.component import (
+    REFUSED_NETWORKS,
+    MachineComponent,
+)
+from hagent_app.machine.component import STANDARD_HOSTS as STANDARD_SETTING
 from hagent_app.settings import SettingsComponent
 from hagent_app.settings.component import HarnessSettings
 from hagent_app.settings.model import (
@@ -71,6 +76,37 @@ def test_a_save_refuses_a_bad_list(value: object, reason: str) -> None:
         parse_patch({REFUSED_NETWORKS: value})
 
 
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (["a.example:443", "192.0.2.7:443"], "host 2: the list takes names only"),
+        (["[2001:db8::1]:443"], "host 1: the list takes names only"),
+        (["a.example"], "host 1: the port is missing"),
+    ],
+)
+def test_the_standard_list_takes_only_names(value: object, reason: str) -> None:
+    with pytest.raises(SettingsPatchError, match=reason):
+        parse_patch({STANDARD_SETTING: value})
+
+
+async def test_the_operator_changes_the_standard_list(tmp_path: Path) -> None:
+    async with _settings(tmp_path) as settings:
+        service, machine = settings.service(), settings.harness("machine")
+        # The built-in list is valid, and it is in its one form.
+        built_in = parse_patch({STANDARD_SETTING: list(STANDARD_HOSTS)})
+        assert built_in.changes() == {STANDARD_SETTING: list(STANDARD_HOSTS)}
+        assert machine.egress_standard_hosts() == STANDARD_HOSTS
+        with pytest.raises(SettingsPersonOnlyError, match=STANDARD_SETTING):
+            await service.update({STANDARD_SETTING: []}, Actor("agent", "a" * 32))
+        for hosts in (["a.example:443"], []):
+            await service.update({STANDARD_SETTING: hosts}, PERSON)
+            assert machine.egress_standard_hosts() == tuple(hosts)
+        await service.update({STANDARD_SETTING: None}, PERSON)
+        assert machine.egress_standard_hosts() == STANDARD_HOSTS
+    # The settings do not run: nobody knows the list of the operator.
+    assert machine.egress_standard_hosts() == ()
+
+
 async def test_only_the_operator_changes_the_setting(tmp_path: Path) -> None:
     async with _settings(tmp_path) as settings:
         service = settings.service()
@@ -85,11 +121,21 @@ async def test_only_the_operator_changes_the_setting(tmp_path: Path) -> None:
 class _Stored:
     """A settings component with one stored value, which no save checked."""
 
-    def __init__(self, value: object) -> None:
+    loaded = True
+
+    def __init__(self, value: object, name: str = REFUSED_NETWORKS) -> None:
         self.value = value
+        self.name = name
 
     def stored(self, name: str) -> object:
-        return self.value if name == REFUSED_NETWORKS else None
+        return self.value if name == self.name else None
+
+
+@pytest.mark.parametrize("value", ["a.example:443", ["a.example:443", "192.0.2.7:443"]])
+def test_a_bad_stored_standard_list_opens_nothing(value: object) -> None:
+    store = _Stored(value, STANDARD_SETTING)
+    machine = HarnessSettings(store, "machine")  # type: ignore[arg-type]
+    assert machine.egress_standard_hosts() == ()
 
 
 def test_a_bad_stored_value_logs_one_warning(
@@ -121,7 +167,7 @@ class _Proxy:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def refuse_again(self) -> None:
+    async def check_again(self) -> None:
         self.calls += 1
 
 
@@ -147,3 +193,6 @@ async def test_a_change_reaches_the_proxy(tmp_path: Path) -> None:
         await asyncio.gather(*machine._after)
         assert proxy.calls == 2
         assert machine._refused_networks() == ()
+        await service.update({STANDARD_SETTING: []}, PERSON)
+        await asyncio.gather(*machine._after)
+        assert proxy.calls == 3
