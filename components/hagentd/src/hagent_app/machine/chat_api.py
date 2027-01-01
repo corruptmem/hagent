@@ -323,6 +323,8 @@ class MachineChatApi:
             if entry.get("panel"):
                 entry["panel_sender"] = agent.name
                 entry["panel_enabled"] = agent.enabled
+            if entry.get("view"):
+                entry["view"]["sender"] = agent.name
         cards = [e for e in page["entries"] if e["type"] == "request"]
         if cards and self._decisions is not None:
             ready = iter(await self._decisions.for_ui(agent, cards))

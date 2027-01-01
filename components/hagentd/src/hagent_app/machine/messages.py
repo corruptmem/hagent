@@ -42,13 +42,14 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Protocol
+from weakref import WeakValueDictionary
 
 from hagent_app import json_text
 from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.outside import outside_note, program_fields
 from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.common.traces import touch
-from hagent_app.machine import chat_reads, panels
+from hagent_app.machine import chat_reads, panels, views
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, Item, insert_item, iso
 from hagent_app.machine.live_texts import Grew, LiveTexts
@@ -166,7 +167,8 @@ def parse_traceparent(value: Any) -> tuple[str, str] | None:
 
 def _row(conn: sqlite3.Connection, agent_id: str, ident: str) -> sqlite3.Row | None:
     row: sqlite3.Row | None = conn.execute(
-        "SELECT m.*, p.text, p.panel FROM machine_messages m JOIN code_chat_posts p"
+        "SELECT m.*, p.text, p.panel, p.view"
+        " FROM machine_messages m JOIN code_chat_posts p"
         " ON p.id = m.id AND p.agent_id = m.agent_id"
         " WHERE m.id = ? AND m.agent_id = ?",
         (ident, agent_id),
@@ -223,6 +225,7 @@ def message_json(
             if include_panel and row["panel"]
             else {}
         ),
+        **({"view": views.summary(row["view"])} if row["view"] else {}),
         "kind": row["kind"],
         "text": row["text"],
         "state": row["state"],
@@ -444,6 +447,7 @@ class Fields:
     people: list[Person] | None = None
     attachments: list[str] | None = None
     panel: str | None = None
+    view: str | None = None
 
 
 def _bad(message: str) -> MessageError:
@@ -670,8 +674,15 @@ class Messages:
         people: Callable[[], Sequence[Person]] = tuple,
         grew: Grew | None = None,
         secrets: Callable[[], Iterable[str]] = tuple,
+        view: Callable[[str, Any], Awaitable[str]] | None = None,
     ) -> None:
         self._db = db
+        # The check of the view of a post (``Views.prepare``).
+        self._check_view = view
+        # One post of a view at a time for each agent and key.
+        self._view_posts: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._inbox = inbox
         self._pins = pins
         self._publish = publish
@@ -775,7 +786,7 @@ class Messages:
         """``POST /messages``."""
         return (await self.post_once(agent_id, body, traceparent))[0]
 
-    async def post_once(  # noqa: PLR0915 - the checks of section 5.7.2
+    async def post_once(
         self, agent_id: str, body: Any, traceparent: str | None
     ) -> tuple[dict[str, Any], bool]:
         """``POST /messages``: the message, and false when an earlier post with the
@@ -783,6 +794,31 @@ class Messages:
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
             raise _bad(msg)
+        key = _message_key(body, text=body.get("kind", "text") == "text")
+        if key is None or "view" not in body:
+            return await self._post(agent_id, body, traceparent, key)
+        # A retry must not need the server of the agent, and must not call its
+        # tool again. So the key comes before the check of the view.
+        lock = self._view_posts.setdefault((agent_id, key), asyncio.Lock())
+        async with lock:
+            known = await self._db.run(
+                lambda c: (
+                    None
+                    if (row := _with_key(c, agent_id, key)) is None
+                    else message_json(c, row)
+                )
+            )
+            if known is not None:
+                return self._with_live(agent_id, known), False
+            return await self._post(agent_id, body, traceparent, key)
+
+    async def _post(  # noqa: PLR0915 - the checks of section 5.7.2
+        self,
+        agent_id: str,
+        body: Mapping[str, Any],
+        traceparent: str | None,
+        key: str | None,
+    ) -> tuple[dict[str, Any], bool]:
         now_dt = self.now()
         now = iso(now_dt)
         kind = body.get("kind", "text")
@@ -814,10 +850,12 @@ class Messages:
             body, allowed=kind == "text" and not draft and not interim
         )
         fields.people = self._named(fields.to)
+        fields.view = await self._view(
+            agent_id, body, allowed=kind == "text" and not draft and not interim
+        )
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
         started = body.get("started_by")
-        key = _message_key(body, text=kind == "text")
         ident = pin_store.new_id()
 
         def run(
@@ -890,6 +928,30 @@ class Messages:
             return await self.get(agent_id, message["id"]), True
         return message, True
 
+    async def _view(
+        self, agent_id: str, body: Mapping[str, Any], *, allowed: bool
+    ) -> str | None:
+        if "view" not in body:
+            return None
+        if not allowed or body.get("choices") is not None or "panel" in body:
+            msg = "a view needs a final text without choices and without a panel"
+            raise _bad(msg)
+        if self._check_view is None:
+            msg = "views are not available"
+            raise _bad(msg)
+        try:
+            return await self._check_view(agent_id, body["view"])
+        except views.ViewError as err:
+            raise MessageError(err.code, err.message) from None
+
+    async def view(self, agent_id: str, ident: str) -> dict[str, Any] | None:
+        """The whole stored view of a message of this agent."""
+        key = parse_post(ident)
+        if key is None:
+            return None
+        row = await self._db.run(lambda c: _row(c, agent_id, key))
+        return None if row is None or not row["view"] else json.loads(row["view"])
+
     async def _run[R](self, fn: Callable[[sqlite3.Connection], R]) -> R:
         try:
             return await self._db.run(fn)
@@ -906,10 +968,18 @@ class Messages:
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
             raise _bad(msg)
+        # Before the gate: the server of the agent can be slow.
+        final = body.get("final") is True and body.get("interim") is not True
+        if "view" in body:
+            # A retry of a stored PATCH must not call the tool of the agent.
+            await self._db.run(lambda c: _draft_row(c, agent_id, ident))
+        view = await self._view(agent_id, body, allowed=final)
         async with self.live.gate(agent_id):
             if body.get("live") is not None:
                 return await self._grow(agent_id, ident, body, traceparent)
-            message, notice = await self._patch(agent_id, ident, body, traceparent)
+            message, notice = await self._patch(
+                agent_id, ident, body, traceparent, view
+            )
         if notice is not None:
             if notice.pin_id is not None:
                 self._pins_changed(agent_id, "pinned")
@@ -923,10 +993,10 @@ class Messages:
         ident: str,
         body: Mapping[str, Any],
         traceparent: str | None,
+        view: str | None = None,
     ) -> tuple[dict[str, Any], _Notice | None]:
         """Write a change of a draft. The caller holds the gate."""
         trace = parse_traceparent(traceparent)
-        row_id = parse_post(ident)
         append, whole = body.get("append"), body.get("text")
         if (append is None) == (whole is None):
             msg = "send append or text"
@@ -947,17 +1017,14 @@ class Messages:
             raise _bad(msg)
         interim = _interim(body, final=final)
         fields.panel = await _panel(body, allowed=final and not interim)
+        fields.view = view
         fields.people = self._named(fields.to)
         live = self.live.get(agent_id, ident)
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
             with transaction(conn):
-                row = None if row_id is None else _row(conn, agent_id, row_id)
-                if row is None or row_id is None:
-                    raise MessageError("not_found", f"no message {ident!r}")
-                if row["state"] != "draft":
-                    msg = f"the message {ident} is {row['state']}, not a draft"
-                    raise MessageError("conflict", msg)
+                row = _draft_row(conn, agent_id, ident)
+                row_id = row["id"]
                 before = row["text"] if live is None else live.text
                 text = before + piece if append is not None else piece
                 if len(text) > MAX_TEXT:
@@ -1846,6 +1913,17 @@ def _message_key(body: Mapping[str, Any], *, text: bool) -> str | None:
     return key
 
 
+def _draft_row(conn: sqlite3.Connection, agent_id: str, ident: str) -> sqlite3.Row:
+    row_id = parse_post(ident)
+    row = None if row_id is None else _row(conn, agent_id, row_id)
+    if row is None:
+        raise MessageError("not_found", f"no message {ident!r}")
+    if row["state"] != "draft":
+        msg = f"the message {ident} is {row['state']}, not a draft"
+        raise MessageError("conflict", msg)
+    return row
+
+
 def _with_key(
     conn: sqlite3.Connection, agent_id: str, key: str | None
 ) -> sqlite3.Row | None:
@@ -1932,6 +2010,11 @@ def _finish(
         assert row is not None  # noqa: S101 - finalizing an existing post
         _save_panel(conn, agent_id, ident, row["text"], fields.panel)
         notice_title = " ".join(row["text"].split())[:MAX_TITLE]
+    if fields.view:
+        conn.execute(
+            "UPDATE code_chat_posts SET view = ? WHERE id = ? AND agent_id = ?",
+            (fields.view, ident, agent_id),
+        )
     chat_reads.message_ended(conn, agent_id, ident, now)
     message_id = post_id(ident)
     if fields.choices is not None:

@@ -15,7 +15,7 @@ and the cause of the item.
   answer. See "Principles".
 - `answer`: the operator answered a question of yours. Your text is the
   answer to it.
-- For chat panels, forms, charts and `panel_action`, read the skill `show-in-hagent`.
+- For chat panels, views, forms, charts and `panel_action`, read the skill `show-in-hagent`.
 - `request_decision`: the operator decided on a request of yours. Your text
   is the answer. Do the work that needed the access, and give its result.
 - `invocation`: another program waits for a result. Your output is the

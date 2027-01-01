@@ -78,7 +78,7 @@ Sources:
 | AG-UI | Agent-User Interaction Protocol: an event stream between an agent and a user interface. The machine harness does not use it since TASK-210.15 (ADR 2026-12-10). |
 | A2A | Agent2Agent: a protocol for calls between agents. Section 12 pins the version. |
 | MCP | Model Context Protocol: a protocol between a model host and servers of tools and resources. |
-| MCP Apps | An MCP extension. A tool declares an HTML view, and the host shows the view in a sandboxed frame. The machine harness does not show MCP Apps views now. Panels in the chat use A2UI, and the view code of MCP Apps stays (section 9). |
+| MCP Apps | An MCP extension. A tool declares an HTML view, and the host shows the view in a sandboxed frame. A chat message can carry such a view (section 5.7.2). |
 | A2UI | Agent-to-User Interface: a declarative JSON format for user interfaces. A client draws it with its own widgets. |
 | SSE | Server-sent events: a stream of text events in one HTTP response. |
 | Sandbox origin | An HTTP listener of the app on a port of its own for each machine agent. It serves only the content of that agent (section 9). |
@@ -2210,6 +2210,44 @@ Pins:
 Errors: `bad_request` (shape, lengths, a field that the kind does not
 permit), `not_found`, `person_not_found`, `conflict`, `too_large`,
 `rate_limited`.
+
+##### Chat views (TASK-317)
+
+A **view** is an HTML page of the MCP server of the agent, inside a final agent text
+(MCP Apps). Send `view` with `text`, in `POST /messages` or at the end of a stream. The text says
+the same in words. Do not combine a view with a panel, a step, an interim message or a question.
+
+```json
+{"text": "The path of the last hour, in three dimensions.",
+ "view": {"tool": "graph", "input": {"points": [[0, 0, 0], [1, 2, 1]]}, "height": 360}}
+```
+
+| Field | Content |
+|---|---|
+| `tool` | A tool with a page (`_meta.ui.resourceUri`). The app calls it one time at the post. So the tool must only read. |
+| `uri` | A page with no tool (`ui://...`). Send `tool` or `uri`, not both. |
+| `input` | The arguments of the tool. Default `{}`. |
+| `height` | 120 to 640 pixels. Default 360. |
+| `port` | The name of the `mcp` port. It is optional, because an agent has one. |
+
+- **The post.** The app asks the server for its tools, calls the tool and reads the page. A
+  fault refuses the post, so the agent can correct it.
+- **The store.** The app stores the fields, the result and the names of the tools that a view can
+  call. It does not store the page. An edit of the text keeps the view.
+- **A retry.** With a `key`, a second post gives the stored message. It needs no server and does not
+  call the tool again, also when both posts come at the same time. A second final `PATCH` gives
+  `conflict` with no call.
+- **The tools of a view.** A view can call the tools whose `_meta.ui.visibility` contains `app`,
+  as they were at the post. The default of MCP Apps contains it.
+- **Who can open it.** The routes of a view have the same rule as the chat. They take the agent and the
+  message, and never a port or an address.
+- **A view that does not show.** The chat shows the text, the reason and a button to try again. The
+  reasons: the agent is off, the machine is off, the port is gone, the page is gone, the
+  page is too large, the server gives no answer, the server is busy or the page does not start.
+  For a browser that is too old, there is no button.
+- **Records.** The audit log records each call of a view, with the message.
+
+Section 9.1 gives the isolation, section 6 the limits, and `docs/api.md` the routes of the UI.
 
 ##### Chat panels (TASK-270.2)
 
@@ -4944,6 +4982,9 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | HA WebSocket subscriptions | 200 for all connections of one agent together | channel server | `rate_limited` |
 | Answer of the `mcp` port | 8 MiB, 100,000 values, 10,000 SSE events of at most 4 MiB | MCP client of the app | `agent_error` |
 | Open requests to the `mcp` port | 8 | MCP client of the app | `machine_busy` |
+| View of a message | page 2 MiB; input 64 KiB; result 256 KiB; height 120 to 640 px, default 360; 20 s for the check at the post | channel server, views of the app | `bad_request` or `too_large` at the post; a text with the reason in the chat |
+| Calls of views | 60 in 60 s for each agent; one call 64 KiB; one answer 1 MiB | views of the app | `rate_limited`, `too_large` |
+| Live views in one browser tab | 3 | management UI | a button "Show this view" |
 | Changes to output and device definitions | 600 in 60 s, enough to create 500 outputs and 50 devices and make 50 edits | output service | `rate_limited` |
 | Output value changes | `guardrails.max_output_changes` in 60 s (default 120) | output service | `rate_limited` |
 | Input changes | `guardrails.max_output_changes` in 60 s for the changes from HA, and the same number for the values that the agent sets | input service | `rate_limited`; HA shows an error for a change from HA |
@@ -5020,7 +5061,7 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
 | `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
 | `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |
-| `code_chat_posts` | Text 64,000 characters or step 200. Optional panel with up to 128 KiB of A2UI data | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `code_chat_posts` | Text 64,000 characters or step 200. Optional panel with up to 128 KiB of A2UI data, or optional view with up to 64 KiB of input and 256 KiB of result | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
 | `panel_actions` | One receipt per accepted press, with a key of up to 64 characters, IDs, digest and time | 100,000 receipts, 30 new per minute | Remove with the chat post. Delete | `machine/messages.py` and `storage/migrations/20270101015531_chat_panels.sql` |
 | `machine_messages` | One post, up to 6 choices and 10 attachments | One per post | Prune with missing posts. Delete | `machine/messages.py` |
 | `machine_chat_order` | One sequence number | One per ended text or card | Prune with missing posts. Delete | `machine/chat_reads.py` |
@@ -5257,13 +5298,8 @@ and the invocations go through the inbox (section 7.1). `PUT
 TASK-210.16. TASK-210.16 removes each declared `agui` port and its proxy
 device at the first start of a machine.
 
-The mode `mcp` stays, with the MCP Apps view code:
-`GET api/agents/{id}/machine/view`, `POST api/agents/{id}/machine/mcp`,
-the `/view-proxy` page and the view frame of the UI. The `mcp` port is
-the only source of a view, so the view code works only while the mode
-stays. The operator decided on 2026-12-25 to keep both (decision D5, section
-17). The `mcp` port is not a chat or invocation path. It serves views
-only.
+The `mcp` port is the source of the views in chat messages (section
+5.7.2). It is not a chat or invocation path. It serves views only.
 
 | Mode | Who calls it | Path in the app | Opt-in | Rules |
 |---|---|---|---|---|
@@ -5431,9 +5467,8 @@ knows it. `machine/hook_secrets.py` has the check.
 
 ## 9. Agent content in the operator browser
 
-`ui` ports put HTML of the agent in the browser of the operator. MCP
-Apps views did so too until ADR 2026-12-10. Panels in the chat now use
-A2UI, and the view code of MCP Apps stays (below). The address guard passes the browser of the operator,
+`ui` ports and the views of chat messages put HTML of the agent in the
+browser of the operator. A panel does not: the UI draws it from data. The address guard passes the browser of the operator,
 and the browser sends the session cookie to each port of the host. Without the
 rules below, a page of the agent could call the management API as the operator.
 
@@ -5466,35 +5501,23 @@ rules below, a page of the agent could call the management API as the operator.
   `Content-Security-Policy: sandbox` (no tokens) and
   `X-Content-Type-Options: nosniff`. A browser then runs no script of the
   response, also when the operator opens the link.
-- **Rich views: A2UI.** The first spec showed MCP Apps views from the `mcp`
-  port in a double-frame sandbox (section 9.1). The chat lost these views with
-  AG-UI, because they came to the chat as AG-UI events. ADR 2026-12-25 "Show agent panels in the chat with A2UI" decides that panels
-  in the chat use A2UI (TASK-270). The view code of MCP Apps and the port mode
-  `mcp` stay. The operator decided this on 2026-12-25 (decision D5, section
-  17). No message can carry an MCP Apps view now.
+- **Views.** A chat message can carry an MCP Apps view from the `mcp` port
+  (section 5.7.2, ADR 2027-01-01 "Show views of agents in chat messages"). It runs in
+  the double frame of section 9.1. Panels use A2UI and run no code of the agent
+  (ADR 2026-12-25 "Show agent panels in the chat with A2UI").
 
-### 9.1 As built in TASK-210.5
+### 9.1 The frames of a view, as built in TASK-210.5 and TASK-317
 
-TASK-210.5 built the views and the Origin check. The Origin check, the
-sandbox port, "Publish the range" and the browser check stay. The other
-points describe the MCP Apps views and the AG-UI run records. TASK-210.16
-removes the AG-UI run records. The view code stays (decision D5).
-These points differ from the rules above, or
-add to them:
+TASK-210.5 built the frames and the Origin check. TASK-317 put the views into the chat
+messages and closed the ways out that were open. These points add to the rules above:
 
-- **The event of a view.** Pydantic AI 2.80 sends one
-  `ACTIVITY_SNAPSHOT` event for each MCP Apps tool result. Its
-  `activityType` is `mcp-apps`. Its `content` holds `resourceUri`,
-  `toolInput`, `result` (the MCP `CallToolResult`), `serverId` and
-  `serverHash`. The event does not hold the HTML of the view.
 - **The HTML of a view.** The UI reads the HTML from the `mcp` port
   (`resources/read`) each time it shows the view. The app does not store
-  it with the chat record yet. So a view of an old run shows only while
-  the agent serves the resource.
+  it. So an old message shows the present page of the machine.
 - **The view policy.** Each view gets the strict default policy
   (`default-src 'none'`, inline scripts and styles, images and fonts
   from `data:`). The app does not apply the CSP that a view declares
-  (`connectDomains` and the other domain lists) yet.
+  (`connectDomains` and the other domain lists). The skill tells this to the agent.
 - **The sandbox port.** The app gives the port at the first view request
   of the agent, not at the create of the agent, and keeps it
   (`machine_origins`). The listener serves only the proxy page,
@@ -5512,9 +5535,21 @@ add to them:
   the policy of the proxy page. The proxy also puts the policy into the
   view as a `meta` element.
 - **The host side.** The UI answers `ui/initialize`, sends the tool
-  input and result, and forwards `tools/call` and `resources/read`. It
-  refuses each other request of a view (`ui/open-link`, `ui/message` and
-  the others) with the JSON-RPC error `-32601`.
+  input and result, and forwards `tools/call` and `resources/read` to the
+  route of the message. It tells the view the theme, the colours, the language and the
+  time zone. It refuses each other request of a view (`ui/open-link`, `ui/message`,
+  `ui/request-display-mode` and the others) with the JSON-RPC error `-32601`. So a view
+  cannot write as the person.
+- **The height.** The message fixes the height (at most 70 % of the screen). The UI ignores
+  `ui/notifications/size-changed`. So the chat does not move when a view loads.
+- **Live views.** A view loads when it is 200 px from the sight or nearer. At most 3 frames exist
+  at the same time in one tab. The newest views in sight come first. A view out of sight gives its
+  place away: it gets `ui/resource-teardown`, and its frame goes after 500 ms at the latest. The
+  next view starts only after that. When 3 views are in sight, the others show a button
+  (`viewSlots.ts`).
+- **The deadline.** A page sends `ui/notifications/initialized` in 15 seconds. Without it, the
+  frame goes and its place is free. The chat then shows the reason and a button to try again. One
+  reason is a browser that does not reach the sandbox port, and the other is a page that does not start.
 - **The Origin check** runs on each install (`ingress/origin.py`), with the
   login on or off. The check also stops cross-site requests and DNS rebinding
   from other pages in the browser of the operator. It compares `Host`
@@ -5545,12 +5580,19 @@ add to them:
   the view of another agent; the MCP Apps SDK of the receiver checks
   `event.source`, so this is defence in depth only. The check is not part
   of `mise run check`.
-- **WebRTC.** The CSP does not cover WebRTC, so a view can open an
-  `RTCPeerConnection`. A view can send only data that the agent already
-  has, so the design accepts this.
-- **Pydantic AI version.** The `ACTIVITY_SNAPSHOT` shape is from Pydantic
-  AI 2.80, and the app pins an older version. That is correct: the agent
-  runs its own Pydantic AI in the machine, not the version of the app.
+- **WebRTC and child frames.** A CSP does not stop WebRTC, and browsers do not know the
+  directive `webrtc`. So the proxy puts a script (the **guard**) before the HTML of each view.
+  The guard removes `RTCPeerConnection`. A view could get a new one from a child frame, and
+  `frame-src` does not stop a `srcdoc` frame. So the policy has **Trusted Types**, a browser
+  rule that sends each text that becomes HTML through one function. The function of the guard
+  refuses `srcdoc`. The app and the proxy also refuse a page that contains this word.
+- **An old browser gets no view.** The proxy page first tests the browser: WebRTC must go, and
+  Trusted Types must refuse a text. When one test fails, the proxy runs no code of the agent and
+  sends `ui/notifications/sandbox-unsafe`. The chat shows the text of the message and "This
+  browser is too old to show this view safely."
+- **What remains: DNS.** A DNS prefetch can send a name to the DNS server of the person. The page
+  turns it off with `X-DNS-Prefetch-Control`, and a browser can ignore this. A view can send only
+  what it has: the data of its own agent and what the person does in the view.
 
 ## 10. Egress
 
@@ -6133,7 +6175,7 @@ Facts of these sources that the spec depends on:
 The first spec pinned AG-UI 1.0, MCP Apps 2026-01-26, MCP core
 2026-07-28 and A2UI 1.0, and chose MCP Apps over A2UI for views. ADR
 2026-12-10 removed AG-UI and the views. ADR 2026-12-25 chose A2UI for panels
-in the chat.
+in the chat. ADR 2027-01-01 brought back the views with MCP Apps 2026-01-26.
 
 A change of a pinned version is a change of this document.
 
@@ -6464,7 +6506,7 @@ Decided on 2026-12-10 (TASK-210.15). The operator decided D4, D5, D8
 and D9, and accepted the recommendation of this spec for D6, D7 and D10.
 
 - D4: a per-agent opt-in, with no rate limits of its own.
-- D5: the MCP Apps view code stays (operator, 2026-12-25).
+- D5: the MCP Apps view code stays (operator, 2026-12-25). Chat messages use it since ADR 2027-01-01.
 - D6: option (a), lease and ack. Accepted by the operator, 2026-12-10.
 - D7: option (a), long poll only. Accepted by the operator, 2026-12-10.
 - D8: approve all or deny all by default, with a partial approval.
@@ -6483,7 +6525,9 @@ for the opt-in: a critical notice passes Do Not Disturb, and model text
 decides when to send it (section 5.7.5).
 
 **D5. The MCP Apps view code.** Decided, and changed by the operator on
-2026-12-25.
+2026-12-25. ADR 2027-01-01 then gave the code its use: a chat message can carry a
+view (section 5.7.2). TASK-317 replaced the route `.../machine/mcp` by the routes of a message.
+The text below is the record of the decision of 2026-12-25.
 
 The view code is `GET api/agents/{id}/machine/view`,
 `POST api/agents/{id}/machine/mcp`, the `/view-proxy` page and the view

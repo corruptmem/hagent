@@ -4595,18 +4595,53 @@ td.col-name > .unread-badge {
 .agent-unavailable {
   margin: 8px 16px 0;
 }
-.agui-view-card {
-  border: 1px dashed var(--hg-color-border);
-  border-radius: 6px;
-  padding: 0.5rem 0.75rem;
+
+/* The MCP Apps view of a message (TASK-317). The frame and its head belong to
+   hagent, as for a panel: the agent controls only what is inside. */
+.chat-view {
+  width: 100%;
+  min-width: 0;
+  margin: var(--hg-space-2) 0 0;
+  border: 1px solid var(--hg-color-border);
+  border-left: 3px solid var(--hg-color-primary);
+  border-radius: var(--hg-radius-card);
+  background: var(--hg-color-surface);
+  overflow: clip;
+}
+.chat-view-head {
+  display: flex;
+  align-items: center;
+  gap: var(--hg-space-2);
+  padding: var(--hg-space-2) var(--hg-space-3);
+  border-bottom: 1px solid var(--hg-color-divider);
+  background: var(--hg-color-surface-sunken);
+  color: var(--hg-color-text-muted);
+  font-size: var(--hg-font-size-xs);
+  font-weight: var(--hg-font-weight-semibold);
+  letter-spacing: 0.02em;
   overflow-wrap: anywhere;
 }
-.agui-view-frame {
+.chat-view-head .icon {
+  flex: none;
+  color: var(--hg-color-primary-text);
+}
+.chat-view-frame {
   display: block;
   width: 100%;
-  border: 1px solid var(--hg-color-border);
-  border-radius: 6px;
-  background: var(--hg-color-surface);
+  border: 0;
+}
+.chat-view-body {
+  display: grid;
+  place-content: center;
+}
+.chat-view-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hg-space-2) var(--hg-space-3);
+  padding: var(--hg-space-3);
+  color: var(--hg-color-text-muted);
 }
 
 /* ---------------------------------------- System health page (TASK-231.1) */

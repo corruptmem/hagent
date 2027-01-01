@@ -1043,6 +1043,27 @@ export const PICTURE_TEXT = {
   gone: "This picture does not load. Perhaps its file is gone.",
 } as const;
 
+/** Why a view does not show in the chat, by the error code of the app. */
+export const VIEW_TEXT: Record<string, string> = {
+  agent_off: "The view does not show, because the agent is turned off.",
+  machine_off:
+    "The view does not show, because the machine of the agent does not run.",
+  port_gone: "The view does not show, because the agent removed its server.",
+  page_gone:
+    "The view does not show, because the server of the agent does not have it any more.",
+  no_answer:
+    "The view does not show, because the server of the agent gives no answer.",
+  busy: "The view does not show, because the server of the agent is busy.",
+  too_large: "The view does not show, because it is too large.",
+  origin_unavailable:
+    "The view does not show, because hagent has no free port for the pages of this agent.",
+  unsafe: "This browser is too old to show this view safely.",
+  no_frame:
+    "The view does not show, because this browser does not reach the page address of the agent.",
+  no_start: "The view does not show, because its page did not start.",
+  other: "The view does not show. hagent could not load it.",
+};
+
 export const NOTES = {
   chatComposer:
     "The agent answers with its own tools and scopes. Enter sends. Shift+Enter or Alt+Enter starts a new line.",

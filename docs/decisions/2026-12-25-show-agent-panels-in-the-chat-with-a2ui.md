@@ -1,5 +1,8 @@
 # Show agent panels in the chat with A2UI
 
+The ADR [Show views of agents in chat messages](2027-01-01-show-views-of-agents-in-chat-messages.md) adds to this
+decision. A message can also carry an MCP Apps view since then. That ADR says when an agent uses which surface.
+
 ## Context and Problem Statement
 
 A **panel** is an interactive view that an agent shows in a chat message, for example a status card, a form or a
