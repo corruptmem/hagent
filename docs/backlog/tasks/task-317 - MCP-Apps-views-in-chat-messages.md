@@ -1,9 +1,10 @@
 ---
 id: TASK-317
 title: MCP Apps views in chat messages
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2027-01-01 01:48'
+updated_date: '2027-01-01 03:12'
 labels:
   - machine
   - web
