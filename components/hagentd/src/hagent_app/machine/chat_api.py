@@ -671,6 +671,7 @@ class MachineChatApi:
             {
                 "problems": [p.to_json() for p in found],
                 "waiting": waiting,
+                "hold": await machine.hold(agent, found),
                 "last_read": None if last_read is None else last_read.isoformat(),
             }
         )

@@ -28,6 +28,7 @@ const PATHS = {
   updown: "M8 9l4-4 4 4M8 15l4 4 4-4",
   plus: "M12 5v14M5 12h14",
   send: "M12 19V5M6 11l6-6 6 6",
+  stop: "M6.5 6.5h11v11h-11z",
   down: "M6 9l6 6 6-6",
   bolt: "M13 3L5 14h6l-1 7 8-11h-6z",
   // TASK-162: the turn-start card, the notes in the steps, the stop box.

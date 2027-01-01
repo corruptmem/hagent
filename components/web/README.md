@@ -642,6 +642,16 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
   (`chatDraft.ts`) and the composer options (`chatOptions.ts`) for each agent.
 - An open request with no loaded entry shows above the messages
   (`OlderRequests.tsx`).
+- **The working line** (TASK-307, `WorkingLine.tsx`) is the last row while the agent has a
+  message: a mark, a text and the time since the message came. `progressOf` joins the
+  entries with `hold` of `GET .../machine/problems`, because an item stays `leased` after
+  a crash. The chat asks for it each 10 s, only while the agent has or gets a message. A
+  hidden status region has the text with no time, so a screen reader hears each state
+  once.
+- **The stop** (`StopButton.tsx`) takes the place of the send button while a turn runs, the
+  box has no text and no file, and no send is on its way. Enter never stops a turn. It is a
+  `SettledButton`, so the second tap of a double tap on Send stops nothing. An error shows
+  at the box.
 - `entries.ts` groups the entries into rows. The time and the cost of a turn
   come from the app records (`turn`), never from the agent.
 - The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows
@@ -719,7 +729,8 @@ It is beside the agents, not in the chat of one agent. The code is in
 
 The composer is one rounded box: the text on top, the toolbar under it.
 The toolbar has "/" (the command palette), the options of the harness and
-the round send button.
+the send button. In the chat of a machine agent, the stop button takes its place
+while a turn runs and the box is empty.
 
 - Enter sends. Shift+Enter or Alt+Enter starts a new line (TASK-183).
   Ctrl+Enter (Cmd+Enter on a Mac) also sends.

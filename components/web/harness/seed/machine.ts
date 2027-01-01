@@ -381,7 +381,11 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
   }),
   operator(7, MINUTE, "Tell me when it is above 1.0 bar.", {
     ...MARKUP,
-    item_state: "leased",
+    // `?fault=hold-queued`: the agent did not take it yet.
+    item_state:
+      new URLSearchParams(location.search).get("fault") === "hold-queued"
+        ? "queued"
+        : "leased",
   }),
 ];
 
@@ -535,12 +539,18 @@ const OPTIONS: MachineOption[] = [
   { key: "plan", type: "toggle", label: "Plan only", default: false },
 ];
 
+const HOLDS = ["budget", "model", "lost"] as const;
+
 /** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
  * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
  * `?fault=start`: the agent does not start (TASK-293.19).
- * `?fault=limits`: the kernel stopped programs (TASK-301). */
+ * `?fault=limits`: the kernel stopped programs (TASK-301).
+ * `?fault=hold-budget`, `hold-model` and `hold-lost`: what the agent does with its
+ * message (TASK-307). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
+  const hold = HOLDS.find((name) => fault === `hold-${name}`);
+  if (hold) return { problems: [], waiting: 1, hold, last_read: ago(20_000) };
   if (fault === "named-inboxes")
     return {
       problems: [
@@ -589,7 +599,12 @@ function problems(): MachineProblems {
   if (fault === "limits")
     return { problems: [killProblem], waiting: 0, last_read: ago(20_000) };
   if (fault !== "inbox")
-    return { problems: [], waiting: 1, last_read: ago(20_000) };
+    return {
+      problems: [],
+      waiting: 1,
+      hold: "working",
+      last_read: ago(20_000),
+    };
   const since = ago(26 * MINUTE);
   return {
     problems: [

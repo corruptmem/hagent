@@ -6386,7 +6386,7 @@ of another harness.
 | `POST api/agents/{id}/machine/messages/{message_id}/answer` | `{"choice": "<id>", "text": "<optional, at most 2000 characters>"}` | `200` with `<message>`. 404 `not_found`; 409 `conflict` (answered or withdrawn); 409 `expired`. |
 | `GET api/agents/{id}/pins`, `POST api/agents/{id}/pins/{pin_id}/reply`, `POST api/agents/{id}/pins/{pin_id}/unpin`, `GET api/pins` | as in `docs/api.md` ("Pins") | The pin routes also serve machine agents. A reply is an operator message with `in_reply_to`. |
 | `GET api/agents/{id}/machine/inbox?state=<state>&limit=<n>` | none | `200` with `{"items": [<item>]}`: for Inspect. |
-| `GET api/agents/{id}/machine/problems` | none | `200` with `{"problems": [<problem>], "waiting": <count>}`: what stops the model calls now (section 18.8). |
+| `GET api/agents/{id}/machine/problems` | none | `200` with `{"problems": [<problem>], "waiting": <count>, "hold"}`: what stops the model calls now, and what the agent does with its items (section 18.8). |
 
 **Harness requests (TASK-210.17).**
 
@@ -7286,6 +7286,22 @@ null. `log` is a list of lines, empty for each code but `agent_not_started`:
   oldest item. The last message gives the number of the other inboxes. A name
   costs nothing, so a loop can fill many inboxes, and a long box hides the chat on
   a phone.
+
+**What the agent does now (TASK-307).** An item stays `leased` after a crash of the
+agent, and while the agent waits. So the chat cannot say "Working" from the state of the
+item. The app finds the truth in its own records (`machine/hold.py`): the ends of the
+leases, the budgets, the open model calls and the result of the last one. The channel has
+no field for it, so an older agent and a program of the operator show the same states.
+
+- The chat asks each 10 seconds, and only while the agent has or gets a message of the
+  chat. It shows "Not responding" only from an answer of the app. So a renewal changes
+  nothing on the page.
+- A crash shows at the end of the last lease: 2 minutes for a turn of the default agent,
+  and 10 minutes for an item that waits for the budget or a model.
+- **What the app cannot know.** A long command of a turn while the budget is spent shows
+  as "Waiting for budget": the next model call of the turn cannot work. A failed call of
+  a helper model shows as "Waiting for a model" while the turn runs a long command after
+  it. The next good call ends both.
 
 ### 18.9 Inbox, pins and trace panels (TASK-210.26, TASK-210.27)
 

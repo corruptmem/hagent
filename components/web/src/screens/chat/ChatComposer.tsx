@@ -61,9 +61,9 @@ const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
 /**
  * The sticky composer of the chat (TASK-161). A text that starts with "/"
  * opens the slash palette. A command never goes to the agent. `tools`
- * holds the model chip. The Stop button of a running turn is in its
- * working bar, not here. `disabled` (the agent is off) blocks Send but not the commands, so that
- * the operator can type /enable.
+ * holds the model chip. `stop` is the Stop button of a running turn: it takes the
+ * place of Send (TASK-307). Enter never stops a turn. `disabled` (the agent is off)
+ * blocks Send but not the commands, so that the operator can type /enable.
  *
  * Keys (TASK-183): Enter sends. Shift+Enter or Alt+Enter starts a new line. Enter
  * while an input method (IME) composes a word never sends. On a touch
@@ -89,6 +89,7 @@ export function ChatComposer({
   above,
   tools,
   gauge,
+  stop,
   placeholder,
   help = {
     keys: NOTES.chatComposer,
@@ -117,6 +118,8 @@ export function ChatComposer({
   tools?: ReactNode;
   /** The context ring, at the end of the toolbar. */
   gauge?: ReactNode;
+  /** The Stop button, or nothing for Send. */
+  stop?: ReactNode;
   placeholder?: string;
   /** What Enter does, for a screen reader: with a keyboard, and on a touch
    * device. */
@@ -413,16 +416,18 @@ export function ChatComposer({
               @
             </button>
           ) : null}
-          <button
-            type="submit"
-            className="primary composer-send"
-            aria-label="Send"
-            title={touch ? "Send" : "Send (Enter)"}
-            disabled={blocked}
-            aria-busy={pending}
-          >
-            <Icon name="send" size={16} />
-          </button>
+          {stop ?? (
+            <button
+              type="submit"
+              className="primary composer-send"
+              aria-label="Send"
+              title={touch ? "Send" : "Send (Enter)"}
+              disabled={blocked}
+              aria-busy={pending}
+            >
+              <Icon name="send" size={16} />
+            </button>
+          )}
         </div>
       </div>
       <small className="visually-hidden" id="chat-text-help">

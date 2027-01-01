@@ -84,6 +84,9 @@ Add `?fault=automations` for the requests about automations of HA
 Add `?fault=named-inboxes` for an agent with more than one inbox
 (TASK-266.3): the `/inbox` panel, and the two problems of an inbox.
 
+Add `?fault=hold-queued`, `hold-budget`, `hold-model` or `hold-lost` for what the
+agent does with its message (TASK-307).
+
 Add `?fault=start` for an agent that does not start (TASK-293.19): the
 notice in the chat has the last lines of its log.
 

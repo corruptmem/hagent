@@ -56,10 +56,13 @@ import { OlderRequests } from "./OlderRequests";
 import { newSendId } from "./sendId";
 import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
+import { StopButton } from "./StopButton";
+import { WorkingLine } from "./WorkingLine";
+import { LINE_TEXT, type LineState } from "./workingText";
 import {
-  activityOf,
   blocksOf,
   entryKey,
+  progressOf,
   runningItem,
   useMachinePages,
 } from "./entries";
@@ -194,6 +197,9 @@ interface Outgoing {
   files: MachineFile[];
 }
 
+/** How often the chat asks what the agent does, while it has a message. */
+const HOLD_MS = 10_000;
+
 /** The most pages that the chat loads to find a message. */
 const FIND_PAGES = 20;
 
@@ -287,8 +293,17 @@ function Conversation({
   const newestKey = newest
     ? `${entryKey(newest)}:${newest.type === "message" ? newest.text.length : 0}`
     : "";
-  const activity = activityOf(entries);
   const running = runningItem(entries);
+  const busyAgent =
+    running !== null || progressOf(entries, null).state !== null;
+  // No event comes when a lease ends or when the agent starts to wait. So the chat
+  // asks, but only while the agent has or gets a message.
+  const problems = useQuery({
+    queryKey: machineChatKeys.problems(agentId),
+    queryFn: () => machineChatApi.problems(agentId),
+    refetchInterval: busyAgent ? HOLD_MS : false,
+  });
+  const progress = progressOf(entries, problems.data?.hold ?? null);
 
   // The view follows a new entry or more draft text only while it is at
   // the bottom, and not while the pointer or a finger is on an open request
@@ -322,7 +337,15 @@ function Conversation({
     el.scrollTop = el.scrollHeight;
     setSeenKey(lastKey);
     // The on-screen keyboard changes the height.
-  }, [newestKey, lastKey, activity, running, height, held, sending]);
+  }, [
+    newestKey,
+    lastKey,
+    progress.state,
+    problems.isPending,
+    height,
+    held,
+    sending,
+  ]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -386,6 +409,21 @@ function Conversation({
     onSettled: () =>
       client.invalidateQueries({ queryKey: machineChatKeys.agent(agentId) }),
   });
+  // When the turn ended before the stop, another item runs.
+  const ownStop = running !== null && stop.variables === running.id;
+  const stopping = ownStop && stop.isPending;
+  // Before the first answer of the app, the chat does not know if the agent
+  // works. An agent that is off does not work: its message waits.
+  const line: LineState | null = problems.isPending
+    ? null
+    : stopping
+      ? "stopping"
+      : disabled && progress.state
+        ? "waiting"
+        : progress.state;
+  // A draft has its own mark and no line. The turn still runs, so a screen
+  // reader does not hear "Working" again after it.
+  const heard = line ?? (running && !problems.isPending ? "working" : null);
   // The sends of this agent on their way, also of a chat that closed since.
   const flying = useIsMutating({ mutationKey: ["machine-chat-send", agentId] });
   // A message with no answer comes back into the box: after a failure, after
@@ -514,32 +552,9 @@ function Conversation({
               </div>
             </div>
           )}
-          {activity || running ? (
+          {line ? (
             <div role="listitem" className="machine-row">
-              <div className="machine-activity">
-                {activity === "working"
-                  ? "Working…"
-                  : activity
-                    ? "Waiting in the inbox"
-                    : null}{" "}
-                {running ? (
-                  <button
-                    type="button"
-                    className="link"
-                    title={NOTES.stopTurn}
-                    disabled={stop.isPending}
-                    onClick={() => {
-                      stop.mutate(running);
-                    }}
-                  >
-                    Stop
-                  </button>
-                ) : null}
-              </div>
-              {/* When the turn ended before the stop, another item runs. */}
-              <ErrorMessage
-                error={stop.variables === running ? stop.error : null}
-              />
+              <WorkingLine state={line} since={progress.since} />
             </div>
           ) : null}
         </div>
@@ -561,6 +576,9 @@ function Conversation({
       </div>
       <p className="visually-hidden" role="status">
         {unseenText}
+      </p>
+      <p className="visually-hidden" role="status">
+        {heard ? LINE_TEXT[heard] : ""}
       </p>
       {unread && options.isError ? (
         <div className="machine-skills-failure">
@@ -590,7 +608,7 @@ function Conversation({
         disabled={disabled}
         agentLoading={agentLoading || unread}
         pending={busy || upload.isPending}
-        error={send.error ?? upload.error}
+        error={send.error ?? upload.error ?? (ownStop ? stop.error : null)}
         onSubmit={submit}
         onCommand={onCommand}
         above={
@@ -621,6 +639,19 @@ function Conversation({
           </>
         }
         gauge={<BudgetMeter agentId={agentId} />}
+        stop={
+          running &&
+          !text.trim() &&
+          files.length === 0 &&
+          !busy &&
+          !upload.isPending ? (
+            <StopButton
+              itemId={running.id}
+              stopping={stopping}
+              onStop={stop.mutate}
+            />
+          ) : null
+        }
       />
     </section>
   );
