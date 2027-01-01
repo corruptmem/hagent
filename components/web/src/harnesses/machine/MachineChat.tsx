@@ -58,6 +58,7 @@ import { newSendId } from "./sendId";
 import { MachineProblems } from "./MachineProblems";
 import { PanelFrame } from "./PanelFrame";
 import { StopButton } from "./StopButton";
+import { BackgroundNote } from "./BackgroundNote";
 import { WorkingLine } from "./WorkingLine";
 import { LINE_TEXT, type LineState } from "./workingText";
 import {
@@ -566,6 +567,12 @@ function Conversation({
               </div>
             </div>
           )}
+          <BackgroundNote
+            agentId={agentId}
+            idle={
+              !busyAgent && !sending && !disabled && !covered && pages.isSuccess
+            }
+          />
           {line ? (
             <div role="listitem" className="machine-row">
               <WorkingLine state={line} since={progress.since} />

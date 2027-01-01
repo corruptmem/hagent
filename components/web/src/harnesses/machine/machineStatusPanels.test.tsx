@@ -238,11 +238,7 @@ describe("/status (TASK-210.25)", () => {
     const { panel, box } = await open("status", "Status");
     expect(await panel.findByText("Running")).toBeVisible();
     expect(panel.getByText("up 3 h 12 m")).toBeVisible();
-    expect(
-      panel.getByText(
-        "Debian trixie · 0.5 CPU · 1 GB memory · 8 GB disk · image 8f4d45a",
-      ),
-    ).toBeVisible();
+    fireEvent.click(panel.getByText("Machine details"));
     // A half of the limit of the machine, not of the host.
     expect(panel.getByRole("meter", { name: "CPU" })).toHaveAttribute(
       "aria-valuetext",
@@ -267,6 +263,46 @@ describe("/status (TASK-210.25)", () => {
     expect(box.querySelector("img")).toBeNull();
     expect(panel.getByText("<1%")).toBeVisible();
     expect(panel.getByText("3 more processes use less.")).toBeVisible();
+  });
+
+  it("confirms the command identity before stopping its tree", async () => {
+    const { now, reads } = app();
+    const entry = {
+      title: "Build",
+      pid: 17,
+      started: 42,
+      age: 5,
+      items: [],
+      ports: [],
+      cpu: null,
+      memory: 0,
+    };
+    now.state = ok({
+      ...STATE,
+      processes: {
+        ...STATE.processes,
+        groups: {
+          program: null,
+          commands: [entry],
+          services: [],
+          system: [],
+          omitted: 0,
+          agent_known: true,
+          services_known: true,
+        },
+      },
+    });
+    const { panel } = await open("status", "Status");
+    fireEvent.click(await panel.findByText("Build"));
+    fireEvent.click(panel.getByText("Stop command"));
+    expect(reads("processes/stop")).toHaveLength(0);
+    fireEvent.click(panel.getByText("Stop now"));
+    await waitFor(() => {
+      expect(reads("processes/stop")[0]?.body).toEqual({
+        pid: 17,
+        started: 42,
+      });
+    });
   });
 
   it("links a ui port and turns a webhook port on (TASK-210.6)", async () => {

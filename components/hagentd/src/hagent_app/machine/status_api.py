@@ -4,6 +4,7 @@ TASK-210.24, TASK-210.25).
 - ``GET /api/agents/<id>/machine/state``: the state, the gauges, the ports,
   and the processes.
 - ``POST /api/agents/<id>/machine/state``: stop, start or restart.
+- ``POST /api/agents/<id>/machine/processes/stop``: stop one command tree.
 - ``GET /api/agents/<id>/machine/states``: the state records.
 - ``GET /api/agents/<id>/machine/logs``: the log.
 - ``GET /api/agents/<id>/machine/egress``: the web requests (TASK-210.39).
@@ -33,17 +34,21 @@ from hagent_app.http.errors import ApiError, json_response
 from hagent_app.ingress.origin import ui_scheme
 from hagent_app.machine.browse import BrowseError
 from hagent_app.machine.browse_api import HEADERS, STATUS, watched
+from hagent_app.machine.grants import RequestError
 from hagent_app.machine.incus import IncusError
 from hagent_app.machine.lifecycle import MachineError
+from hagent_app.machine.operations import audited
 from hagent_app.machine.ports import PortError
 from hagent_app.machine.states import MAX_RECORDS, Action
 from hagent_app.machine.view_routes import hostname
+from hagent_app.tools.audit import MACHINE_ORIGIN
 
 if TYPE_CHECKING:
     from hagent_app.agents import Agent, AgentReader
     from hagent_app.machine.component import MachineComponent
     from hagent_app.machine.journal import MachineLogs
     from hagent_app.machine.monitor import MachineMonitor
+    from hagent_app.tools.audit import AuditLog
 
 ACTIONS = ("stop", "start", "restart")
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine"
@@ -57,6 +62,7 @@ class StatusParts:
     machine: MachineComponent
     monitor: MachineMonitor
     logs: MachineLogs
+    audit: Callable[[], AuditLog | None] = lambda: None
 
 
 class StatusApi:
@@ -70,6 +76,7 @@ class StatusApi:
         return [
             web.get(f"{BASE}/state", self._state),
             web.post(f"{BASE}/state", self._step),
+            web.post(f"{BASE}/processes/stop", self._stop),
             web.get(f"{BASE}/states", self._records),
             web.get(f"{BASE}/logs", self._logs),
             web.get(f"{BASE}/egress", self._egress),
@@ -129,6 +136,36 @@ class StatusApi:
             "ports": ports,
         }
         return json_response(data, headers=HEADERS)
+
+    async def _stop(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        try:
+            body = await request.json()
+        except ValueError as err:
+            raise ApiError(400, "invalid_body", "the body is not JSON") from err
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"pid", "started"}
+            or any(type(v) is not int or not 0 <= v < _MAX_ID for v in body.values())
+        ):
+            raise ApiError(400, "invalid_body", "give the command PID and start time")
+        try:
+            with _errors():
+                async with audited(
+                    parts.audit, agent, "stop_command", "machine", body, MACHINE_ORIGIN
+                ):
+                    if not await parts.monitor.stop(
+                        agent.id, body["pid"], body["started"]
+                    ):
+                        raise RequestError(  # noqa: TRY301 - mark the audit row as failed
+                            "command_changed",
+                            "Cannot stop this command. Check the process list again.",
+                        )
+        except RequestError as err:
+            raise ApiError(
+                409 if err.code == "command_changed" else 503, err.code, err.message
+            ) from err
+        return json_response({"stopped": True}, headers=HEADERS)
 
     async def _step(self, request: web.Request) -> web.Response:
         agent, parts = await self._agent(request)

@@ -23,6 +23,11 @@ from agent_cli.settings import SKILLS
 def manifest(folder: Path = SKILLS) -> dict[str, Any]:
     return {
         "manifest": 1,
+        "agent_service": "agentd.service",
+        "agent_worker": ["-m", "agent_cli", "--session", "main"],
+        "image_services": sorted(
+            p.name for p in Path("/etc/systemd/system").glob("*.service")
+        ),
         "name": "Default agent",
         "description": "Works in its own Debian machine with a shell. It can write"
         " programs and services, and it can change itself.",

@@ -26,6 +26,7 @@ from hagent_app.machine.journal import (
     command,
 )
 from hagent_app.machine.lifecycle import Machine, Machines, machine_name
+from hagent_app.machine.manifest import Manifest
 from hagent_app.machine.monitor import (
     MIB,
     MachineMonitor,
@@ -35,7 +36,8 @@ from hagent_app.machine.states import MachineStatus
 from hagent_app.machine.status_api import StatusApi, StatusParts
 from helpers.fake_incus import FakeIncus, fake_incus, short_dir
 from helpers.wait import wait_until
-from test_machine_browse import AGENT, FIFO, Disk, Node, _front, _Reader
+from test_machine_browse import AGENT, FIFO, Disk, Node, _front, _Reader, link
+from test_machine_terminal import Audit
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -59,6 +61,8 @@ def stat_line(pid: int, name: str, ticks: int, pages: int, started: int = 50) ->
 class Values:
     """The parts of the component that the routes use."""
 
+    audit: Audit = field(default_factory=Audit)
+    manifest: Manifest | None = None
     move: str | None = None
     steps: list[str] = field(default_factory=list)
     refuse: ApiError | None = None
@@ -93,6 +97,7 @@ class Reader(_Reader):
         agent = await super().get(agent_id)
         if agent is not None:
             agent.enabled = True
+            agent.version = 1
         return agent
 
 
@@ -180,10 +185,21 @@ async def env() -> AsyncIterator[Env]:
             await machines.provision(AGENT)
             await machines.start(AGENT)
             monitor = MachineMonitor(
-                incus, machines, lambda _agent: values.move, LIMITS, clock
+                incus,
+                machines,
+                lambda _agent: values.move,
+                LIMITS,
+                clock,
+                manifest_of=lambda _: values.manifest,
             )
             logs = MachineLogs(incus, running, lambda: 14, LOG_LIMITS)
-            parts = StatusParts(cast("Any", reader), cast("Any", values), monitor, logs)
+            parts = StatusParts(
+                cast("Any", reader),
+                cast("Any", values),
+                monitor,
+                logs,
+                lambda: cast("Any", values.audit),
+            )
             http = HttpServer(host="127.0.0.1", port=0)
             http.add_routes(StatusApi(lambda: parts).routes())
             await http.start(cast("AppContext", None))
@@ -255,6 +271,79 @@ async def test_all_open_panels_share_one_read(env: Env) -> None:
 
 
 # -------------------------------------------------------------- the processes
+
+
+async def test_only_command_roots_can_stop_their_tree(env: Env) -> None:
+    def add(pid: int, parent: int, line: bytes, unit: str = "custom") -> None:
+        env.process(pid, "test", line, 0, 1)
+        path = f"/proc/{pid}".encode()
+        env.disk.add(
+            path + b"/stat",
+            kernel_file(
+                stat_line(pid, "test", 0, 1).replace(b"S 1 ", f"S {parent} ".encode())
+            ),
+        )
+        env.disk.add(
+            path + b"/cgroup",
+            kernel_file(f"0::/lxc.payload.test/system.slice/{unit}.service\n".encode()),
+        )
+
+    add(2, 1, b"supervisor")
+    add(3, 2, b"custom\0--primary")
+    add(4, 3, b"sh\0-c\0# Gather\x1b data\nsleep 100")
+    add(5, 4, b"sleep\x00100")
+    add(6, 2, b"detached")
+    add(7, 1, b"web", "views")
+    add(8, 1, b"log", "system")
+    env.disk.add(
+        b"/etc/systemd/system/views.service",
+        kernel_file(b"[Unit]\nDescription=Graphs\x1b daily\n[Service]\n"),
+    )
+    env.disk.add(b"/etc/systemd/system/system.service", kernel_file(b""))
+    env.disk.add(
+        b"/proc/1/net/tcp",
+        kernel_file(b"header\n0: 0100007F:1F90 0 0A 0 0 0 0 0 921\n"),
+    )
+    env.disk.add(b"/proc/7/fd/3", link(b"socket:[921]"))
+    _, body = await env.get("state")
+    old = body["processes"]["groups"]
+    assert not old["commands"] and not old["services_known"]
+    env.values.manifest = Manifest(
+        manifest=1,
+        name="Test",
+        agent_service="custom.service",
+        agent_worker=("--primary",),
+        image_services=("system.service",),
+    )
+    env.clock.now += 2
+    _, body = await env.get("state")
+    groups = body["processes"]["groups"]
+    assert [p["pid"] for p in groups["program"]["items"]] == [2, 3]
+    jobs = {j["pid"]: j for j in groups["commands"]}
+    assert set(jobs) == {4, 6}
+    assert jobs[4]["memory"] == 8192 and jobs[4]["title"] == "Gather  data"
+    assert groups["services"][0]["description"] == "Graphs  daily"
+    assert [(s["title"], s["ports"]) for s in groups["services"]] == [
+        ("views.service", [8080])
+    ]
+    assert [p["pid"] for p in groups["system"]] == [8]
+
+    async def stop(pid: int, started: int = 50) -> int:
+        async with env.api.post(
+            f"/api/agents/{AGENT}/machine/processes/stop",
+            json={"pid": pid, "started": started},
+        ) as response:
+            return response.status
+
+    for pid in (2, 3, 5, 7, 8):
+        assert await stop(pid) == 409
+    assert await stop(4, 51) == 409
+    assert not env.fake.execs
+    env.says(b"")
+    assert await stop(4) == 200
+    assert env.fake.execs[0]["command"][-3:] == ["custom.service", "4:50:3", "5:50:4"]
+    assert env.values.audit.calls[-1].request == {"pid": 4, "started": 50}
+    assert env.values.audit.ends[-1][1] == "ok"
 
 
 async def test_hostile_processes_cannot_grow_the_answer(env: Env) -> None:

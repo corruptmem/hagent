@@ -392,6 +392,13 @@ read it without the download of the image.
 `manifest` is the version of the format. `name` is necessary. The other fields of the
 file can be missing. A skill needs `name` and `default`. A setting needs `key`, `type` and `label`.
 
+Three optional fields help the Status panel identify processes. Older apps
+ignore them. `agent_service` names the systemd unit of the agent, for example
+`worker.service`. For a supervisor, `agent_worker` lists the first arguments
+after the program name of its main child. The panel treats both as the agent.
+`image_services` lists the service file names in `/etc/systemd/system` at build
+time. An empty list means that the image has none there.
+
 | Type | Value | Default |
 |---|---|---|
 | `choice` | The `value` of one of the `choices` | necessary |
@@ -7952,8 +7959,9 @@ sends nothing for them.
 
 #### Status panel
 
-- **One reader.** The app reads Incus only when a panel asks. All panels of one
-  agent share one read. With no open panel, nothing reads.
+- **One reader.** The panel and the visible idle chat share the state read. The
+  panel asks each two seconds. The chat asks each ten seconds. It links to
+  Status when commands still run. Neither starts the machine.
 - **The state, the CPU, the memory and the disk** come from Incus and the kernel
   of the host. The machine cannot change them. CPU is a rate from two reads. A
   gauge shows its limit, or "no limit".
@@ -7969,8 +7977,38 @@ sends nothing for them.
 - **Health of a port** is only: a program listens there. The app sends no
   request to it.
 
-The board also shows "Background work" and the task of each sub-agent. The app
-has no source for them that it can trust, so the panel leaves them out.
+A **control group** is a set of processes that the kernel tracks together.
+The app reads the service name from the end of `/proc/PID/cgroup`. Incus can
+add the container path before `system.slice`. A new session or a double fork
+keeps the group. Each child of the agent program starts a row. Its descendants
+in the same group contribute their CPU and memory. The supervisor can adopt
+a detached child. It then has a row of its own. A tmux server has one row for
+all its sessions. A shell comment can supply the title only while the shell
+still has it in its arguments. The panel falls back to the current command.
+
+A running service counts as local if it has a regular unit file in
+`/etc/systemd/system` whose name was absent from the image list. This test
+cannot tell who installed it. The app matches the socket number in the TCP
+table to links in `/proc/PID/fd`. A declared port stays visible even when
+the owner is unknown or nothing listens. The state of a service means that
+its group has live processes. It does not prove that the service works.
+The closed Machine details section holds system processes, image data and
+state changes. History holds the current definition after the versions.
+
+Without the image list or a directory read, the page groups all other
+services by name and marks their origin unknown. Without the agent service
+name, it does not guess which service runs the agent. Stop is unavailable
+in that case. A service can restart after a signal. The page offers Stop
+only for individual command trees.
+
+After confirmation the app records the command ID and start time and reads
+the tree again. It runs a fixed Python 3 command inside the machine. A
+**pidfd** is a file descriptor that identifies one process even if its
+number gets used again. The command opens these descriptors and checks
+the group, parent and start time before it sends TERM. One second later
+it sends KILL to survivors in the same group. A later child can escape
+this snapshot. The machine can replace Python or change its own data.
+The app limits time and output and never treats the result as host data.
 
 #### Logs panel
 
@@ -8625,7 +8663,7 @@ device that makes a program act as if a person types at a real terminal.
   revert it, stop it and read its files. A shell adds no new access to the
   host: root in the machine is the unprivileged root of the container.
 - **The allowlist.** The new check `check_terminal` takes this one command
-  only. `check_exec` stays as it was: it still takes only `journalctl`. The
+  only. `check_exec` permits journal reads and the fixed command stop. The
   app sends no command of its own to the shell. Only the operator types.
 - **Incus.** The app starts an interactive exec with a PTY of the size of the
   panel. Incus gives an interactive command one data stream and one control

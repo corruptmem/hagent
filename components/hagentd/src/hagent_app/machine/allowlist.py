@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hagent_app.machine.config import IDMAP_SIZE, MachineConfig
+from hagent_app.machine.stop_command import is_stop
 
 CHANNEL_SOCKET = "hagent.sock"
 CHANNEL_TCP = "tcp:127.0.0.1:3180"
@@ -206,8 +207,8 @@ OOM_COMMAND = (
 
 
 def check_exec(command: Sequence[str]) -> None:
-    """Refuse each command but the two reads of the journal."""
-    if tuple(command) == OOM_COMMAND:
+    """Refuse each command but journal reads and the fixed process stop."""
+    if tuple(command) == OOM_COMMAND or is_stop(command):
         return
     fixed = command[: len(_EXEC)]
     if (
@@ -229,8 +230,7 @@ TERMINAL_COMMAND = ("/usr/bin/bash", "--login")
 
 def check_terminal(command: Sequence[str]) -> None:
     """Refuse each command but the login shell of the terminal. The terminal
-    has its own check: ``check_exec`` still takes only the read of the
-    journal."""
+    has its own check: ``check_exec`` never takes an interactive shell."""
     if tuple(command) != TERMINAL_COMMAND:
         msg = "the app opens no other terminal in a machine"
         raise ForbiddenConfigError(msg)

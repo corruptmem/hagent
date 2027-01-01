@@ -1,18 +1,4 @@
 /* The read-only definition view and the new agent form (TASK-105). */
-.definition-view {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hg-space-4);
-  max-width: 960px;
-}
-
-.definition-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hg-space-3);
-}
-
 .definition-switch {
   display: inline-flex;
   align-items: center;

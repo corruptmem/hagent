@@ -30,6 +30,10 @@ export function formatCpus(cpus: number): string {
 /** A time since `from`: "12 s", "5 m", "3 h 12 m" or "2 d 4 h". */
 export function formatSince(from: string, now: number): string {
   const seconds = Math.max(0, Math.floor((now - Date.parse(from)) / 1000));
+  return formatDuration(seconds);
+}
+
+export function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   if (minutes === 0) return `${String(seconds)} s`;
