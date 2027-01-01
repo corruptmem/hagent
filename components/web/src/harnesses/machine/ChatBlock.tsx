@@ -8,8 +8,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useState } from "react";
 import {
-  machineChatApi,
-  type MachineFile,
   type MachineMessageEntry,
   type MachineStepEntry,
   type MachineTurn,
@@ -23,6 +21,7 @@ import { NOTES, PROGRAM_TEXT } from "../../help";
 import { chatTime, formatUsd } from "../../screens/inspect/format";
 import { Addressees } from "./Addressees";
 import { AgentCard, PinnedLabel } from "./AgentCard";
+import { Files } from "./MessageFiles";
 import { NoticeLine } from "./NoticeLine";
 import { QuestionCard } from "./QuestionCard";
 import { RequestCard } from "./RequestCard";
@@ -399,25 +398,5 @@ function StopNote({ of }: { of: StopState }) {
       <StatusChip tone="neutral">Stop asked</StatusChip>
       <span className="machine-meta">{NOTES.stopAsked}</span>
     </>
-  );
-}
-
-function Files({ agentId, files }: { agentId: string; files: MachineFile[] }) {
-  if (files.length === 0) return null;
-  return (
-    <ul className="machine-files" aria-label="Files">
-      {files.map((f) => (
-        <li key={f.id}>
-          <Icon name="file" size={14} />
-          <a
-            className="machine-file-name"
-            href={machineChatApi.fileUrl(agentId, f.id)}
-            download
-          >
-            {f.name}
-          </a>
-        </li>
-      ))}
-    </ul>
   );
 }

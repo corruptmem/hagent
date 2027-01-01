@@ -85,6 +85,16 @@ const NOW_TURN = turn(5, "operator", "Operator message", 6 * MINUTE, 0.0004);
 
 type NoCursor<T> = T extends unknown ? Omit<T, "cursor"> : never;
 
+/** A picture of a message (TASK-315). The harness answers its address. */
+function picture(n: number, name: string) {
+  return {
+    id: `file-${hexId(0xd401, n)}`,
+    name,
+    size: 48_213,
+    content_type: "image/png",
+  };
+}
+
 function message(
   n: number,
   at: number,
@@ -298,6 +308,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
         size: 48213,
         content_type: "application/pdf",
       },
+      picture(2, "hall.jpg"),
     ],
   }),
   step(21, 4 * HOUR - MINUTE, ASKED, "Read the hall and the outside sensors"),
@@ -307,6 +318,7 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
     4 * HOUR - 2 * MINUTE,
     ASKED,
     "The hall is at **68 %**, 12 points above the usual value. The outside air is drier, so an open window helps.\n\n- Dew point inside: 13.1 °C\n- Dew point outside: 6.4 °C\n\nI wrote a skill for this check. Turn it on in /skills and it appears in `/hagent/skills/`.",
+    { attachments: [picture(3, "dew-point.png"), picture(9, "old-plot.png")] },
   ),
   message(24, 4 * HOUR - 3 * MINUTE, ASKED, "", {
     title: "Run this check each evening?",

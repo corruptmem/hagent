@@ -1075,11 +1075,11 @@ change its own options at the same time. So send the version too, and read again
         args: &[
             pos("path", "PATH", To::Local, Ty::Word, "The file, or - for stdin."),
             arg("name", "NAME", To::Query("name"), Ty::Word, "The name in the chat. The default is the name of the file. stdin needs it."),
-            arg("type", "TYPE", To::Local, Ty::Word, "The content type. The chat shows a preview of image/png, image/jpeg, image/gif and image/webp."),
+            arg("type", "TYPE", To::Local, Ty::Word, "The content type of another file than a picture. hagent reads the type of a picture from its content."),
         ],
         errors: &["bad_request", "too_large", "rate_limited"],
-        example: "hagent-cli file upload /srv/jobs/plot.png --type image/png",
-        notes: "Then name the ID in --attach of message post. A file on no message goes after 24 hours.",
+        example: "hagent-cli file upload /srv/jobs/plot.png",
+        notes: "The chat shows a PNG, JPEG, GIF or WebP file as a picture, and each other file as a download. Then name the ID in --attach of message post. A file on no message goes after 24 hours.",
         check: "A second upload makes a second file. That is safe.",
         run: Run::Upload,
         wait: 120,
@@ -2357,8 +2357,9 @@ before each start of the machine. With off, you get only mentions.",
             arg("peers", "BOOL", To::Body("peers"), Ty::Bool, "true: linked agents can call the port. Only for an api port. The default is false."),
         ],
         errors: &["bad_request", "rate_limited"],
-        example: "hagent-cli port set views --port 8080 --mode mcp --path /mcp",
-        notes: "A webhook waits for the operator: its state is then waiting_opt_in.",
+        example: "hagent-cli port set tank --port 8090 --mode ui --title Tank",
+        notes: "ui is a page for the operator. A webhook waits for the operator: its state is then \
+waiting_opt_in. The chat shows no view of an mcp port in this version.",
         ..DEFAULT
     },
     Command {

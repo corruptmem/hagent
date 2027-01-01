@@ -2498,7 +2498,13 @@ one part `file`. It returns the file reference (201):
 `GET api/agents/{id}/machine/files/{file_id}` returns the content as a
 download, with `Content-Disposition: attachment`,
 `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
-sandbox`. A file of another agent is 404 `not_found`.
+sandbox`. An `img` element can show it. A file of another agent is 404 `not_found`.
+
+`content_type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp` only when the
+start of the file has the mark of this type and a size of at most 50 megapixels. The app
+does not check if the picture is whole. The type of the uploader counts for each other file. So a
+client can show these four types as a picture, and must offer the others as a download.
+A file from before TASK-315 keeps the type of its uploader.
 
 Errors: 400 `bad_request`; 413 `too_large` (the file is larger than
 `machine.file_mib`, or the files of the agent or of the installation

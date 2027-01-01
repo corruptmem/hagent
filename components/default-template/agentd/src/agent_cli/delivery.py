@@ -62,7 +62,8 @@ class Delivery:
     ``count`` tells how many triggers, events or messages the app had merged into the
     item: with more of them, the item has new work. ``said`` has the texts of the turn
     that are messages of their own, and ``before`` the ones of them that nobody saw
-    arrive. ``text_key`` is the key of the draft that the answer can have."""
+    arrive. ``text_key`` is the key of the draft that the answer can have. ``files`` has
+    the IDs of the files that the answer shows."""
 
     id: str
     place: str | None
@@ -78,6 +79,7 @@ class Delivery:
     said: str = ""
     before: list[Remark] = field(default_factory=list)
     text_key: str = ""
+    files: list[str] = field(default_factory=list)
 
     @property
     def whole(self) -> str:

@@ -666,16 +666,16 @@ Route: `POST /files`
 |---|---|
 | `PATH` | The file, or - for stdin. |
 | `--name NAME` | The name in the chat. The default is the name of the file. stdin needs it. |
-| `--type TYPE` | The content type. The chat shows a preview of image/png, image/jpeg, image/gif and image/webp. |
+| `--type TYPE` | The content type of another file than a picture. hagent reads the type of a picture from its content. |
 | `--json` | Print the exact answer of the channel. |
 | `--timeout SECONDS` | The longest wait for the next bytes. The default is 120. |
 
 Errors: `bad_request`, `too_large`, `rate_limited`.
 
-Then name the ID in --attach of message post. A file on no message goes after 24 hours.
+The chat shows a PNG, JPEG, GIF or WebP file as a picture, and each other file as a download. Then name the ID in --attach of message post. A file on no message goes after 24 hours.
 
 ```sh
-hagent-cli file upload /srv/jobs/plot.png --type image/png
+hagent-cli file upload /srv/jobs/plot.png
 ```
 
 ### hagent-cli file get
@@ -2392,10 +2392,10 @@ Body fields with another name: `method` sets `methods`.
 
 Errors: `bad_request`, `rate_limited`.
 
-A webhook waits for the operator: its state is then waiting_opt_in.
+ui is a page for the operator. A webhook waits for the operator: its state is then waiting_opt_in. The chat shows no view of an mcp port in this version.
 
 ```sh
-hagent-cli port set views --port 8080 --mode mcp --path /mcp
+hagent-cli port set tank --port 8090 --mode ui --title Tank
 ```
 
 ### hagent-cli port remove

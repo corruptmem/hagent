@@ -16,7 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, Callable, Sequence
 from functools import partial
 
 from pydantic_ai.messages import (
@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 MAX_TEXT = 64_000
 MAX_ROOM_TEXT = 8_000
 CUT = "\n\n[The agent cut this answer: it is too long for one message.]"
+NO_FILES = "[The files of this answer are gone. Ask for them again.]"
 # The time between two new parts of a draft, and the wait after a refusal.
 LIVE_SECONDS = 0.15
 REFUSED_SECONDS = 5.0
@@ -126,6 +127,8 @@ class Answer:
         self._next = 0.0
         self._shown = ""
         self._refused = False
+        # The IDs of the uploaded files that the answer shows (``files.show_file``).
+        self.files: list[str] = []
 
     @property
     def text(self) -> str:
@@ -326,42 +329,68 @@ class Answer:
                     raise
                 refused.append(remark)
         text = "\n\n".join([*self._take_back(refused), result.text])
-        text = _cut(text, self.limit)
         # An earlier attempt can have left a draft.
         await self._recall()
-        if self._draft and await self._finish_draft(self._draft, text):
+        try:
+            await self._put(text, result.key, result.files)
+        except ChannelError as err:
+            if not result.files or err.code != "bad_request":
+                raise
+            # The app deletes a file that waited too long. The text must arrive.
+            log.warning("the app refused the files: %s", log_cause(err))
+            text = _cut(text, self.limit - len(NO_FILES) - 2)
+            await self._put(f"{text}\n\n{NO_FILES}", result.key, [])
+
+    async def _put(self, text: str, key: str, files: Sequence[str]) -> None:
+        text, draft = _cut(text, self.limit), self._draft
+        if draft and await self._finish_draft(draft, text, files=files):
             return
-        for key in _keys(result.key):
-            found = await must_arrive(partial(self._post_answer, text, key))
-            if await self._is_final(found, text):
+        for name in _keys(key):
+            found = await must_arrive(partial(self._post_answer, text, name, files))
+            if await self._is_final(found, text, files=files):
                 return
 
-    def _post_answer(self, text: str, key: str) -> Message:
+    def _post_answer(self, text: str, key: str, files: Sequence[str]) -> Message:
         # A call that failed can have arrived: its response got lost.
         if self._unsure and (found := self._channel.reply_to(self._item)) is not None:
             return found
         self._unsure = True
         return self._channel.post(
-            text, in_reply_to=self._item, started_by=self._item, key=key
+            text,
+            in_reply_to=self._item,
+            started_by=self._item,
+            key=key,
+            files=files,
         )
 
     async def _is_final(
-        self, found: Message, text: str, *, interim: bool = False
+        self,
+        found: Message,
+        text: str,
+        *,
+        interim: bool = False,
+        files: Sequence[str] = (),
     ) -> bool:
         """True when ``found``, the answer to a post, is final now. An earlier post can
         have made a draft. False for a draft that the app closed."""
         if found.state != "draft":
             return found.state != "cut"
         draft = Draft(found.id, self._channel)
-        return await self._finish_draft(draft, text, interim=interim)
+        return await self._finish_draft(draft, text, interim=interim, files=files)
 
     async def _finish_draft(
-        self, draft: Draft, text: str, *, interim: bool = False
+        self,
+        draft: Draft,
+        text: str,
+        *,
+        interim: bool = False,
+        files: Sequence[str] = (),
     ) -> bool:
         """Make the draft final. Return false when the app closed it."""
         try:
             await must_arrive(
-                lambda: draft.finish(text, interim=interim), limited=not interim
+                lambda: draft.finish(text, interim=interim, files=files),
+                limited=not interim,
             )
         except ChannelError as err:
             if err.code not in {"conflict", "not_found"}:
