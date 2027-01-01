@@ -27,4 +27,5 @@ The operator picks another chat model in the settings panel of an agent. hagent 
 - [ ] #3 The dropdown shows the picked value at once, then says that it is saved; after a failed save it shows the old value and the error
 - [ ] #4 The default entry of the model and effort dropdowns in the message box names what it uses now and follows the setting
 - [ ] #5 All controls in the message box have the same height on a phone and on a desktop
+- [ ] #6 The fields of the settings panel look like the other fields of the UI, in light and dark
 <!-- AC:END -->
