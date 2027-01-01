@@ -5,7 +5,8 @@
  * details of a row (class `row-detail`) show only on hover, on keyboard
  * focus, and on a touch screen after a tap on the row (TASK-263).
  */
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useState } from "react";
 import {
   machineChatApi,
   type MachineFile,
@@ -15,6 +16,7 @@ import {
   type StopState,
 } from "../../api/machineChat";
 import { CommandText, Markdown } from "../../components/Markdown";
+import { closeMarkdown } from "../../components/markdownLive";
 import { visible } from "../../components/plainText";
 import { Icon, StatusChip } from "../../components/ui";
 import { NOTES, PROGRAM_TEXT } from "../../help";
@@ -25,7 +27,8 @@ import { NoticeLine } from "./NoticeLine";
 import { QuestionCard } from "./QuestionCard";
 import { RequestCard } from "./RequestCard";
 import { partsOf, type Block, type TurnEntry } from "./entries";
-import { useMachineNav } from "./nav";
+import { useLiveText } from "./liveText";
+import { useFollow, useMachineNav } from "./nav";
 import { Actor } from "./PersonName";
 import { ProgramName } from "./ProgramName";
 import { SendAgain } from "./SendAgain";
@@ -251,14 +254,37 @@ function AgentMessage({
           ) : null}
         </p>
       ) : null}
-      <Markdown text={entry.text} />
+      <GrowingText agentId={agentId} entry={entry} />
       {files}
-      {entry.state === "draft" ? (
-        <StatusChip tone="info">Writing</StatusChip>
-      ) : entry.state === "cut" ? (
+      {entry.state === "cut" ? (
         <StatusChip tone="warning">cut</StatusChip>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The text of a message. While the agent writes it, its end has a small mark that
+ * takes no room, so nothing moves when the text is final (TASK-310).
+ */
+function GrowingText({
+  agentId,
+  entry,
+}: {
+  agentId: string;
+  entry: MachineMessageEntry;
+}) {
+  const text = useLiveText(useQueryClient(), agentId, entry);
+  const follow = useFollow();
+  useLayoutEffect(() => {
+    follow();
+  }, [text, follow]);
+  if (entry.state !== "draft") return <Markdown text={text} />;
+  return (
+    <>
+      <Markdown text={closeMarkdown(text)} className="machine-writing" />
+      <span className="visually-hidden">Writing</span>
+    </>
   );
 }
 

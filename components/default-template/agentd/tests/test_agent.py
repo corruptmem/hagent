@@ -218,6 +218,7 @@ def _quiet(messages: list[ModelMessage]) -> bool:
 def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(answer, "WAITS", (0.001, 0.001))
     monkeypatch.setattr(answer, "DRAFT_SECONDS", 0.0)
+    monkeypatch.setattr(answer, "LIVE_SECONDS", 0.0)
     monkeypatch.setattr(worker, "FIRST_WAIT", 0.001)
 
 
@@ -383,9 +384,37 @@ async def test_an_operator_message_gets_one_answer_before_the_ack(
     )
 
 
-async def test_a_long_answer_grows_as_a_draft(settings: Settings) -> None:
-    pieces = ["word " * 50] * 6
+async def test_a_text_grows_from_its_first_words(settings: Settings) -> None:
+    """TASK-310: each call has only the new part. After a loss, it has all."""
     fake = FakeChannel()
+    item = fake.put("message", {"text": "Tell me."})
+    original = fake._patch
+
+    def lose(message: dict[str, Any], body: Any) -> httpx2.Response:
+        if body.get("live") == {"from": 13, "text": " hall"}:
+            message["text"] = ""
+        return original(message, body)
+
+    fake._patch = lose  # type: ignore[method-assign]
+    await _do(settings, fake, lambda *_: ["I look", " at", " the", " hall", "."], item)
+    (message,) = fake.posted()
+    assert (message["text"], message["state"]) == ("I look at the hall.", "final")
+    patches = [c.body for c in fake.calls if c.method == "PATCH"]
+    assert [p.get("live") for p in patches] == [
+        {"from": 6, "text": " at"},
+        {"from": 9, "text": " the"},
+        {"from": 13, "text": " hall"},
+        {"from": 0, "text": "I look at the hall"},
+        {"from": 18, "text": "."},
+        None,
+    ]
+
+
+async def test_a_long_answer_grows_as_a_draft_in_an_older_app(
+    settings: Settings,
+) -> None:
+    pieces = ["word " * 50] * 6
+    fake = FakeChannel(older=True)
     item = fake.put("message", {"text": "Tell me."})
     await _do(settings, fake, lambda *_: pieces, item)
     (message,) = fake.posted()

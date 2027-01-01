@@ -54,7 +54,7 @@ class NoAnswer(Answer):
     place: str | None = None
     limit = 1 << 40
 
-    async def _grow(self) -> None:
+    async def _grow(self, *, ended: bool = False) -> None:
         """Nobody reads a draft."""
 
     async def posted(self) -> bool:

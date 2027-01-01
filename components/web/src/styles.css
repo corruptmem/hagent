@@ -4540,6 +4540,20 @@ td.col-name > .unread-badge {
   line-height: 1.6;
 }
 
+/* The mark at the end of a text that the agent writes now (TASK-310). Its margin
+ * takes its width back, so it moves no word. It has no motion. */
+.machine-writing > :is(p, h3, h4, h5, h6):last-child::after,
+.machine-writing > :is(ul, ol):last-child > li:last-child::after {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: -11px;
+  margin-left: 4px;
+  border-radius: var(--hg-radius-pill);
+  background: var(--hg-color-primary);
+  content: "";
+}
+
 /* Who got the notice of a message (TASK-267.4). */
 .machine-notice {
   display: flex;

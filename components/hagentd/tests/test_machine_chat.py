@@ -38,7 +38,7 @@ from hagent_app.chat import ChatComponent
 from hagent_app.config import Config
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.http.errors import ApiError
-from hagent_app.http.events import ChangeEvents
+from hagent_app.http.events import TEXT_TOPIC, ChangeEvents
 from hagent_app.http.server import HttpServer
 from hagent_app.inputs.component import InputsComponent
 from hagent_app.machine import inbox as inbox_rows
@@ -854,6 +854,54 @@ async def test_a_draft_grows_and_ends_final(env: Env) -> None:
     entries = (await response.json())["entries"]
     assert [e["type"] for e in entries] == ["step", "message"]
     assert entries[1]["text"] == "Checking the hall."
+
+
+async def test_the_text_of_a_draft_grows_in_memory(env: Env) -> None:
+    """TASK-310: an event has only the new part and no part of a secret. The database
+    gets the text each few seconds, and a stop keeps it."""
+    agent = await env.machine_agent()
+    env.machine.secrets = lambda: ["sk-of-the-app"]
+    events: list[dict[str, Any]] = []
+    env.machine._events = ChangeEvents()
+    env.machine._events.subscribe(
+        lambda e: events.append(dict(e.data)) if e.topic == TEXT_TOPIC else None
+    )
+    assert env.machine.messages is not None
+    now = [0.0]
+    env.machine.messages.live.clock = lambda: now[0]
+    draft = await env.post(agent.id, {"draft": True, "text": "🎵 Key"})
+    assert draft["live"] is True
+    path = f"/messages/{draft['id']}"
+
+    async def grow(start: int, text: str, seconds: float = 1) -> int:
+        now[0] += seconds
+        body = {"live": {"from": start, "text": text}}
+        return (await env.call(agent.id, "PATCH", path, body))[0]
+
+    async def stored() -> str:
+        (row,) = await env.db("SELECT text FROM code_chat_posts")
+        return str(row["text"])
+
+    assert await grow(5, " sk-of") == 200
+    # A call that comes again changes nothing.
+    assert await grow(5, " sk-of") == 200
+    assert await grow(11, "-the-app, sk") == 200
+    assert await stored() == "🎵 Key"
+    parts = [(e["from"], e["text"]) for e in events]
+    assert parts == [(6, " "), (7, "[redacted], ")]
+    (entry,) = await _entries(env, agent.id)
+    assert entry["text"] == "🎵 Key [redacted], "
+    _, seen = await env.call(agent.id, "GET", path)
+    assert seen["text"] == "🎵 Key sk-of-the-app, sk"
+    # A part is missing, for example after a restart of the app.
+    assert await grow(99, "x") == 409
+
+    assert await grow(0, "One", seconds=5) == 200
+    assert await stored() == "One"
+    assert await grow(3, " two") == 200
+    await env.machine.messages.cut_drafts(agent.id)
+    assert await stored() == "One two"
+    assert await grow(7, ".") == 409
 
 
 async def test_the_timeline_has_the_cost_of_a_machine_turn(env: Env) -> None:

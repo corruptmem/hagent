@@ -11,6 +11,7 @@ import {
   type MachineEntry,
   type MachineMessageEntry,
 } from "../../api/machineChat";
+import { textGrew } from "./liveText";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { layout } from "../../test/layout";
 import { renderApp } from "../../test/render";
@@ -118,7 +119,7 @@ async function openChat() {
       box.scrollTo({ top: 0 });
     });
   };
-  return { app, box, arrive, scrollUp };
+  return { app, box, arrive, scrollUp, queryClient };
 }
 
 describe("the scroll of the machine chat (TASK-249)", () => {
@@ -135,6 +136,45 @@ describe("the scroll of the machine chat (TASK-249)", () => {
     expect(screen.queryByRole("button", { name: /latest|new message/ })).toBe(
       null,
     );
+  });
+
+  it("grows with each part of a text, and moves only a reader at the end", async () => {
+    const { app, box, arrive, queryClient } = await openChat();
+    const grow = (from: number, text: string, height: number) => {
+      layout.machine = height;
+      act(() => {
+        textGrew(queryClient, AGENT_ID, {
+          message_id: message(3, "").id,
+          from,
+          text,
+        });
+      });
+    };
+    await arrive([message(3, "I", "draft")], 2400);
+    await screen.findByText("I");
+    grow(1, " **look", 2500);
+    expect(screen.getByText("look").tagName).toBe("STRONG");
+    expect(box.scrollTop).toBe(1900);
+    // A load with an older text takes nothing away.
+    await arrive([], 2500);
+    expect(screen.getByText("look")).toBeVisible();
+
+    // Also a slow move up leaves the end.
+    act(() => {
+      box.scrollTo({ top: 1890 });
+    });
+    grow(8, "** at the", 2600);
+    expect(await screen.findByText(/at the/)).toBeVisible();
+    expect(box.scrollTop).toBe(1890);
+
+    // A part got lost: the page loads the chat.
+    app.chat.entries[0] = message(3, "I **look** at the hall, and", "draft");
+    grow(22, ", and", 2600);
+    expect(screen.getByText(/at the/)).toBeVisible();
+    expect(await screen.findByText(/at the hall, and/)).toBeVisible();
+    app.chat.entries[0] = message(3, "I looked.");
+    await arrive([], 2600);
+    expect(await screen.findByText("I looked.")).toBeVisible();
   });
 
   it("stays put while scrolled up and counts the new messages", async () => {

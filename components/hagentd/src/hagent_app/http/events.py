@@ -20,6 +20,10 @@ from typing import Any
 
 _LOG = logging.getLogger(__name__)
 
+# The new part of a text that an agent writes now (TASK-310). It is the one topic with
+# content, and a client can miss it.
+TEXT_TOPIC = "machine_text"
+
 
 @dataclass(frozen=True, slots=True)
 class ChangeEvent:

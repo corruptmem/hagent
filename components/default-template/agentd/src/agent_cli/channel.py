@@ -155,11 +155,31 @@ class Item:
 @dataclass(slots=True)
 class Draft:
     """A message that grows in the chat until ``finish``. ``can_split`` is false with
-    an older app, which does not know ``interim``."""
+    an older app, which does not know ``interim``, and ``live`` with one that does not
+    know ``grow``."""
 
     id: str
     channel: Channel = field(repr=False)
     can_split: bool = False
+    live: bool = False
+    # The text that the app has.
+    _sent: str = field(default="", repr=False)
+
+    def grow(self, text: str) -> None:
+        """Send only the new part of ``text``. A repeated call changes nothing."""
+        start = len(self._sent) if text.startswith(self._sent) else 0
+        try:
+            self._live(start, text[start:])
+        except ChannelError as err:
+            if err.code != "conflict" or start == 0:
+                raise
+            # A restart of the app lost a part.
+            self._live(0, text)
+        self._sent = text
+
+    def _live(self, start: int, part: str) -> None:
+        body = {"live": {"from": start, "text": part}}
+        self.channel.call("PATCH", f"/messages/{self.id}", body)
 
     def replace(self, text: str) -> None:
         """Send the whole text. A repeated call changes nothing."""
@@ -213,6 +233,8 @@ class Channel:
         *,
         transport: httpx2.BaseTransport | None = None,
     ) -> None:
+        # True until a draft shows that the app is an older one (``Draft.live``).
+        self.live = True
         path = socket or default_socket()
         self.http = httpx2.Client(
             transport=transport or httpx2.HTTPTransport(uds=path),
@@ -336,7 +358,9 @@ class Channel:
 
     def draft_of(self, message: Message) -> Draft:
         """The draft that ``message`` is."""
-        return Draft(message.id, self, "interim" in message.raw)
+        raw = message.raw
+        live, text = bool(raw.get("live")), str(raw.get("text") or "")
+        return Draft(message.id, self, "interim" in raw, live, text)
 
     def step(self, summary: str, *, started_by: str | None = None) -> Message:
         return self._message(

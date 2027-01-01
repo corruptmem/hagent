@@ -11,6 +11,7 @@ from aiohttp.typedefs import Handler
 from hagent_app.app import App, default_components
 from hagent_app.config import Config
 from hagent_app.http import ApiError, ChangeEvent, ChangeEvents, HttpServer
+from hagent_app.http.events import TEXT_TOPIC
 from helpers.fake_ha import FakeHA
 from helpers.wait import WAIT_SECONDS, wait_until
 
@@ -88,6 +89,10 @@ async def test_slow_event_client_is_dropped(
             session.ws_connect(f"http://127.0.0.1:{http.port}/api/events") as ws,
         ):
             await ws.receive_json(timeout=WAIT_SECONDS)
+            # The parts of a growing text drop nobody (TASK-310).
+            for i in range(10):
+                http.events.publish(TEXT_TOPIC, "grew", str(i))
+            assert http._clients
             for i in range(10):
                 http.events.publish("t", "a", str(i))
             await wait_until(lambda: not http._clients)

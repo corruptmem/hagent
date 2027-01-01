@@ -53,6 +53,7 @@ from hagent_app.ha.config_api import HAConfigApi
 from hagent_app.harness.descriptor import DESCRIPTORS
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response
+from hagent_app.http.events import TEXT_TOPIC
 from hagent_app.ingress.client import Clients, parse_networks
 from hagent_app.ingress.config import IngressConfig
 from hagent_app.ingress.origin import origin_ports, ui_hosts
@@ -584,6 +585,8 @@ class MachineComponent:
             publish=self._publish,
             # The app or a test can set it after the start.
             people=lambda: self.people(),  # noqa: PLW0108
+            grew=self._grew,
+            secrets=self._known_secrets,
         )
         await self.messages.forget_sends()
         self.options = Options(ctx.db, self._publish)
@@ -1313,6 +1316,11 @@ class MachineComponent:
         again."""
         if self._events is not None:
             self._events.publish(CHAT_TOPIC, action, agent_id, {"agent_id": agent_id})
+
+    def _grew(self, agent_id: str, ident: str, start: int, text: str) -> None:
+        if self._events is not None:
+            data = {"message_id": ident, "from": start, "text": text}
+            self._events.publish(TEXT_TOPIC, "grew", agent_id, data)
 
     async def halt(self, agent_id: str) -> None:
         async with self._agent_lock(agent_id):

@@ -319,6 +319,8 @@ class FakeChannel:
                     body.pop("interim", None)
                 else:
                     base["interim"] = False
+                    if state == "draft":
+                        base["live"] = True
                 self.messages[ident] = {**base, **body, "id": ident}
                 self.messages[ident]["state"] = state
                 return _json(self.messages[ident], 201)
@@ -377,6 +379,13 @@ class FakeChannel:
             return _error(409, "conflict")
         if "append" in body:
             message["text"] += body["append"]
+        if live := body.get("live"):
+            if self.older:
+                return _error(400, "invalid_request")
+            if live["from"] > len(message["text"]):
+                return _error(409, "conflict")
+            message["text"] = message["text"][: live["from"]] + live["text"]
+            return _json({"id": message["id"], "state": "draft"})
         message.update({k: v for k, v in body.items() if k not in {"append", "final"}})
         if body.get("interim"):
             message["in_reply_to"] = None

@@ -24,6 +24,14 @@ export const MachineNavContext = createContext<MachineNav>({
   criticalAllowed: false,
 });
 
+/** Keep the end of the chat in view, if the person reads there. A text that grows
+ * calls it, because the chat itself does not draw again (TASK-310). */
+export const FollowContext = createContext<() => void>(() => undefined);
+
+export function useFollow(): () => void {
+  return use(FollowContext);
+}
+
 export function useMachineNav(): MachineNav {
   return use(MachineNavContext);
 }

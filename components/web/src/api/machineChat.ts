@@ -216,6 +216,8 @@ export interface MachineMessageEntry extends EntryNotice, StopState {
   created_at: string;
   /** Agent messages. */
   state?: "draft" | "final" | "cut";
+  /** The inbox item that the message answers. */
+  in_reply_to?: string | null;
   /** The only people who get the notice. Null: the message is for everyone. */
   to?: MessagePerson[] | null;
   title?: string | null;

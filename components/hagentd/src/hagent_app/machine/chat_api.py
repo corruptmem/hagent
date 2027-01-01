@@ -309,6 +309,13 @@ class MachineChatApi:
         page = await self._chat.db().run(
             lambda c: chat_entries(c, agent_id, before, limit, agent_on=agent.enabled)
         )
+        messages = self._machine.messages
+        if messages is not None:
+            for entry in page["entries"]:
+                # The text of the events, so that their next part fits.
+                live = messages.live.shown(entry["id"])
+                if live is not None and entry.get("state") == "draft":
+                    entry["text"] = live
         cards = [e for e in page["entries"] if e["type"] == "request"]
         if cards and self._decisions is not None:
             ready = iter(await self._decisions.for_ui(agent, cards))

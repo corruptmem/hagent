@@ -4,10 +4,10 @@ In the chat, a text before a tool call is no answer. It becomes an **interim mes
 of its own before the step of the call (``Answer.split``), so the chat shows the work in
 its order. The text after the last call is the answer.
 
-A short answer goes out at once. A long answer goes out as a draft that
-grows, at most once each second. The final message has ``in_reply_to``, so
-the app takes it as the reply of the chat invocation. So the
-agent posts it before it acks the item.
+Each text goes out as a draft from its first words, and the chat shows each new part
+(TASK-310). With an older app, only a long text does, at most once each second. The
+final message has ``in_reply_to``, so the app takes it as the reply of the chat
+invocation. So the agent posts it before it acks the item.
 """
 
 from __future__ import annotations
@@ -42,8 +42,11 @@ log = logging.getLogger(__name__)
 MAX_TEXT = 64_000
 MAX_ROOM_TEXT = 8_000
 CUT = "\n\n[The agent cut this answer: it is too long for one message.]"
-# The length at which an answer becomes a draft, and the time between two
-# changes of a draft.
+# The time between two new parts of a draft, and the wait after a refusal.
+LIVE_SECONDS = 0.15
+REFUSED_SECONDS = 5.0
+# With an older app, each change of a draft writes its database. So a text becomes a
+# draft only at this length, and it changes only this often.
 DRAFT_FROM = 400
 DRAFT_SECONDS = 1.0
 # The waits of a call that must arrive, for example while the app restarts.
@@ -105,7 +108,10 @@ class Answer:
         # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
         self._draft: Draft | None = None
-        self._last = 0.0
+        # The time of the next change of the draft, and the text that the chat shows.
+        self._next = 0.0
+        self._shown = ""
+        self._refused = False
 
     @property
     def text(self) -> str:
@@ -123,7 +129,12 @@ class Answer:
                 if not self._parts:
                     self._parts.append("")
                 self._parts[-1] += event.delta.content_delta
+            elif self._shown == self.text:
+                continue
             else:
+                # The text ended, for example before a long tool call. Its last part
+                # must not wait for the end of the call.
+                await self._grow(ended=True)
                 continue
             await self._grow()
 
@@ -157,7 +168,7 @@ class Answer:
             self._open.append(remark)
             self._draft = None
         self._said.append(text)
-        self._parts, self._last = [], 0.0
+        self._parts, self._next, self._shown = [], 0.0, ""
         try:
             while self._open:
                 await self._send(self._open[0])
@@ -175,7 +186,12 @@ class Answer:
         """The texts of ``refused``. The next message has them, in the first draft."""
         for remark in refused:
             if remark["draft"] and self._draft is None:
-                self._draft = Draft(remark["draft"], self._channel, can_split=True)
+                self._draft = Draft(
+                    remark["draft"],
+                    self._channel,
+                    can_split=True,
+                    live=self._channel.live,
+                )
         return [r["text"] for r in refused]
 
     async def _send(self, remark: Remark) -> None:
@@ -207,29 +223,38 @@ class Answer:
         """Make ``text`` the whole text of the answer."""
         self._parts = [text]
 
-    async def _grow(self) -> None:
-        text = self.text
+    async def _grow(self, *, ended: bool = False) -> None:
+        text, draft = self.text, self._draft
         # A text that can still become a remark of an earlier attempt waits. So does one
         # after a remark that is not there yet, for the order.
         if self._open or any(old.startswith(text) for old in self._old):
             return
-        now = time.monotonic()
-        if not DRAFT_FROM <= len(text) <= MAX_TEXT or now - self._last < DRAFT_SECONDS:
+        # The first draft of this program tells if the app is an older one.
+        live = self._channel.live if draft is None else draft.live
+        if not (1 if live else DRAFT_FROM) <= len(text) <= MAX_TEXT:
             return
-        self._last = now
+        now = time.monotonic()
+        if now < self._next and not (live and ended and not self._refused):
+            return
+        self._next = now + (LIVE_SECONDS if live else DRAFT_SECONDS)
+        self._refused = False
         try:
-            if self._draft is None:
+            if draft is None:
                 self._draft = await asyncio.to_thread(
                     self._channel.draft,
                     text,
                     in_reply_to=self._item,
                     started_by=self._item,
                 )
+                self._channel.live = self._draft.live
             else:
-                await asyncio.to_thread(self._draft.replace, text)
+                await asyncio.to_thread(draft.grow if live else draft.replace, text)
+            self._shown = text
         except ChannelError as err:
             # The final message holds the whole text in any case.
             log.info("the draft did not grow: %s", log_cause(err))
+            if live:
+                self._refused, self._next = True, now + REFUSED_SECONDS
 
     def whole(self, *extra: str) -> str:
         """The text of the final answer. ``extra`` goes after the text of the
@@ -318,7 +343,7 @@ class RoomAnswer(Answer):
         self.place = f"room:{item.room}"
         self._after = int(item.data.get("message_id") or 0)
 
-    async def _grow(self) -> None:
+    async def _grow(self, *, ended: bool = False) -> None:
         """A room has no drafts."""
 
     def _there(self, result: Delivery) -> bool:

@@ -2144,6 +2144,23 @@ Drafts:
 - An agent has at most 20 drafts at the same time (`rate_limited`).
 - The UI gets a change event for a draft at most once each second
   (section 18.3).
+- **Live text** (TASK-310). `PATCH /messages/<id>` with
+  `{"live": {"from": 120, "text": "<new part>"}}` says: from the character 120 on, the
+  text of the draft is this. `live` goes alone, without `final`. The answer is
+  `{"id", "state", "length"}`. An agent can send it several times each second:
+  - The app holds the text in memory. It writes the database at most each 5 seconds,
+    and when the draft becomes final or cut. Each read of the channel and of the chat
+    gives the text of now.
+  - The same call again changes nothing. When `from` is above the length of the text,
+    the call fails with `conflict`. This occurs after a restart of the app. The agent
+    then sends the whole text with `from` 0.
+  - The UI gets each new part as an event `machine_text`, at most ten times each
+    second for one draft. The part holds no secret that the app knows. An end that can
+    be the start of a secret waits for the next part.
+  - A draft has `"live": true`. An older app does not send it, and it refuses `live`.
+  - The default agent makes a draft from the first words of each text that it writes for
+    the chat, and sends a new part each 0.15 seconds. With an older app, a text becomes
+    a draft at 400 characters, and the agent sends the whole text once each second.
 
 Reads:
 
@@ -6519,8 +6536,12 @@ where a point says otherwise:
   at the span of the step.
 - **No turn header.** The time and the cost of a turn show on hover over
   its messages. A click opens the trace of the turn.
-- **Drafts** show their text as it grows, at most one update each second.
-  A cut draft shows the mark "cut".
+- **Drafts** show their text as it grows, several times each second (TASK-310). A
+  draft of an older agent grows at most once each second. The view goes with the text
+  only when the reader is at the end of the chat. Markdown that is not complete shows
+  as its finished form. A small mark without motion shows the end of the text, and it
+  takes no room. So nothing moves when the text becomes final. A cut draft shows the
+  mark "cut".
 - **Agent text** (messages, steps, pin titles, the reason of a request)
   shows as text of the agent, never as text of the operator or the app.
 - **Questions** show their choices as buttons, in the chat and in the
