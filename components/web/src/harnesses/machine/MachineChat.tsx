@@ -16,6 +16,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -66,7 +67,7 @@ import {
   runningItem,
   useMachinePages,
 } from "./entries";
-import { MachineNavContext, type MachineNav } from "./nav";
+import { FollowContext, MachineNavContext, type MachineNav } from "./nav";
 import { useHeldCard } from "./settled";
 import { useMarkRead } from "./useMarkRead";
 import { MACHINE_COMMANDS, PANEL_TITLES, panelOf } from "./panels/registry";
@@ -311,6 +312,7 @@ function Conversation({
   // jump button.
   const [atEnd, setAtEnd] = useState(true);
   const atEndRef = useRef(true);
+  const topRef = useRef(0);
   // The newest entry that the view showed at its bottom.
   const lastKey = newest ? entryKey(newest) : "";
   const [seenKey, setSeenKey] = useState("");
@@ -326,7 +328,7 @@ function Conversation({
   const [rowKeys] = useState(() => new Map<string, string>());
   // The text of the message on its way.
   const [sending, setSending] = useState<string | null>(null);
-  useLayoutEffect(() => {
+  const follow = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !atEndRef.current) return;
     if (held() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
@@ -335,7 +337,11 @@ function Conversation({
       return;
     }
     el.scrollTop = el.scrollHeight;
-    setSeenKey(lastKey);
+    topRef.current = el.scrollTop;
+  }, [held, setAtEnd]);
+  useLayoutEffect(() => {
+    follow();
+    if (scrollRef.current && atEndRef.current) setSeenKey(lastKey);
     // The on-screen keyboard changes the height.
   }, [
     newestKey,
@@ -343,13 +349,19 @@ function Conversation({
     progress.state,
     problems.isPending,
     height,
-    held,
+    follow,
     sending,
   ]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const end = el.scrollHeight - el.scrollTop - el.clientHeight <= END_SLACK;
+    const up = el.scrollTop < topRef.current;
+    topRef.current = el.scrollTop;
+    // A text that grows follows several times each second. So each move up counts:
+    // else a slow one never leaves the end (TASK-310).
+    const writing = newest?.type === "message" && newest.state === "draft";
+    const slack = up && writing ? 1 : END_SLACK;
+    const end = el.scrollHeight - el.scrollTop - el.clientHeight <= slack;
     atEndRef.current = end;
     setAtEnd(end);
     if (end) setSeenKey(lastKey);
@@ -530,17 +542,19 @@ function Conversation({
               )}
             </div>
           ) : null}
-          {blocksOf(entries, rowKeys).map((block) => (
-            // A tap gives the row the focus, and the row shows its details.
-            <div
-              key={block.key}
-              role="listitem"
-              className="machine-row"
-              tabIndex={-1}
-            >
-              <ChatBlock agentId={agentId} block={block} />
-            </div>
-          ))}
+          <FollowContext value={follow}>
+            {blocksOf(entries, rowKeys).map((block) => (
+              // A tap gives the row the focus, and the row shows its details.
+              <div
+                key={block.key}
+                role="listitem"
+                className="machine-row"
+                tabIndex={-1}
+              >
+                <ChatBlock agentId={agentId} block={block} />
+              </div>
+            ))}
+          </FollowContext>
           {sending === null ? null : (
             <div role="listitem" className="machine-row">
               <div className="machine-operator">

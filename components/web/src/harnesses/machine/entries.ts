@@ -215,6 +215,14 @@ export function activityOf(
     // A draft shows its own mark.
     if (entry.type === "message" && entry.state === "draft") return null;
     const turn = entry.turn;
+    // The answer ends the work, also before the agent ended the item. Else the line
+    // "Working" comes back below it for a moment (TASK-310).
+    if (
+      entry.type === "message" &&
+      entry.in_reply_to &&
+      entry.in_reply_to === turn?.item_id
+    )
+      return null;
     // A service of the agent works on its own inbox (TASK-266): this is no work
     // on the chat.
     if (turn && isNamed(turn)) continue;

@@ -23,6 +23,7 @@ from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.login import person_of
 from hagent_app.machine import chat_reads
 from hagent_app.machine import inbox as inbox_rows
+from hagent_app.machine.live_texts import text_for_reader
 from hagent_app.machine.messages import operator_json
 from hagent_app.redact import forms, scrub
 
@@ -45,17 +46,19 @@ _MAX_POSITION = 2**53
 @dataclass(frozen=True, slots=True)
 class Newest:
     """The newest message of a chat with its whole text. ``role`` is
-    ``agent``, ``operator`` or ``app`` (the card of a request)."""
+    ``agent``, ``operator`` or ``app`` (the card of a request). ``state`` is the one of
+    a message of the agent."""
 
     role: str
     text: str
     at: str
+    state: str = "final"
 
 
 def newest(conn: sqlite3.Connection, agent_id: str) -> Newest | None:
     """The newest message of the chat, or ``None``. A draft is not in it."""
     post = conn.execute(
-        "SELECT o.at, p.text, m.request_id FROM machine_chat_order o"
+        "SELECT o.at, p.text, m.request_id, m.state FROM machine_chat_order o"
         " JOIN machine_messages m ON m.id = o.message_id"
         " JOIN code_chat_posts p ON p.id = o.message_id"
         " WHERE o.agent_id = ? ORDER BY o.seq DESC LIMIT 1",
@@ -64,7 +67,7 @@ def newest(conn: sqlite3.Connection, agent_id: str) -> Newest | None:
     found = None
     if post is not None:
         role = "agent" if post["request_id"] is None else "app"
-        found = Newest(role, str(post["text"]), str(post["at"]))
+        found = Newest(role, str(post["text"]), str(post["at"]), post["state"])
     ids = [
         int(r[0])
         for r in conn.execute(
@@ -129,12 +132,16 @@ class ChatsApi:
             )
 
         unread, texts = await db.run(run)
-        secret_forms = forms(self._secrets())
+        secrets = list(self._secrets())
+        secret_forms = forms(secrets)
 
         def body() -> str:
             chats: list[dict[str, Any]] = []
             for agent_id in ids:
                 last = texts[agent_id]
+                text = ""
+                if last is not None:
+                    text = text_for_reader(last.text, last.state, secrets)
                 chats.append(
                     {
                         "agent_id": agent_id,
@@ -143,7 +150,7 @@ class ChatsApi:
                         if last is None
                         else {
                             "role": last.role,
-                            "text": preview(last.text, secret_forms),
+                            "text": preview(text, secret_forms),
                             "at": last.at,
                         },
                     }

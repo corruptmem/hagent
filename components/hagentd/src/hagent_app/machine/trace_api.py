@@ -257,9 +257,10 @@ class MachineTraceApi:
             raise _bad(msg)
         agent_id = await self._agent(raw)
         trace_id = request.match_info["trace_id"]
+        secrets = self._secrets()
         async with self._lock:
             found = await self._chat.db().run(
-                lambda c: trace_view.read_trace(c, agent_id, trace_id)
+                lambda c: trace_view.read_trace(c, agent_id, trace_id, secrets)
             )
             if found is None:
                 raise ApiError(404, "trace_not_found", "the agent has no such trace")

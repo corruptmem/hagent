@@ -9,6 +9,7 @@ things of hagent (messages, questions, requests, Home Assistant) it runs
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ import shlex
 import shutil
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,7 @@ from agent_cli.journal import log_cause
 from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
 from agent_cli.rescue import Rescue, filtered
-from agent_cli.rooms import TALK_MESSAGES, RoomView
+from agent_cli.rooms import TALK_MESSAGES, RoomView, is_agent
 from agent_cli.trace import traceparent
 from agent_cli.waits import one_cancel
 
@@ -98,6 +99,11 @@ class Turn:
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
+    # The IDs of the messages that the commands of this attempt posted.
+    receipts: set[str] = field(default_factory=set)
+    # The IDs of the texts that the chat had at the start of a repeated attempt.
+    # None: nobody knows them.
+    old: frozenset[str] | None = None
 
     def ends_in(self, seconds: float) -> None:
         """Set the time limit. The reader of stdout has the same one."""
@@ -148,27 +154,45 @@ class Turn:
             return True
 
     def posted(self) -> bool:
-        """True when a command of this turn already posted a message: in the room of
+        """True when a command of this attempt already posted a message: in the room of
         the turn, else in the chat. The app knows it: each command has the trace of its
-        item, so ``started_by`` of its message names the item."""
+        item, so ``started_by`` of a message in the chat names the item.
+
+        The app does not know the attempt. It also does not know which session wrote a
+        message of a room. There, a message counts only with a receipt, and only when
+        it is newer than the start of the attempt: a command can also print an old ID.
+        In all other cases, the turn asks."""
         item = self.item
         try:
             if item.kind in ROOM_KINDS:
                 view = self.view
-                return view is not None and view.mark.acted(
-                    self.channel, reactions=False
+                return view is not None and any(
+                    is_agent(m.get("sender"), view.own)
+                    and str(m["id"]) in self.receipts
+                    for m in self.channel.room_after(view.room, view.last)
                 )
-            if item.attempt > 1 and item.count > 1:
-                # The app can have merged new work into the item after the message.
-                return False
             return any(
-                m.raw.get("started_by") == item.id and m.state == "final"
+                m.raw.get("started_by") == item.id
+                and m.state == "final"
+                and (
+                    item.attempt == 1
+                    or (self.old is not None and m.id in self.receipts - self.old)
+                )
                 for m in self.channel.texts_after(item.id)
             )
         except ChannelError as err:
             # A message too many is better than a lost one.
             log.info("cannot read what this turn posted: %s", log_cause(err))
             return False
+
+    def look_back(self) -> None:
+        """Learn which texts an earlier attempt of the item left in the chat."""
+        if self.item.attempt == 1 or self.item.kind in ROOM_KINDS:
+            return
+        try:
+            self.old = frozenset(m.id for m in self.channel.texts_after(self.item.id))
+        except ChannelError as err:
+            log.info("cannot read what the chat had before: %s", log_cause(err))
 
     @property
     def quiet(self) -> bool:
@@ -234,7 +258,7 @@ class PlainShell(Shell[Turn]):
         if call.tool_name != "shell":
             return await handler(args)
         try:
-            return await one_cancel(handler(args))
+            result = await one_cancel(handler(args))
         except TimeoutError as err:
             # The end of the time of the turn is a cancel here, and no TimeoutError.
             log.warning("the computer stalled at a command: %s", log_cause(err))
@@ -243,6 +267,21 @@ class PlainShell(Shell[Turn]):
         except BaseException:
             await one_cancel(_stop_lost(ctx), pass_on=False)
             raise
+        ctx.deps.receipts |= posted_ids(str(args.get("command") or ""), str(result))
+        return result
+
+
+def posted_ids(command: str, output: str) -> set[str]:
+    """The IDs that hagent-cli printed for its posts: a line ``id: …``, or the JSON of
+    the message. It prints nothing for a post that failed."""
+    if not re.search(r"\b(?:message|room)\s+post\s", command):
+        return set()
+    found = set(re.findall(r"(?m)^id: (\S+)$", output))
+    for line in output.splitlines():
+        if line.startswith("{"):
+            with contextlib.suppress(ValueError):
+                found.add(str(json.loads(line).get("id")))
+    return found
 
 
 # The machine belongs to the agent, so no command is blocked and nothing is
