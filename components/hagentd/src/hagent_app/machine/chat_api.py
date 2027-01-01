@@ -314,7 +314,10 @@ class MachineChatApi:
         page = await self._chat.db().run(
             lambda c: chat_entries(c, agent_id, before, limit, agent_on=agent.enabled)
         )
+        messages = self._machine.messages
         for entry in page["entries"]:
+            if messages is not None:
+                messages.live.for_reader(entry)
             if entry.get("panel"):
                 entry["panel_sender"] = agent.name
                 entry["panel_enabled"] = agent.enabled

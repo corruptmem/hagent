@@ -223,6 +223,7 @@ def _quiet(messages: list[ModelMessage]) -> bool:
 def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(answer, "WAITS", (0.001, 0.001))
     monkeypatch.setattr(answer, "DRAFT_SECONDS", 0.0)
+    monkeypatch.setattr(answer, "LIVE_SECONDS", 0.0)
     monkeypatch.setattr(worker, "FIRST_WAIT", 0.001)
 
 
@@ -388,9 +389,37 @@ async def test_an_operator_message_gets_one_answer_before_the_ack(
     )
 
 
-async def test_a_long_answer_grows_as_a_draft(settings: Settings) -> None:
-    pieces = ["word " * 50] * 6
+async def test_a_text_grows_from_its_first_words(settings: Settings) -> None:
+    """TASK-310: each call has only the new part. After a loss, it has all."""
     fake = FakeChannel()
+    item = fake.put("message", {"text": "Tell me."})
+    original = fake._patch
+
+    def lose(message: dict[str, Any], body: Any) -> httpx2.Response:
+        if body.get("live") == {"rev": 3, "from": 13, "text": " hall"}:
+            message["text"], message["live"] = "", 7
+        return original(message, body)
+
+    fake._patch = lose  # type: ignore[method-assign]
+    await _do(settings, fake, lambda *_: ["I look", " at", " the", " hall", "."], item)
+    (message,) = fake.posted()
+    assert (message["text"], message["state"]) == ("I look at the hall.", "final")
+    patches = [c.body for c in fake.calls if c.method == "PATCH"]
+    assert [p.get("live") for p in patches] == [
+        {"rev": 1, "from": 6, "text": " at"},
+        {"rev": 2, "from": 9, "text": " the"},
+        {"rev": 3, "from": 13, "text": " hall"},
+        {"rev": 7, "from": 0, "text": "I look at the hall"},
+        {"rev": 8, "from": 18, "text": "."},
+        None,
+    ]
+
+
+async def test_a_long_answer_grows_as_a_draft_in_an_older_app(
+    settings: Settings,
+) -> None:
+    pieces = ["word " * 50] * 6
+    fake = FakeChannel(older=True)
     item = fake.put("message", {"text": "Tell me."})
     await _do(settings, fake, lambda *_: pieces, item)
     (message,) = fake.posted()
@@ -2404,11 +2433,12 @@ async def test_a_plain_text_for_an_agent_goes_back_and_never_wakes_it(
 
 
 @pytest.mark.parametrize("posts", [True, False])
-@pytest.mark.parametrize("place", ["chat", "room"])
+@pytest.mark.parametrize("place", ["chat", "again", "room"])
 async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
     settings: Settings, place: str, posts: bool
 ) -> None:
-    """TASK-311. A message of another item is no post of this turn."""
+    """TASK-311. A message of another item, of an earlier attempt or of another
+    session in the room is no post of this turn. Its command did not post."""
     fake = FakeChannel()
     other = fake.channel()
     old = fake.put("message", {"text": "Hi"}, state="acked")
@@ -2416,24 +2446,33 @@ async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
         item = fake.mention(BOILER, "Is it warm?")
     else:
         item = fake.put("event", {"name": "job", "text": "It is done."})
+    before = ""
+    if place == "again":
+        fake.items[item]["attempt"] = 1
+        if not posts:
+            before = other.post("News.", started_by=item).id
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if posts and len(messages) == 1:
-            if place == "room":
-                other.room_post("room-1", "News.")
-            else:
-                other.post("News.", started_by=item)
-        elif len(messages) == 1:
-            other.post("Something else.", started_by=old)
-        return "I told them."
+        if len(messages) > 1:
+            return "I told them."
+        if place == "room":
+            other.room_post("room-1", "News.")
+            made = str(fake.rooms["room-1"][-1]["id"])
+        else:
+            made = before or other.post("News.", started_by=item if posts else old).id
+        # hagent-cli prints the ID of its post. A command can also print an old one.
+        does = f"echo id: {made}" + (" #" if posts else "; false &&")
+        if place == "room" and not posts:
+            does = "false &&"
+        return {"shell": {"command": f"{does} hagent-cli message post 'News.'"}}
 
     model = await _do(settings, fake, script, item)
     found = _own(fake) if place == "room" else [m["text"] for m in fake.posted()]
     if posts:
-        assert (len(model.seen), found) == (1, ["News."])
+        assert (len(model.seen), found) == (2, ["News."])
     else:
         # The program asks, and the text of the last try goes out.
-        assert len(model.seen) == 3
+        assert len(model.seen) == 4
         assert found[-1] == "I told them."
 
 

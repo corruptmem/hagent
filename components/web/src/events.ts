@@ -12,6 +12,7 @@ import { readSession } from "./api/session";
 import { budgetsKey } from "./api/usage";
 import { wsUrl } from "./base";
 import { contactBack, contactLost, lostContact } from "./connection";
+import { textGrew } from "./harnesses/machine/liveText";
 import { createReloader } from "./reloader";
 import { checkVersion } from "./version";
 import { pulseConnection, pulseReady, pulseResume, pulseTick } from "./pulse";
@@ -158,6 +159,9 @@ export function useChangeEvents(): void {
           if (!NO_MESSAGE.has(event.action)) reloader.changed(chatsKey);
           // An invocation can end before its item, so the item counts too.
           if (ITEM_ENDS.has(event.action)) reloader.changed(roomKeys.mentions);
+        } else if (event.topic === "machine_text") {
+          // The new part of a text: the one event with content (TASK-310).
+          textGrew(client, event.id, event.data);
         } else if (event.topic === "rooms" && event.action === "reaction") {
           // It changes one message and nothing in the list (TASK-276).
           const message = event.data?.message_id;

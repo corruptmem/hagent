@@ -44,7 +44,7 @@ from aiohttp.typedefs import Handler, Middleware
 
 from hagent_app.health import HEALTH_PATH, publish_port
 from hagent_app.http.errors import ApiError, error_response, json_response
-from hagent_app.http.events import ChangeEvent, ChangeEvents
+from hagent_app.http.events import TEXT_TOPIC, ChangeEvent, ChangeEvents
 
 if TYPE_CHECKING:
     from hagent_app.app import AppContext
@@ -190,6 +190,10 @@ class HttpServer:
 
     def _fan_out(self, event: ChangeEvent) -> None:
         for queue in list(self._clients):
+            # A slow client misses a part of a growing text, and its page reads the
+            # chat again. It must not lose its connection for that.
+            if event.topic == TEXT_TOPIC and queue.qsize() > EVENT_QUEUE_SIZE // 2:
+                continue
             try:
                 queue.put_nowait(event)
             except asyncio.QueueFull:

@@ -151,6 +151,7 @@ async def test_a_crash_never_repeats_a_finished_turn(
         assert out == f"{SECRET}\n"
     else:
         assert _got(program, item) == ([case.answer] if case.answer else [])
+    assert [m for m in fake.posted() if m["state"] == "draft"] == []
     assert program.records() == []
     session = case.argv[1]
     if case.answer and name != "invocation":

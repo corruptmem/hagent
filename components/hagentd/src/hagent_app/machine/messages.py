@@ -36,7 +36,7 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -50,6 +50,7 @@ from hagent_app.common.traces import touch
 from hagent_app.machine import chat_reads, panels
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, Item, insert_item, iso
+from hagent_app.machine.live_texts import Grew, LiveTexts
 from hagent_app.pins import store as pin_store
 from hagent_app.pins.notify import Receiver
 from hagent_app.storage import message_limits
@@ -219,6 +220,9 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "text": row["text"],
         "state": row["state"],
         "interim": bool(row["interim"]),
+        # The revision of the text (TASK-310), 0 when the app has none in memory. An
+        # older app has no such field.
+        **({"live": 0} if row["state"] == "draft" else {}),
         "title": row["title"],
         "in_reply_to": row["in_reply_to"],
         "started_by": row["started_by"],
@@ -609,7 +613,7 @@ class _Notice:
     to: list[Person] | None
 
 
-async def _panel(body: dict[str, Any], *, allowed: bool) -> str | None:
+async def _panel(body: Mapping[str, Any], *, allowed: bool) -> str | None:
     if "panel" not in body:
         return None
     if not allowed or body.get("choices") is not None:
@@ -649,7 +653,7 @@ def _check_revision(panel: dict[str, Any], revision: Any) -> None:
 class Messages:
     """The message service of the channel and of the management routes."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the services that it needs
         self,
         db: Database,
         inbox: Inbox,
@@ -657,6 +661,8 @@ class Messages:
         pins: Callable[[], PinHooks | None] = lambda: None,
         publish: Publish | None = None,
         people: Callable[[], Sequence[Person]] = tuple,
+        grew: Grew | None = None,
+        secrets: Callable[[], Iterable[str]] = tuple,
     ) -> None:
         self._db = db
         self._inbox = inbox
@@ -668,6 +674,7 @@ class Messages:
         # The last change event of each draft: at most one each second.
         self._draft_events: dict[str, float] = {}
         self._draft_timers: dict[str, asyncio.TimerHandle] = {}
+        self.live = LiveTexts(grew, secrets)
 
     def _changed(self, agent_id: str, action: str) -> None:
         if self._publish is not None:
@@ -802,7 +809,7 @@ class Messages:
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
         started = body.get("started_by")
-        key = _message_key(body, final=kind == "text" and not draft)
+        key = _message_key(body, text=kind == "text")
         ident = pin_store.new_id()
 
         def run(
@@ -860,7 +867,11 @@ class Messages:
                 assert row is not None  # noqa: S101 - written above
                 return message_json(conn, row), notice, True
 
-        message, notice, created = await self._run(run)
+        async with self.live.gate(agent_id):
+            message, notice, created = await self._run(run)
+            if created and draft:
+                self.live.put(agent_id, message["id"], text)
+        self._with_live(agent_id, message)
         if not created:
             return message, False
         self._changed(agent_id, "posted")
@@ -878,17 +889,36 @@ class Messages:
             code = "rate_limited" if err.code == "pin_limit" else err.code
             raise MessageError(code, err.message) from None
 
-    async def patch(  # noqa: PLR0915 - the checks of section 5.7.2
+    async def patch(
         self, agent_id: str, ident: str, body: Any, traceparent: str | None = None
     ) -> dict[str, Any]:
         """``PATCH /messages/<id>``: extend or replace the text of a draft,
         and optionally make it final. A trace context replaces the one of
         the message."""
-        trace = parse_traceparent(traceparent)
-        row_id = parse_post(ident)
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
             raise _bad(msg)
+        async with self.live.gate(agent_id):
+            if body.get("live") is not None:
+                return await self._grow(agent_id, ident, body, traceparent)
+            message, notice = await self._patch(agent_id, ident, body, traceparent)
+        if notice is not None:
+            if notice.pin_id is not None:
+                self._pins_changed(agent_id, "pinned")
+            await self._notices(agent_id, [notice])
+            return await self.get(agent_id, ident)
+        return self._with_live(agent_id, message)
+
+    async def _patch(  # noqa: PLR0915 - the checks of section 5.7.2
+        self,
+        agent_id: str,
+        ident: str,
+        body: Mapping[str, Any],
+        traceparent: str | None,
+    ) -> tuple[dict[str, Any], _Notice | None]:
+        """Write a change of a draft. The caller holds the gate."""
+        trace = parse_traceparent(traceparent)
+        row_id = parse_post(ident)
         append, whole = body.get("append"), body.get("text")
         if (append is None) == (whole is None):
             msg = "send append or text"
@@ -910,6 +940,7 @@ class Messages:
         interim = _interim(body, final=final)
         fields.panel = await _panel(body, allowed=final and not interim)
         fields.people = self._named(fields.to)
+        live = self.live.get(agent_id, ident)
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
             with transaction(conn):
@@ -919,7 +950,8 @@ class Messages:
                 if row["state"] != "draft":
                     msg = f"the message {ident} is {row['state']}, not a draft"
                     raise MessageError("conflict", msg)
-                text = row["text"] + piece if append is not None else piece
+                before = row["text"] if live is None else live.text
+                text = before + piece if append is not None else piece
                 if len(text) > MAX_TEXT:
                     msg = f"the text would have more than {MAX_TEXT} characters"
                     raise MessageError("too_large", msg)
@@ -972,12 +1004,51 @@ class Messages:
                 return message_json(conn, after), notice
 
         message, notice = await self._run(run)
+        if final:
+            self.live.end(ident)
+        else:
+            self.live.put(agent_id, ident, message["text"])
         self._draft_changed(agent_id, ident, final=final)
-        if notice is not None:
-            if notice.pin_id is not None:
-                self._pins_changed(agent_id, "pinned")
-            await self._notices(agent_id, [notice])
-            return await self.get(agent_id, ident)
+        return message, notice
+
+    async def _grow(
+        self,
+        agent_id: str,
+        ident: str,
+        body: Mapping[str, Any],
+        traceparent: str | None,
+    ) -> dict[str, Any]:
+        """``{"live": {"rev": r, "from": n, "text": "…"}}``: change the text with the
+        revision r. From the character n on, it is this. The database gets it only each
+        ``STORE_SECONDS``."""
+        rev, start, part = _live_fields(body)
+        live = self.live.get(agent_id, ident)
+        if live is None:
+            # The app started again, or the draft ended.
+            found = await self.get(agent_id, ident)
+            if found["state"] != "draft":
+                msg = f"the message {ident} is {found['state']}, not a draft"
+                raise MessageError("conflict", msg)
+            if rev == 0:
+                live = self.live.put(agent_id, ident, str(found["text"]))
+                rev = live.rev
+        if live is None or rev != live.rev or start > len(live.text):
+            msg = "the text has another revision: read the message, then send it whole"
+            raise MessageError("conflict", msg)
+        text = live.text[:start] + part
+        if len(text) > MAX_TEXT:
+            msg = f"the text would have more than {MAX_TEXT} characters"
+            raise MessageError("too_large", msg)
+        if self.live.grow(ident, text):
+            await self._patch(agent_id, ident, {"text": text}, traceparent)
+        return {"id": ident, "state": "draft", "live": live.rev, "length": len(text)}
+
+    def _with_live(self, agent_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """A message of the database with the text of now, for its agent."""
+        if message.get("state") == "draft":
+            live = self.live.get(agent_id, message["id"])
+            if live is not None:
+                message["text"], message["live"] = live.text, live.rev
         return message
 
     def _draft_changed(self, agent_id: str, ident: str, *, final: bool) -> None:
@@ -1019,7 +1090,7 @@ class Messages:
         found = await self._db.run(run)
         if found is None:
             raise MessageError("not_found", f"no message {ident!r}")
-        return found
+        return self._with_live(agent_id, found)
 
     async def read(
         self, agent_id: str, after: str | None, limit: int
@@ -1047,6 +1118,7 @@ class Messages:
         rows = rows[:limit]
         for row in rows:
             row.pop("cursor", None)
+            self._with_live(agent_id, row)
         return rows, rows[-1]["id"] if more and rows else None
 
     # ------------------------------------------------------------ pins
@@ -1505,45 +1577,44 @@ class Messages:
     async def cut_drafts(self, agent_id: str | None = None) -> int:
         """Close idle drafts (``DRAFT_IDLE``), or each draft of
         ``agent_id`` (a machine that stops)."""
-        now_dt = self.now()
-        now = iso(now_dt)
-        idle = iso(now_dt - DRAFT_IDLE)
+        if agent_id is not None:
+            return await self._cut(agent_id, None)
+        idle = iso(self.now() - DRAFT_IDLE)
+        agents = await self._db.run(
+            lambda c: c.execute(
+                "SELECT DISTINCT agent_id FROM machine_messages"
+                " WHERE state = 'draft' AND updated_at <= ?",
+                (idle,),
+            ).fetchall()
+        )
+        return sum([await self._cut(row["agent_id"], idle) for row in agents])
 
-        def run(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    async def _cut(self, agent_id: str, idle: str | None) -> int:
+        now = iso(self.now())
+
+        def run(conn: sqlite3.Connection) -> list[str]:
             with transaction(conn):
-                if agent_id is None:
-                    rows = conn.execute(
-                        "SELECT id, agent_id FROM machine_messages"
-                        " WHERE state = 'draft' AND updated_at <= ?",
-                        (idle,),
-                    ).fetchall()
-                    conn.execute(
-                        "UPDATE machine_messages SET state = 'cut', updated_at = ?"
-                        " WHERE state = 'draft' AND updated_at <= ?",
-                        (now, idle),
-                    )
-                else:
-                    rows = conn.execute(
-                        "SELECT id, agent_id FROM machine_messages"
-                        " WHERE state = 'draft' AND agent_id = ?",
-                        (agent_id,),
-                    ).fetchall()
-                    conn.execute(
-                        "UPDATE machine_messages SET state = 'cut', updated_at = ?"
-                        " WHERE state = 'draft' AND agent_id = ?",
-                        (now, agent_id),
-                    )
-                for row in rows:
-                    chat_reads.message_ended(conn, row["agent_id"], row["id"], now)
-                return rows
+                rows = conn.execute(
+                    "UPDATE machine_messages SET state = 'cut', updated_at = ?"
+                    " WHERE state = 'draft' AND agent_id = ?"
+                    " AND updated_at <= COALESCE(?, updated_at) RETURNING id",
+                    (now, agent_id, idle),
+                ).fetchall()
+                return _closed(conn, agent_id, rows, live, now)
 
-        rows = await self._db.run(run)
-        for row in rows:
-            # A cut draft takes no more PATCH: its rate entry goes.
-            self._forget_draft(post_id(row["id"]))
-        for found in {r["agent_id"] for r in rows}:
-            self._changed(found, "cut")
-        return len(rows)
+        async with self.live.gate(agent_id):
+            live = self.live.texts(agent_id)
+            cut = await self._db.run(run)
+            self._end_drafts(agent_id, cut)
+        return len(cut)
+
+    def _end_drafts(self, agent_id: str, cut: Sequence[str]) -> None:
+        """A cut draft takes no more PATCH: its text and its rate entry go."""
+        for row_id in cut:
+            self._forget_draft(post_id(row_id))
+            self.live.end(post_id(row_id))
+        if cut:
+            self._changed(agent_id, "cut")
 
     async def stop_turn(self, agent_id: str, ident: str, person: Person | None) -> Item:
         """Stop the turn of an inbox item (``inbox.stop_item``), and close its open
@@ -1567,16 +1638,13 @@ class Messages:
                     " AND (in_reply_to = ? OR started_by = ?) RETURNING id",
                     (now, agent_id, item.id, item.id),
                 ).fetchall()
-                for row in rows:
-                    chat_reads.message_ended(conn, agent_id, row["id"], now)
-                return item, [str(row["id"]) for row in rows]
+                return item, _closed(conn, agent_id, rows, live, now)
 
-        item, cut = await self._db.run(run)
+        async with self.live.gate(agent_id):
+            live = self.live.texts(agent_id)
+            item, cut = await self._db.run(run)
+            self._end_drafts(agent_id, cut)
         self._inbox.item_stopped(item)
-        for row_id in cut:
-            self._draft_events.pop(post_id(row_id), None)
-        if cut:
-            self._changed(agent_id, "cut")
         return item
 
     async def expire_questions(self) -> int:
@@ -1691,13 +1759,42 @@ def _interim_limit(conn: sqlite3.Connection, agent_id: str, now_dt: datetime) ->
         raise MessageError("rate_limited", msg)
 
 
+def _live_fields(body: Mapping[str, Any]) -> tuple[int, int, str]:
+    """``rev``, ``from`` and ``text`` of a PATCH with ``live``."""
+    given = body["live"]
+    fields = given if isinstance(given, dict) and len(body) == 1 else {}
+    rev, start, part = (fields.get(k) for k in ("rev", "from", "text"))
+    if type(rev) is int and type(start) is int and isinstance(part, str) and start >= 0:
+        return rev, start, part
+    msg = 'live must be {"rev": a number, "from": a number, "text": a text}, alone'
+    raise _bad(msg)
+
+
+def _closed(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    rows: Sequence[sqlite3.Row],
+    live: Mapping[str, str],
+    now: str,
+) -> list[str]:
+    """Keep the texts of the drafts that end here, in the transaction of the caller."""
+    for row in rows:
+        text = live.get(post_id(row["id"]))
+        if text is not None:
+            conn.execute(
+                "UPDATE code_chat_posts SET text = ? WHERE id = ?", (text, row["id"])
+            )
+        chat_reads.message_ended(conn, agent_id, row["id"], now)
+    return [str(row["id"]) for row in rows]
+
+
 def _space(conn: sqlite3.Connection, agent: str, ident: str) -> None:
     message_limits.trim_chat(conn, agent, ident)
     if message_limits.excess(conn, "chat", agent, message_limits.CHAT_BYTES) > 0:
         raise MessageError("rate_limited", "no space for this chat message")
 
 
-def _message_key(body: Mapping[str, Any], *, final: bool) -> str | None:
+def _message_key(body: Mapping[str, Any], *, text: bool) -> str | None:
     """The ``key`` of a post."""
     key = body.get("key")
     if key is None:
@@ -1705,8 +1802,8 @@ def _message_key(body: Mapping[str, Any], *, final: bool) -> str | None:
     if not isinstance(key, str) or not 1 <= len(key) <= MAX_KEY:
         msg = f"key must have 1 to {MAX_KEY} characters"
         raise _bad(msg)
-    if not final:
-        msg = "only a final text message takes a key"
+    if not text:
+        msg = "only a text message takes a key"
         raise _bad(msg)
     return key
 
