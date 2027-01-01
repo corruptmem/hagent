@@ -23,7 +23,9 @@ type Way = Literal["label", "tool", "rule"]
 REPLY = "reply"
 # The models that do better with the tool than with the rule. Add a model only after a
 # comparison.
-TOOL_MODELS: tuple[re.Pattern[str], ...] = ()
+TOOL_MODELS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"openrouter/meta/muse-ember-1\.1"),
+)
 
 
 def way_of(key: str) -> Way:

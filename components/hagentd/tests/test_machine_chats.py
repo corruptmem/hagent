@@ -145,9 +145,18 @@ async def test_an_interim_message_is_no_answer_and_never_unread(
         agent.id, "POST", "/messages", {"text": "More", "interim": True}
     )
     assert status == 429
+    # A message before the end of the work is no answer, but it is unread.
+    draft = await env.post(agent.id, {**fields, "draft": True})
+    path, early = f"/messages/{draft['id']}", {**end, "in_reply_to": None}
+    status, _ = await env.call(agent.id, "PATCH", path, {"in_reply_to": None})
+    assert status == 400
+    status, body = await env.call(agent.id, "PATCH", path, early)
+    assert (status, body["interim"], body["in_reply_to"]) == (200, False, None)
+    assert await env.machine.messages.reply_text(agent.id, item) == "I look."
+    assert await box.unread(agent) == 1
     await env.post(agent.id, {**fields, "text": "All good."})
     assert await env.machine.messages.reply_text(agent.id, item) == "All good."
-    assert await box.unread(agent) == 1
+    assert await box.unread(agent) == 2
 
 
 async def test_the_newest_message_of_the_operator_is_not_a_removed_one(

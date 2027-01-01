@@ -2110,6 +2110,23 @@ Interim messages (TASK-306):
   `commentary` is a remark and `final_answer` is the answer, also beside a tool call. With
   no label, a text before a tool call is a remark. The relay passes the label in both
   directions, and the agent sends it back with the history.
+- Some models answer with the tool `reply(text, files, end_turn)` of the default agent
+  (TASK-324). Each plain text of such a model is then a remark. `agent_cli/ways.py` selects
+  the way for each model: the tool, the label or the rule. The tools and the instructions
+  follow it. A model gets the tool only after a comparison.
+  - `end_turn: false` sends an ordinary message, and the work goes on. The message counts as
+    unread and answers nothing. The final `PATCH` has `in_reply_to: null`.
+  - `end_turn: true` sends the answer. The turn ends with no more model call. Beside another
+    tool, the turn goes on, because the model must see the result of that tool.
+  - The text grows in the draft while the arguments arrive, when the provider streams them.
+  - A turn that ends with a plain text gives this text as the answer. This is also so after
+    `end_turn: false`: a message too many is better than a lost one. The chat never gets
+    the same text two times as a message.
+  - A place for one text gets all replies of the turn in one text.
+  - Comparison of 2027-01-01, 17 tasks, 3 to 10 runs each: Muse Ember 1.1 called the tool
+    in 71 of 72 turns. It sent each message that had to come before the end (17 of 17 turns,
+    and 7 of 16 with the rule). GPT-6 Luna forgot the tool in 8 of 57 turns. Its label was
+    right in each turn. So Muse Ember 1.1 has the tool, and OpenAI models have the label.
 - An interim message answers nothing. It never counts as unread, and the list of chats
   does not show it as the newest message. So a turn gives one unread answer.
 - A draft can start with `in_reply_to`, because the agent does not know yet if a call
@@ -2151,7 +2168,8 @@ Drafts:
 - `PATCH /messages/<id>` takes `{"append": "<text>"}` or
   `{"text": "<whole text>"}`, and optionally `"final": true`. With
   `final`, it can also set `interim`, or `title`, `pin`, `choices`, `expires_at`,
-  `inbox`, `notify` and `to`. The pin, the question and the notice start when the message
+  `inbox`, `notify` and `to`. `"in_reply_to": null` with `final` makes an ordinary message
+  that answers nothing. The pin, the question and the notice start when the message
   becomes final, not before.
 - The text of a draft stays within 64,000 characters. An append past the
   limit fails with `too_large` and changes nothing.
@@ -3000,7 +3018,7 @@ Management routes (the operator, TASK-210.16):
 - The chat loads no picture that a text names, for example in Markdown. The address of
   such a picture would tell another server who reads the chat, and when.
 - The default agent has the tool `show_file`. It uploads a file, and the final answer of
-  the turn lists it. So the operator gets one message with the text and the picture.
+  the turn lists it. The tool `reply` has the parameter `files` for the same. So the operator gets one message with the text and the picture.
 
 Limits and storage:
 
@@ -5222,7 +5240,7 @@ table gives the item for each router source.
 
 | Router source | Inbox item | The invocation ends | Result |
 |---|---|---|---|
-| `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
+| `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack. Without one, the newest message that the turn sent before its end, else `null` |
 | `outside` | `message`, cause `outside` | when the agent acks the item | `reply`, as for `chat`. The program reads each final message with `in_reply_to` the item |
 | `schedule`, `event`, `review`, `input` | `trigger` (merges, but not for a press of a button, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |

@@ -583,6 +583,11 @@ def _said(fake: FakeChannel) -> list[tuple[str, bool, str | None]]:
     return [(m["text"], m["interim"], m.get("in_reply_to")) for m in fake.posted()]
 
 
+def test_the_model_selects_how_it_answers() -> None:
+    keys = ("openrouter/meta/muse-ember-1.1", "openai/gpt-6-luna", "anthropic/claude-x")
+    assert [ways.way_of(k) for k in keys] == ["tool", "label", "rule"]
+
+
 WORK: dict[str, Any] = {"shell": {"command": "true"}}
 
 
