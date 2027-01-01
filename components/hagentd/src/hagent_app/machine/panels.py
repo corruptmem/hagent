@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -53,7 +54,9 @@ RULES = [
     "EntityHistory takes 1 to 168 hours. Above 24 it shows hourly means.",
     "Use plain text. A Button needs a Text child. No Markdown.",
     "A Link needs http, https or mailto without credentials.",
-    "Use literal formatString with paths only. Only catalog functions and @index.",
+    "Use literal formatString with paths only. Use @index only in templates.",
+    "In context, use a literal or one direct @path or @call per field.",
+    "Never send / or a parent or child path of an input. Use its exact path.",
     "Use literal button text, input labels, options and bounds. No @checks.",
     "Use each input once. Bind its value to a separate absolute @path.",
     "Count every option as a drawn component. Replace to change input defaults.",
@@ -200,19 +203,28 @@ def _inspect(value: Any, depth: int = 0) -> int:
     return 1
 
 
-def _expressions(value: Any) -> int:
-    if isinstance(value, list):
-        return sum(map(_expressions, value))
-    if not isinstance(value, dict):
-        return 0
-    _require("call" not in value, "use @call in A2UI 1.0")
-    for key in ("path", "@path"):
-        if key in value:
-            _require(isinstance(value[key], str), "path must be text")
-            _parts(value[key])
-    if "@call" in value:
-        _call(value)
-    return int("@call" in value) + sum(map(_expressions, value.values()))
+def _objects(value: Any) -> Iterator[Object]:
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _objects(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _objects(child)
+
+
+def _expressions(value: Object) -> list[str]:
+    calls = []
+    for obj in _objects(value):
+        _require("call" not in obj, "use @call in A2UI 1.0")
+        for key in ("path", "@path"):
+            if key in obj:
+                _require(isinstance(obj[key], str), "path must be text")
+                _parts(obj[key])
+        if "@call" in obj:
+            _call(obj)
+            calls.append(obj["@call"])
+    return calls
 
 
 def _url(value: Any) -> None:
@@ -306,7 +318,7 @@ class _Graph:
         self.data = surface.get("dataModel", {})
         _require(isinstance(self.data, dict), "dataModel must be an object")
         self.components: dict[str, Object] = {}
-        self.calls: dict[str, int] = {}
+        self.calls: dict[str, list[str]] = {}
         self.seen: set[str] = set()
         self.drawn = self.text = self.work = 0
         defs: Any = surface.get("components")
@@ -314,7 +326,8 @@ class _Graph:
         _limit("components", len(defs))
         for comp in defs:
             self._define(comp)
-        for path, comp in inputs(surface).items():
+        self.inputs = inputs(surface)
+        for path, comp in self.inputs.items():
             _input(comp, _read(self.data, path))
 
     def _define(self, comp: Any) -> None:
@@ -339,6 +352,16 @@ class _Graph:
         _require("@checks" not in props, "@checks are not supported")
         _validate(_COMPONENTS[kind], props, ident)
 
+        if kind == "Button":
+            event = comp["action"].get("event", {})
+            for key, expr in event.get("context", {}).items():
+                _require(
+                    all(
+                        obj is expr or ("@path" not in obj and "@call" not in obj)
+                        for obj in _objects(expr)
+                    ),
+                    f"context {key} contains a nested @path or @call",
+                )
         self.calls[ident] = _expressions(comp)
         self.components[ident] = comp
 
@@ -377,7 +400,24 @@ class _Graph:
             return 64 + self.length(args.get("currency"), scope)
         return 10
 
-    def _measure(self, c: Object, scope: Any) -> None:
+    def _context_path(self, key: str, path: str, base: str) -> None:
+        # A containing object or a list element changes with the input.
+        # Only the exact input binding has a corresponding control check.
+        absolute = (
+            path
+            if path.startswith("/")
+            else (base if path == "." else f"{base}/{path}")
+        )
+        _require(absolute not in ("", "/"), f"context {key} cannot send the root /")
+        for bound, comp in self.inputs.items():
+            _require(
+                not (
+                    absolute.startswith(bound + "/") or bound.startswith(absolute + "/")
+                ),
+                f"context {key} must use the exact path {bound} of input {comp['id']}",
+            )
+
+    def _measure(self, c: Object, scope: Any, base: str) -> None:
         kind = c["component"]
         if kind == "Text":
             _limit("text", self.length(c["text"], scope))
@@ -402,6 +442,7 @@ class _Graph:
                 _require(event["name"].strip(), "empty action name")
                 for key, expr in event.get("context", {}).items():
                     if isinstance(expr, dict) and "@path" in expr:
+                        self._context_path(key, expr["@path"], base)
                         _require(
                             self.resolve(expr, scope) is not None,
                             f"missing context path for {key}: {expr['@path']}",
@@ -445,34 +486,40 @@ class _Graph:
         _limit("total_text", self.text)
 
     def walk(
-        self, ident: str, scope: Any, parents: set[str], *, template: bool = False
+        self, ident: str, scope: Any, parents: set[str], *, base: str = ""
     ) -> None:
         _require(ident not in parents, "cycle in panel")
         _require(ident in self.components, f"missing component {ident}")
         c = self.components[ident]
         if c["component"] in _INPUTS:
             _require(
-                ident not in self.seen and not template,
+                ident not in self.seen and not base,
                 "use each input once outside templates",
             )
         self.seen.add(ident)
         self.drawn += 1 + len(c.get("options", []))
-        self.work += self.calls[ident]
+        calls = self.calls[ident]
+        _require(base or "@index" not in calls, f"{ident}: @index requires a template")
+        self.work += len(calls)
         _limit("drawn", self.drawn)
         _limit("calls", self.work)
-        self._measure(c, scope)
+        self._measure(c, scope, base)
         children = c.get("children", [c["child"]] if "child" in c else [])
         if isinstance(children, list):
             for child in children:
-                self.walk(child, scope, parents | {ident}, template=template)
+                self.walk(child, scope, parents | {ident}, base=base)
         else:
-            _require(not template, "nested template")
+            _require(not base, "nested template")
             items = _read(self.data, children["path"])
             _require(isinstance(items, list), "template path needs an array")
             _limit("template_items", len(items))
-            for item in items or [None]:
+            prefix = children["path"].removeprefix("/")
+            for index, item in enumerate(items or [None]):
                 self.walk(
-                    children["componentId"], item, parents | {ident}, template=True
+                    children["componentId"],
+                    item,
+                    parents | {ident},
+                    base=f"/{prefix}/{index}",
                 )
 
 

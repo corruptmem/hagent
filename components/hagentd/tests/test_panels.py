@@ -75,6 +75,17 @@ def test_controls_have_fixed_meanings_and_context_paths_exist() -> None:
         panels.snapshot(raw)
     del button["@checks"]
     context = button["action"]["event"]["context"]
+    stored = panels.snapshot(raw)
+    for case in CASES["badContext"]:
+        context["note"] = case["value"]
+        with pytest.raises(panels.PanelError, match=case["reason"]):
+            panels.snapshot(raw)
+        with pytest.raises(panels.PanelError, match=case["reason"]):
+            panels.edit(
+                {**stored, **raw},
+                "PATCH",
+                {"revision": 1, "dataModel": {"title": "Walk now"}},
+            )
     context["note"] = {"@path": "/absent"}
     with pytest.raises(panels.PanelError, match="missing context path"):
         panels.snapshot(raw)

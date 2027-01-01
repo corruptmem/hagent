@@ -154,12 +154,9 @@ function Panel({
   );
   const sent =
     !!panel.submission || panel.state === "sent" || status === "sent";
+  const submitted = sent && panel.mode === "once";
   const locked =
-    !enabled ||
-    retry !== null ||
-    closed ||
-    (sent && panel.mode === "once") ||
-    status === "sending";
+    !enabled || retry !== null || closed || submitted || status === "sending";
 
   useLayoutEffect(() => {
     if (!view || version.current === panel.data_revision) return;
@@ -266,7 +263,7 @@ function Panel({
   const host = url ? panelUrlHost(url) : null;
   return (
     <figure
-      data-hold={messageId}
+      data-hold={panel.state === "open" && !submitted ? messageId : undefined}
       className="a2ui-frame"
       aria-label={"Panel from " + sender}
     >
@@ -277,7 +274,7 @@ function Panel({
         </span>
       </figcaption>
       <div className="a2ui-panel">
-        {sent && panel.mode === "once" ? (
+        {submitted ? (
           <Receipt panel={panel} checked={checked} />
         ) : (
           <>

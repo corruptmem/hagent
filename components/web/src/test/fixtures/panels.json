@@ -33,7 +33,7 @@
           "min": 10,
           "max": 60,
           "steps": 5,
-          "value": { "@path": "/minutes" }
+          "value": { "@path": "/form/minutes" }
         },
         {
           "id": "send",
@@ -45,14 +45,18 @@
               "name": "choose",
               "context": {
                 "route": { "@path": "/route" },
-                "minutes": { "@path": "/minutes" }
+                "minutes": { "@path": "/form/minutes" }
               }
             }
           }
         },
         { "id": "caption", "component": "Text", "text": "Send choice" }
       ],
-      "dataModel": { "title": "Plan a walk", "route": [], "minutes": 20 }
+      "dataModel": {
+        "title": "Plan a walk",
+        "route": ["park"],
+        "form": { "minutes": 20 }
+      }
     }
   },
   "list": {
@@ -99,6 +103,14 @@
       ]
     }
   },
+  "badContext": [
+    { "value": { "@path": "/form" }, "reason": "input time" },
+    { "value": { "@path": "/route/0" }, "reason": "input route" },
+    { "value": { "@path": "/" }, "reason": "root" },
+    { "value": [{ "@path": "/route" }], "reason": "nested" },
+    { "value": { "n": { "@call": "@index" } }, "reason": "nested" },
+    { "value": { "@call": "@index" }, "reason": "requires a template" }
+  ],
   "badPaths": ["/items/", "//items", "/constructor", "/a/__proto__"],
   "badCalls": ["regex", "and", "unknown"]
 }

@@ -30,6 +30,14 @@ it("refuses unsafe bindings, unknown components and updates before drawing", () 
       createSurface: { ...s, components },
     });
   expect(valid(s.components)).not.toBeNull();
+  for (const { value } of cases.badContext) {
+    const form = structuredClone(cases.form);
+    for (const part of form.createSurface.components) {
+      if (part.action)
+        Object.assign(part.action.event.context, { note: value });
+    }
+    expect(validatePanelPayload(form)).toBeNull();
+  }
   for (const path of cases.badPaths)
     expect(
       valid([
