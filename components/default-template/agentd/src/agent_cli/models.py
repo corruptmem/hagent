@@ -47,6 +47,9 @@ PAYMENT_REQUIRED = 402
 # The start of the message of an HTTP 402 of the app. Each other 402 comes
 # from the provider: its account has no credit.
 BUDGET_SPENT = "daily budget of "
+# The amounts in this message, when the budget is the one of the agent alone. The app
+# counts the whole call, with the smallest output that it can give.
+BUDGET_AMOUNTS = re.compile(r" of ([\d.]+) USD; the call needs ([\d.]+) USD")
 # The code of the same cause in a row of ``allowed_models`` (``GET /self``).
 BUDGET_CODE = "budget_spent"
 # The start of the message that the channel sends in place of an HTTP 401 or
@@ -141,6 +144,19 @@ def budget_spent(err: BaseException) -> bool:
         and err.status_code == PAYMENT_REQUIRED
         and error_text(err).startswith(BUDGET_SPENT)
     )
+
+
+def above_budget(err: BaseException | None) -> tuple[float, float] | None:
+    """What a call needs and the budget of a whole day, in USD, when the app refused
+    the call and no day can pay it. ``None`` for each other error, also for a budget
+    that is only spent today."""
+    if not isinstance(err, ModelHTTPError) or not budget_spent(err):
+        return None
+    found = BUDGET_AMOUNTS.search(error_text(err))
+    if found is None:
+        return None
+    daily, need = float(found[1]), float(found[2])
+    return (need, daily) if need > daily else None
 
 
 def call_refused(err: BaseException) -> bool:

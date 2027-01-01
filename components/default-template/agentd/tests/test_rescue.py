@@ -43,6 +43,7 @@ from agent_cli.history import History, closed
 from agent_cli.models import build_model, model_client
 from agent_cli.rescue import OLD_CONTEXT, Fault, fault_of
 from agent_cli.settings import Settings
+from agent_cli.spending import LEAST_OUTPUT
 
 TOO_LONG = ModelHTTPError(400, "m", {"error": {"message": "prompt is too long"}})
 UNKNOWN = ModelHTTPError(400, "m", {"error": {"message": "bad request"}})
@@ -342,31 +343,76 @@ async def test_a_setting_that_makes_each_call_fail_costs_no_history(
     assert not fake.posted()
 
 
-@pytest.mark.parametrize("daily", [1.0, 0.001])
-async def test_only_a_history_above_the_budget_of_a_day_counts_as_too_long(
-    settings: Settings, daily: float
+def _paid_by(budget: dict[str, float], script: Reply) -> Reply:
+    """``script`` behind the budget of the app. A cent is 100 tokens. The old talk has
+    10,000 tokens, and a call without it 1,000."""
+
+    def run(messages: list[ModelMessage], info: AgentInfo) -> Any:
+        output = (info.model_settings or {}).get("max_tokens", 4096)
+        need = (10_000 if "question 0" in str(messages) else 1000) + output
+        daily, spent = budget["daily_usd"], budget["spent_today_usd"]
+        if spent + need / 10_000 <= daily:
+            return script(messages, info)
+        text = (
+            f"daily budget of agent a is spent: {spent:.4f} USD spent and 0.0000 USD"
+            f" reserved of {daily:.4f} USD; the call needs {need / 10_000:.4f} USD"
+        )
+        return ModelHTTPError(402, "m", {"error": {"message": text}})
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("daily", "spent", "resets"),
+    [(1.3, 0, 0), (0.6, 0, 1), (2, 1.5, 0)],
+    ids=["less output", "new context", "tomorrow"],
+)
+async def test_a_call_that_no_day_can_pay_is_too_long(
+    settings: Settings, daily: float, spent: float, resets: int
 ) -> None:
+    """First with less output. A budget that comes back tomorrow resets nothing."""
     History(main_folder(settings)).save(_turns(4))
     old = _whole(settings)
     fake = FakeChannel()
-    key = fake.facts["chat_model"]["key"]
-    price = {"input": 2, "cache_read": 1, "cache_write": 3, "output": 9}
-    fake.facts["allowed_models"] = [{"key": key, "problem": None, "price": price}]
-    fake.facts["budget"] = {"daily_usd": daily, "spent_today_usd": 0}
-    spent = ModelHTTPError(402, "m", {"error": {"message": "daily budget of agent a"}})
-
-    def script(messages: list[ModelMessage], _: AgentInfo) -> Any:
-        return spent if "question 0" in str(messages) else SILENT
-
+    budget = fake.facts["budget"] = {"daily_usd": daily, "spent_today_usd": spent}
     item = fake.put("peer", {"text": "Hi"})
-    if daily < 1:
-        await _ends(settings, fake, script, item)
-        assert len(_old_contexts(settings)) == 1
-        return
-    async with _running(settings, fake, FakeModel(script)):
-        await _until(lambda: bool(_leases(fake, item)))
-    assert _whole(settings) == old
-    assert not _old_contexts(settings)
+    script = _paid_by(budget, lambda *_: SILENT)
+    if spent:
+        async with _running(settings, fake, FakeModel(script)):
+            await _until(lambda: bool(_leases(fake, item)))
+        assert _whole(settings) == old
+    else:
+        model = await _ends(settings, fake, script, item)
+        outputs = [(i.model_settings or {}).get("max_tokens") for i in model.info]
+        assert outputs[:2] == [None, LEAST_OUTPUT]
+        assert ("question 0" in str(_whole(settings))) is not resets
+    assert len(_old_contexts(settings)) == resets
+    assert len(fake.posted()) == resets
+
+
+async def test_a_budget_that_is_too_small_for_the_model_resets_nothing(
+    settings: Settings,
+) -> None:
+    """No context is small enough, so the context is not the cause. The operator reads
+    it once, and the next items wait for a higher budget."""
+    History(main_folder(settings)).save(_turns(4))
+    fake = FakeChannel()
+    budget = fake.facts["budget"] = {"daily_usd": 0.2, "spent_today_usd": 0}
+    first = fake.put("peer", {"text": "Hi"})
+    model = FakeModel(_paid_by(budget, lambda *_: SILENT))
+    async with _running(settings, fake, model):
+        await _until(lambda: fake.state(first) == "acked")
+        second = fake.put("peer", {"text": "Hi again"})
+        await _until(lambda: bool(_leases(fake, second)))
+        (message,) = fake.posted()
+        assert "The budget of a day is too small for this model" in message["text"]
+        assert "needs 0.3048 USD" in message["text"]
+        assert "new, empty context" not in message["text"]
+        assert "question 0" in str(_whole(settings))
+        assert not _old_contexts(settings)
+        budget["daily_usd"] = 2
+        await _until(lambda: fake.state(second) == "acked")
+    assert len(fake.posted()) == 1
 
 
 # --------------------------------------------------------------- stop and crash

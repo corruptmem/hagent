@@ -18,8 +18,10 @@ that makes each call fail never costs the history.
 
 A turn has one reset and a few attempts. After that the item fails. An error that has
 nothing to do with the content (a budget, a limit, a key, the network, the provider)
-starts no rescue. There is one exception: when the history alone costs more than the
-whole budget of a day, no day can pay for the call. So it counts as too long.
+starts no rescue. There is one exception: a call that needs more than the whole budget
+of a day, also with the smallest output (``spending``). No day can pay it, so it counts
+as too long. When a new context needs too much too, the budget is too small for the
+model. Then there is no reset.
 """
 
 from __future__ import annotations
@@ -58,9 +60,8 @@ from agent_cli.edit import fingerprint, prompt_at, size_of, unmeasured
 from agent_cli.files import without_files
 from agent_cli.history import History, without_reasoning
 from agent_cli.journal import log_cause
-from agent_cli.models import BlockedError, budget_spent
+from agent_cli.models import BlockedError, above_budget, budget_spent
 from agent_cli.record import KEPT
-from agent_cli.spending import Price, price_of
 from agent_cli.store import TurnFolder
 
 log = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ class Fault(enum.Enum):
     """Why the provider does not take the content of a call."""
 
     TOO_LONG = "too long"
-    # Its history alone costs more than the budget of a day.
+    # It costs more than the budget of a whole day, also with the smallest output.
     TOO_DEAR = "too dear"
     BLOCKED = "blocked"
     # An unknown cause. It counts only after the same call failed a second time.
@@ -168,27 +169,12 @@ def named(item: Item) -> str:
     return f'the message "{one_line(text, MAX_QUOTE)}"'
 
 
-def too_dear(
-    facts: Mapping[str, Any], key: str, seen: Sequence[ModelMessage], cache: Any
-) -> bool:
-    """True when the messages ``seen`` alone cost more than the whole budget of a day.
-    The app reserves the higher one of the two prices: with no cache, and with a write
-    of it."""
-    daily = (facts.get("budget") or {}).get("daily_usd")
-    price = price_of(facts, key, cache)
-    if not isinstance(price, Price) or not isinstance(daily, int | float):
-        return False
-    return price.unread(size_of(seen)) > daily
-
-
 def fault_of(
     err: BaseException | None,
     seen: Sequence[ModelMessage] = (),
-    *,
-    dear: bool = False,
 ) -> Fault | None:
     """The fault of the content that ``err`` tells, or ``None`` for another error.
-    ``seen`` has the messages of the run, and ``dear`` is the result of ``too_dear``."""
+    ``seen`` has the messages of the run."""
     if isinstance(err, BlockedError):
         err = err.__cause__
     if isinstance(err, ContentFilterError):
@@ -201,7 +187,7 @@ def fault_of(
     if not isinstance(err, ModelAPIError):
         return None
     if budget_spent(err):
-        return Fault.TOO_DEAR if dear else None
+        return Fault.TOO_DEAR if above_budget(err) else None
     return _fault_of_call(err)
 
 
@@ -268,6 +254,8 @@ class Rescue:
     open: bool = field(default=False, init=False)
     # Nothing helped, so the item fails.
     over: bool = field(default=False, init=False)
+    # Also a call with no old context costs more than the budget of a day.
+    small_budget: bool = field(default=False, init=False)
     _reset: bool = field(default=False, init=False)
     _tried: set[bool] = field(default_factory=set, init=False)
     _attempts: int = field(default=0, init=False)
@@ -305,24 +293,29 @@ class Rescue:
         taken: Sequence[ModelMessage],
         past: list[ModelMessage],
         text: str,
-        dear: bool = False,
     ) -> Step | None:
         """The next step after a run that failed with ``err``. ``None``: there is none.
         ``seen`` has the messages of the run, ``past`` its history and ``text`` its
         prompt. ``taken`` is the last input of the turn that the provider took."""
-        fault = fault_of(err, seen, dear=dear)
+        fault = fault_of(err, seen)
         if fault is None or (self.careful and not taken):
+            self.small_budget = fault is Fault.TOO_DEAR
             return None
         cause = " ".join(cause.split())[:MAX_CAUSE]
         step = None
         # A new context that never worked gets no attempt: the item is the cause.
-        if not (self._reset and self.open):
+        new = self._reset and self.open
+        if not new:
             step = self._attempt(fault, cause, seen, past, text)
         if step is None and not (self._reset or self.careful) and (past or taken):
             step = self._new(fault, cause)
         if step is not None:
             self.open = True
             return step
+        if fault is Fault.TOO_DEAR and (new or not (past or taken)):
+            # The old context is not the cause, so it stays the present one.
+            self.small_budget = True
+            self._take_back()
         # With no call that worked, an unknown cause can be a setting that the operator
         # can repair. Then the item waits as with each other refused call.
         setting = fault is Fault.REFUSED and not taken
@@ -465,6 +458,17 @@ class Rescue:
         )
         lost = NEW_CONTEXT.format(what=named(self.item), why=why)
         return Step([], f"{note}\n\n{self.prompt}", lost=lost)
+
+    def _take_back(self) -> None:
+        """End a reset whose new context no provider took. ``context.json`` still is the
+        old one, so only its second name goes."""
+        self._reset = False
+        if self.folder.path is None:
+            return
+        try:
+            (self.folder.path / OLD_CONTEXT).unlink(missing_ok=True)
+        except OSError as err:
+            log.warning("the copy of the context stays: %s", log_cause(err))
 
     def about(self, step: Step, cause: str) -> Mapping[str, Any]:
         """The step for the record of the turn."""

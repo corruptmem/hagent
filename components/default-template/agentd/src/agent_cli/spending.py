@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from http import HTTPStatus
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import httpx2
@@ -36,14 +38,18 @@ from pydantic_ai.messages import (
     ModelResponse,
 )
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models.anthropic import AnthropicModelSettings
 from pydantic_ai.models.wrapper import WrapperModel
-from pydantic_ai.settings import ModelSettings
+from pydantic_ai.settings import ModelSettings, merge_model_settings
 from pydantic_ai.usage import RequestUsage
 
 from agent_cli.meter import Meter, Used
+from agent_cli.models import MIN_THINKING_TOKENS, above_budget
 from agent_cli.settings import CacheLifetime
 from agent_cli.store import Session, StoreError
 from agent_cli.waits import last_write
+
+log = logging.getLogger(__name__)
 
 MILLION = 1_000_000
 # What an entry of the prompt cache for one hour costs, as a multiple of the input.
@@ -54,6 +60,9 @@ CHARACTERS = 4
 # output limit that hagent gives to a call with none.
 LEAST_BYTES = 2
 MOST_OUTPUT = 32_000
+# The output limit of a call that costs more than the budget of a whole day with a
+# higher one. It has room for an edit of the context and for a short answer.
+LEAST_OUTPUT = 2048
 
 
 # The app says that it knows no price.
@@ -82,14 +91,6 @@ class Price:
             if usage.input_tokens >= start:
                 rates = tier
         return rates.most(usage)
-
-    def unread(self, tokens: int) -> float:
-        """The cost of an input of ``tokens`` that no prompt cache has: the higher price
-        of a plain input and of one that the provider writes to its cache."""
-        plain = RequestUsage(input_tokens=tokens)
-        return max(
-            self.cost(plain), self.cost(replace(plain, cache_write_tokens=tokens))
-        )
 
     def most(self, usage: RequestUsage) -> float:
         """The cost with the highest rates."""
@@ -431,6 +432,27 @@ class MeteredModel(WrapperModel):
         own = self.wrapped.settings or {}
         return (settings or {}).get("max_tokens") or own.get("max_tokens")
 
+    def _cheaper(
+        self, settings: ModelSettings | None, err: ModelHTTPError
+    ) -> ModelSettings | None:
+        """``settings`` with the smallest useful output, when the call failed because no
+        day can pay it. The app reserves the whole output limit."""
+        output = self._output(settings)
+        if above_budget(err) is None or (output or MOST_OUTPUT) <= LEAST_OUTPUT:
+            return None
+        log.warning("a call above the budget of a day: once more with less output")
+        less = AnthropicModelSettings(max_tokens=LEAST_OUTPUT)
+        thinking = cast("AnthropicModelSettings", settings or {}).get(
+            "anthropic_thinking"
+        )
+        if thinking and thinking["type"] == "enabled":
+            # It must be below the output limit.
+            less["anthropic_thinking"] = {
+                "type": "enabled",
+                "budget_tokens": MIN_THINKING_TOKENS,
+            }
+        return merge_model_settings(settings, less)
+
     async def request(
         self,
         messages: list[ModelMessage],
@@ -441,9 +463,13 @@ class MeteredModel(WrapperModel):
         async with self._counted(
             messages, model_settings, model_request_parameters
         ) as call:
-            response = await super().request(
-                messages, model_settings, model_request_parameters
-            )
+            ask = super().request
+            try:
+                response = await ask(messages, model_settings, model_request_parameters)
+            except ModelHTTPError as err:
+                if (less := self._cheaper(model_settings, err)) is None:
+                    raise
+                response = await ask(messages, less, model_request_parameters)
             call.response, call.whole = response, True
         return response
 
@@ -459,9 +485,21 @@ class MeteredModel(WrapperModel):
         async with self._counted(
             messages, model_settings, model_request_parameters
         ) as call:
-            async with super().request_stream(
-                messages, model_settings, model_request_parameters, run_context
-            ) as stream:
+            ask = partial(
+                super().request_stream,
+                messages,
+                model_request_parameters=model_request_parameters,
+                run_context=run_context,
+            )
+            async with AsyncExitStack() as stack:
+                try:
+                    stream = await stack.enter_async_context(
+                        ask(model_settings=model_settings)
+                    )
+                except ModelHTTPError as err:
+                    if (less := self._cheaper(model_settings, err)) is None:
+                        raise
+                    stream = await stack.enter_async_context(ask(model_settings=less))
                 try:
                     yield stream
                 finally:

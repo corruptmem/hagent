@@ -1040,10 +1040,11 @@ def _harness_of(spec: CallSpec) -> str | None:
 
 def _refusal(name: str, budget: int, spent: int, held: int, needed: int) -> str:
     """The text of a refusal (TASK-163): the budget, its spend, its open
-    reservations and the reservation that did not fit, in USD."""
+    reservations and the reservation that did not fit, in USD. An agent compares the
+    last two, so they need more than cents (TASK-313)."""
 
     def usd(pusd: int) -> str:
-        return f"{from_pusd(pusd):.2f}"
+        return f"{from_pusd(pusd):.4f}"
 
     return (
         f"{name} is spent: {usd(spent)} USD spent and {usd(held)} USD"

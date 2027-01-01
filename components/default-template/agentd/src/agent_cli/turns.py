@@ -65,6 +65,7 @@ from agent_cli.models import (
     BlockedError,
     CallState,
     NoModelError,
+    above_budget,
     budget_spent,
     cache_mark,
     call_refused,
@@ -91,7 +92,15 @@ from agent_cli.replies import (
     person_waits,
     place_of,
 )
-from agent_cli.rescue import ALSO_NEW, Rescue, Step, fault_of, filtered, named, too_dear
+from agent_cli.rescue import (
+    ALSO_NEW,
+    SHORT_PROMPT,
+    Rescue,
+    Step,
+    fault_of,
+    filtered,
+    named,
+)
 from agent_cli.rooms import RoomView, look
 from agent_cli.settings import Settings
 from agent_cli.spending import MeteredModel, Spending, price_of
@@ -120,6 +129,12 @@ log = logging.getLogger(__name__)
 MAX_CAUSE = 500
 # The tries for a result that the schema of the caller refuses.
 RESULT_TRIES = 3
+# No day can pay the call.
+SMALL_BUDGET = (
+    "I could not finish {what}. The budget of a day is too small for this model: one"
+    " call needs {need:.4f} USD, and the whole budget is {daily:.4f} USD. Raise the"
+    " daily budget of this agent, or choose a cheaper model."
+)
 # What the history holds in place of the content that the provider refused.
 NO_PROMPT = (
     "[The model provider refused the text of this inbox item ({kind} {id}), so"
@@ -332,6 +347,8 @@ class Turns:
         # The turns of the chat that ended well. They share one history, so an
         # invocation proves nothing about the call of such a turn.
         self.chats = 0
+        # The state for which the operator knows that the budget is too small.
+        self._small_budget: CallState | None = None
 
     async def state(self) -> CallState:
         """What decides now if a model call can work."""
@@ -381,6 +398,7 @@ class Turns:
                 worked=self.worked,
             ) from err
         self.worked += 1
+        self._small_budget = None
         return done
 
     async def _run_with(
@@ -679,8 +697,6 @@ class Turns:
                             taken=turn.taken,
                             past=step.history,
                             text=step.text,
-                            dear=budget_spent(err.__cause__ or err)
-                            and self._too_dear(basis, turn, seen),
                         )
                     )
                     if more is None:
@@ -691,10 +707,6 @@ class Turns:
                     turn.record.add("rescue", **about)
                 else:
                     return ChatRun(said, messages, turn.lost)
-
-    def _too_dear(self, basis: Basis, turn: Turn, seen: Sequence[ModelMessage]) -> bool:
-        key, _ = pick(self._settings, basis.facts, turn.item)
-        return too_dear(basis.facts, key, seen, self._settings.cache)
 
     async def _failed(
         self,
@@ -722,9 +734,13 @@ class Turns:
         assert rescue is not None  # noqa: S101 - each turn of the chat has one
         # No other attempt can work.
         over = rescue.over
-        if not turn.reply and isinstance(err, BlockedError) and unused and not over:
-            # The same, and the item waits for its model.
-            raise err
+        if not turn.reply and isinstance(err, BlockedError) and unused:
+            known = rescue.small_budget and self._small_budget == err.state
+            if not over or known:
+                # The same, and the item waits for its model. The operator reads only
+                # once a day that the budget is too small.
+                raise err
+            self._small_budget = err.state if rescue.small_budget else None
         # Nobody waits for a quiet item, so the text tells which one it is.
         failure = _failure(err, "this" if turn.reply else named(turn.item))
         if over and rescue.reset:
@@ -735,7 +751,7 @@ class Turns:
         kept, lost, ending = run.messages, run.lost, failure
         if unused:
             # No call worked: the saved history stays.
-            if refused:
+            if refused and not (rescue.small_budget and len(text) <= SHORT_PROMPT):
                 text = NO_PROMPT.format(kind=turn.item.kind, id=turn.item.id)
             kept, lost = [*history, _asked(text)], ""
         elif refused or rescue.open:
@@ -1189,6 +1205,9 @@ class Turns:
 
 
 def _failure(err: BaseException, what: str = "this") -> str:
+    if amounts := above_budget(err.__cause__ or err):
+        need, daily = amounts
+        return SMALL_BUDGET.format(what=what, need=need, daily=daily)
     return f"I could not finish {what}. Cause: {cause_of(err)}."
 
 

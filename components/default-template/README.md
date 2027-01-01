@@ -403,11 +403,20 @@ too. The rescue has two steps (`rescue.py`):
 | Error | The attempt | The reset |
 |---|---|---|
 | Too long for the model, also HTTP 413 and "request too large" | yes | yes |
-| The history alone costs more than the whole budget of a day | yes | yes |
+| No day can pay the call: see below | yes | yes |
 | Blocked by the provider: an error, or an answer with no text | yes, with the cause in the note | yes |
 | Another HTTP 400, 413 or 422 | after the same call failed a second time | yes |
 | A spent budget, no credit, 401, 403, 404, 429, 5xx, no network, a model that is gone | no | no |
 
+- **A call that no day can pay.** The app reserves the input and the whole output limit of
+  a call before it sends it. Its refusal names what the call needs and the budget of the
+  day. When the call needs more than the whole budget, the program first sends it again
+  with an output limit of 2,048 tokens. When this does not fit either, the context counts as
+  too long. When a new context does not fit either, the context is not the cause. Then there
+  is no reset, and the operator reads that the budget of a day is too small for this model.
+  The next items that nobody waits for then stay in the inbox until the budget is higher, and
+  the operator reads it again once a day. The refusal of a budget that all machine agents
+  share names no amounts, so it never starts a rescue.
 - **No loss.** `context.json` gets the context of a step only after the provider took a call
   with it. So a crash, a stop or a wrong setting leaves the old history.
 - **The old context** stays as `context.before-reset.json` in the folder of the turn. All of

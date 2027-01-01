@@ -1014,7 +1014,9 @@ The rules of this section apply, with these differences:
 - The reservation counts against the daily budget of the agent and the
   installation budget. A refusal returns `budget_spent` before any byte
   goes to the provider. The text of the refusal starts with "daily budget of".
-  It holds the amounts only for the own budget of the agent. For a budget of
+  It holds the amounts only for the own budget of the agent, with four decimals: what is
+  spent and reserved, the budget, and what the call needs with the smallest output that the
+  app can give it. An agent can so see that no day can pay the call (TASK-313). For a budget of
   all machine agents, it holds no amount, because such an amount tells the costs of other agents. The
   operator sees the amounts in the UI.
 - The meter settles the cost from the usage of the response. OpenRouter

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import sqlite3
 import struct
 import zlib
@@ -236,6 +237,12 @@ async def test_a_spent_budget_refuses_with_402_before_the_provider(
     assert headers["x-should-retry"] == "false"
     error = json.loads(raw)["error"]
     assert (error["type"], error["code"]) == ("insufficient_quota", "budget_spent")
+    # The default agent reads the two amounts (``above_budget``).
+    amounts = re.search(
+        r" of ([\d.]+) USD; the call needs ([\d.]+) USD$", error["message"]
+    )
+    assert amounts is not None
+    assert float(amounts[1]) < float(amounts[2])
     assert env.upstream.seen == []
     assert await env.providers.reservations() == 0
 
