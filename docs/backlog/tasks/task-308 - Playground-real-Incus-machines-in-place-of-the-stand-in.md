@@ -1,0 +1,31 @@
+---
+id: TASK-308
+title: 'Playground: real Incus machines in place of the stand-in'
+status: In Progress
+assignee: []
+created_date: '2027-01-01 01:10'
+updated_date: '2027-01-01 01:10'
+labels:
+  - playground
+  - machine
+dependencies: []
+priority: high
+ordinal: 570000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The operator tests with the playground, so an agent must live there as on a real installation. Today a machine is a plain container with no systemd, a read-only /etc/systemd/system and no internet, and incus.py imitates Incus. So an agent cannot make a service, apt fails, and limits, snapshots and the boot differ. Run the real app with real Incus machines from the image of the branch.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 An agent of the playground runs in a real Incus machine from the machine image of the same commit: systemd is PID 1, a unit in /etc/systemd/system works and comes back after a restart of the machine
+- [ ] #2 The way out of a machine follows the normal rules of hagent: apt works with the hosts that a new agent has, and another host needs the approval of the operator
+- [ ] #3 No machine, and no part of the playground, reaches the real Home Assistant, the home network, the tailnet or the other programs of the computer. A test proves it with real addresses of these kinds
+- [ ] #4 Limits, memory kills, versions and the way back, files, terminal, process list and ports come from real Incus
+- [ ] #5 The playground uses an Incus project of its own and touches nothing outside it. A stop and a removal leave nothing behind, also after a kill
+- [ ] #6 playground, playground:test, room-tests and the permanent service use the same way. The stand-in of Incus and the runner are gone
+- [ ] #7 The start and the full playground test do not take longer than today, or the numbers and the reason are stated
+<!-- AC:END -->
