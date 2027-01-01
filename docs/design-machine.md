@@ -1783,6 +1783,7 @@ it has no meter.
   "kind": "machine",
   "channel_version": 2,
   "app_version": "0.6.0",
+  "early_replies": true,
   "operator_instructions": "...",
   "budget": {"daily_usd": 0.5, "spent_today_usd": 0.12, "day_ends": "2026-12-10T00:00:00Z", "spent": false},
   "allowed_models": [
@@ -1814,6 +1815,11 @@ it has no meter.
   the number and the time of the memory kills since the start. The numbers come from
   Incus and from the disk quota, at most 30 seconds old. `null` is not known. The tools
   in the machine can show the numbers of the host.
+
+- `early_replies` (TASK-324) is true when the app takes an ordinary message before the
+  answer, and then lets the agent name a message as the answer (section 5.7.1, "Drafts").
+  An older app does not send the field. It ignores `in_reply_to: null`, so an agent must
+  then send one complete answer.
 
 - `budget.spent` (TASK-238) is true while a daily budget stops the model
   calls of the agent: its own budget, the one of a parent agent, or the one of
@@ -2121,15 +2127,22 @@ Interim messages (TASK-306):
   (TASK-324). Each plain text of such a model is then a remark. `agent_cli/ways.py` selects
   the way for each model: the tool, the label or the rule. The tools and the instructions
   follow it. A model gets the tool only after a comparison.
+  - The replies of a turn are one list. Each reply goes out one time, and the last one is
+    the answer. Two replies are the same when the text and the content of the files are
+    the same.
   - `end_turn: false` sends an ordinary message, and the work goes on. The message counts as
     unread and answers nothing. The final `PATCH` has `in_reply_to: null`.
   - `end_turn: true` sends the answer. The turn ends with no more model call. Beside another
     tool, the turn goes on, because the model must see the result of that tool.
   - The text grows in the draft while the arguments arrive, when the provider streams them.
-  - A turn that ends with a plain text gives this text as the answer. This is also so after
-    `end_turn: false`: a message too many is better than a lost one. The chat never gets
-    the same text two times as a message.
-  - A place for one text gets all replies of the turn in one text.
+  - A plain text that ends the turn is the last reply. A plain text beside a call is a
+    remark, also beside `end_silently`.
+  - When the last reply is in the chat already, the agent names it as the answer. It sends
+    `PATCH /messages/<id>` with only `in_reply_to`.
+  - The agent saves the list before it sends an early reply. A new attempt of the item
+    reads the list and does not send the same reply again.
+  - A place for one text gets all replies of the turn in one text. So does an app that has
+    no `early_replies` in `GET /self`.
   - Comparison of 2027-01-01, 17 tasks, 3 to 10 runs each: Muse Ember 1.1 called the tool
     in 71 of 72 turns. It sent each message that had to come before the end (17 of 17 turns,
     and 7 of 16 with the rule). GPT-6 Luna forgot the tool in 8 of 57 turns. Its label was
@@ -2180,7 +2193,12 @@ Drafts:
   becomes final, not before.
 - The text of a draft stays within 64,000 characters. An append past the
   limit fails with `too_large` and changes nothing.
-- A PATCH of a message that is not a draft fails with `conflict`.
+- A PATCH of a message that is not a draft fails with `conflict`. One change is possible
+  after the end: a body with only `in_reply_to`, the ID of an inbox item, makes the
+  message the answer to this item (TASK-324). The message must be a final text that the
+  turn of the item made, and no interim message. The item must have no other answer, else
+  `conflict`. After a stop of the turn, it fails with `stopped`. A second call with the
+  same ID changes nothing. Nobody gets a second notice.
 - The app closes a draft with no PATCH for 10 minutes, and each draft of
   a machine that stops. The draft keeps its text and gets the state
   `cut`. The chat marks it as cut.
@@ -3025,7 +3043,8 @@ Management routes (the operator, TASK-210.16):
 - The chat loads no picture that a text names, for example in Markdown. The address of
   such a picture would tell another server who reads the chat, and when.
 - The default agent has the tool `show_file`. It uploads a file, and the final answer of
-  the turn lists it. The tool `reply` has the parameter `files` for the same. So the operator gets one message with the text and the picture.
+  the turn lists it. The tool `reply` has the parameter `files` for the same.
+  So the operator gets one message with the text and the picture.
 
 Limits and storage:
 
@@ -5247,7 +5266,7 @@ table gives the item for each router source.
 
 | Router source | Inbox item | The invocation ends | Result |
 |---|---|---|---|
-| `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack. Without one, the newest message that the turn sent before its end, else `null` |
+| `chat` | `message` or `answer`, cause `operator` | when the agent acks the item | `reply`: the text of the first final agent message with `in_reply_to` the item, posted before the ack, else `null` |
 | `outside` | `message`, cause `outside` | when the agent acks the item | `reply`, as for `chat`. The program reads each final message with `in_reply_to` the item |
 | `schedule`, `event`, `review`, `input` | `trigger` (merges, but not for a press of a button, section 5.7.6) | when the agent acks the item | `null` |
 | `peer` (no `a2a` port) | `peer` | when the agent acks the item | `null` |

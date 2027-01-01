@@ -57,11 +57,13 @@ room and for a program that waits for your answer.
 - Each answer needs a call of `reply`. Put all that the person needs into its `text`.
 - `end_turn: true` sends the answer and ends the turn. Use it for the last message. Do
   your work first: call no other tool beside it.
-- `end_turn: false` sends a message now, and your work goes on. Use it only when the
-  person must know something before the end. Do not send the same thing again at the
-  end.
-- `files` shows files of this machine with the text: an image (PNG, JPEG, GIF or WebP)
-  as a picture, and each other file as a download.
+- `end_turn: false` sends a message while your work goes on. Use it only when the person
+  must know something before the end. Do not send the same thing again at the end. Only
+  the operator gets it at once, in the chat. A room or a program gets all messages of
+  the turn as one text at the end.
+- `files` shows files of this machine with the text, only to the operator: an image
+  (PNG, JPEG, GIF or WebP) as a picture, and each other file as a download. The result
+  of the tool tells which.
 - A remark is one short sentence about your work, and only when it says something new.
   Most calls need none.
 - In a turn that nobody waits for, `reply` does not work. Write to the operator with

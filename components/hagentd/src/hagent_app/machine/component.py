@@ -3148,6 +3148,9 @@ class MachineComponent:
             "name": agent.name,
             "kind": definition.kind,
             "app_version": __version__,
+            # The agent can send messages before its answer, and name one as the answer
+            # (``Messages.patch``). An older app does not say so.
+            "early_replies": True,
             "operator_instructions": definition.operator_instructions,
             "budget": budget,
             **await self.model_facts(agent, spent=bool(budget.get("spent"))),

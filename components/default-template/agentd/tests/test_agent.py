@@ -599,6 +599,7 @@ def test_the_model_selects_how_it_answers() -> None:
 
 
 WORK: dict[str, Any] = {"shell": {"command": "true"}}
+SAY_A, END_A = _replies("A", end=False), _replies("A", end=True)
 
 
 @pytest.mark.parametrize("lost", ["", "lost"])
@@ -638,42 +639,81 @@ async def test_a_reply_goes_out_and_the_last_one_ends_the_turn(
 
 
 @pytest.mark.parametrize(
-    ("replies", "texts"),
+    ("replies", "texts", "last"),
     [
         # The other tool runs, and the model sees its result.
-        ([{**_replies("Wait.", end=True), **WORK}, SILENT], ["Wait."]),
-        ([{**_replies("Wait.", end=True), **WORK}, "Wait."], ["Wait."]),
-        ([_replies("One.", end=False), "Two."], ["One.", "Two."]),
-        ([{**_replies("All.", end=False), "end_silently": {}}], ["All."]),
+        ([{**END_A, **WORK}, SILENT], "A", "A"),
+        ([{**END_A, **WORK}, "A"], "A", "A"),
+        ([{**END_A, "end_silently": {}, **WORK}, SILENT], "A", "A"),
+        ([SAY_A, "B"], "AB", "B"),
+        ([{**SAY_A, "end_silently": {}}], "A", "A"),
+        ([{"end_silently": {}, **END_A}], "A", "A"),
+        # A plain text beside the silent end is a remark.
+        ([SAY_A, {TEXT: "B", "end_silently": {}}], "A", "A"),
+        # The model repeats a call that worked.
+        ([SAY_A, SAY_A, END_A], "A", "A"),
+        ([SAY_A, _replies("B", end=False), END_A], "AB", "A"),
+        (
+            [
+                {**SAY_A, "reply#2": {"text": "", "end_turn": True}},
+                {**SAY_A, "reply#2": {"text": "B", "end_turn": True}},
+            ],
+            "AB",
+            "B",
+        ),
+        # The draft of a refused call does not stay open.
+        ([SAY_A, _replies("B", end=True, files=["/none"]), SILENT], "A", "A"),
+        ([{"reply": {"text": "A", "end_turn": "true"}}], "A", "A"),
         # The model forgot the tool.
-        (["Plain."], ["Plain."]),
+        (["A"], "A", "A"),
     ],
 )
 @pytest.mark.usefixtures("by_tool")
 async def test_each_end_of_a_turn_gives_each_message_one_time(
-    settings: Settings, replies: list[Reply], texts: list[str]
+    settings: Settings, replies: list[Reply], texts: str, last: str
 ) -> None:
     fake = FakeChannel()
     item = fake.put("message", {"text": "Check."})
     model = await _do(settings, fake, _plays(*replies), item)
-    assert [t for t, interim, _ in _said(fake) if not interim] == texts
+    assert [t for t, interim, _ in _said(fake) if not interim] == list(texts)
+    assert [t for t, _, answers in _said(fake) if answers] == [last]
+    assert {m["state"] for m in fake.posted()} == {"final"}
     assert len(model.seen) == len(replies)
 
 
-@pytest.mark.parametrize("why", ["older app", "program"])
+@pytest.mark.usefixtures("by_tool")
+async def test_another_file_makes_another_reply(
+    settings: Settings, tmp_path: Path
+) -> None:
+    fake, file = FakeChannel(), tmp_path / "level.csv"
+    item = fake.put("message", {"text": "Show it."})
+    shown = _replies("Now.", end=False, files=[str(file)])
+    left = iter(["1", "1", "2"])
+
+    def script(*_: Any) -> Reply:
+        if (content := next(left, None)) is None:
+            return SILENT
+        file.write_text(content)
+        return shown
+
+    await _do(settings, fake, script, item)
+    assert [fake.files[m["attachments"][0]] for m in fake.posted()] == [b"1", b"2"]
+
+
+@pytest.mark.parametrize("why", ["older app", "app with remarks", "program"])
 @pytest.mark.usefixtures("by_tool")
 async def test_a_place_for_one_text_gets_all_replies_in_it(
     settings: Settings, why: str
 ) -> None:
     fake = FakeChannel(older=why == "older app")
+    fake.facts["early_replies"] = why == "program"
     cause = "outside" if why == "program" else "operator"
     item = fake.put("message", {"text": "Check."}, cause=cause)
-    script = _plays(
-        {TEXT: LONG, **WORK}, _replies("One.", end=False), _replies("Two.", end=True)
-    )
+    work = {TEXT: LONG, **WORK}
+    script = _plays(work, SAY_A, work, _replies("B", end=False), "C")
     await _do(settings, fake, script, item)
-    (message,) = fake.posted()
-    assert message["text"] == "One.\n\nTwo."
+    (message,) = [m for m in fake.posted() if not m.get("interim")]
+    assert message["text"] == "A\n\nB\n\nC"
     assert message["in_reply_to"] == item
 
 

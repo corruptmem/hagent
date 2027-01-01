@@ -49,6 +49,7 @@ class FakeChannel:
             "agent_id": ME,
             "chat_model": {"key": "openai/gpt-4o-mini", "problem": None},
             "operator_instructions": "Be brief.",
+            "early_replies": True,
         }
     )
     calls: list[Call] = field(default_factory=list)
@@ -382,7 +383,15 @@ class FakeChannel:
             }
         return _json({"id": ident}, 201)
 
-    def _patch(self, message: dict[str, Any], body: Any) -> httpx2.Response:
+    def _patch(  # noqa: PLR0911 - one return for each fault
+        self, message: dict[str, Any], body: Any
+    ) -> httpx2.Response:
+        if list(body) == ["in_reply_to"] and body["in_reply_to"] is not None:
+            others = [m.get("in_reply_to") for m in self.messages.values()]
+            if message["state"] != "final" or body["in_reply_to"] in others:
+                return _error(409, "conflict")
+            message.update(body)
+            return _json(message)
         if message["state"] != "draft":
             return _error(409, "conflict")
         if self.no_files and body.get("attachments"):

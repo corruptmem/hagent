@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter
 from pydantic_ai import (
     ModelRetry,
     RunContext,
@@ -389,7 +390,11 @@ def end_silently(ctx: RunContext[Turn]) -> None:
     turn = ctx.deps
     # A text that is there is the answer. A refusal makes the model write it
     # a second time.
-    if turn.reply and turn.answer and (turn.answer.text or turn.answer.done):
+    answer = turn.answer if turn.reply else None
+    # With ``reply``, a plain text is a remark. It is the answer only when the model
+    # gives no other one.
+    plain = turn.way != "tool" or (turn.reminded and turn.item.kind != "room")
+    if answer and (answer.replied or (plain and answer.text)):
         return
     if turn.item.kind == "room":
         # A mention asks for a response. One reminder is enough: the agent can
@@ -527,9 +532,14 @@ class EmptyEnd(AbstractCapability[Turn]):
         return replace(response, parts=[*response.parts, call])
 
 
+_BOOL = TypeAdapter(bool)
+
+
 def _ends_turn(call: ToolCallPart) -> bool:
     try:
-        return call.args_as_dict(raise_if_invalid=True).get("end_turn") is True
+        args = call.args_as_dict(raise_if_invalid=True)
+        # As Pydantic AI reads it: a model can write "true".
+        return _BOOL.validate_python(args.get("end_turn"))
     except (ValueError, AssertionError, TypeError):
         # The model gets the error and calls again.
         return False
@@ -537,19 +547,20 @@ def _ends_turn(call: ToolCallPart) -> bool:
 
 def _close(turn: Turn, response: ModelResponse, ends: set[str]) -> ModelResponse:
     """End the turn after the calls of ``reply`` in ``response``, with no more call of
-    the model, when one of them asks for it. Beside another tool, the turn goes on: the
-    model must see its result. The chat then has the message already."""
+    the model, when one of them asks for it. The silent end comes last, so it sees them.
+    Beside another tool, the turn goes on: the model must see its result."""
     calls = [p for p in response.parts if isinstance(p, ToolCallPart)]
     replies = [p for p in calls if p.tool_name == REPLY]
-    silent = any(p.tool_name in ends for p in calls)
-    alone = all(p.tool_name == REPLY or p.tool_name in ends for p in calls)
+    silent = [p for p in calls if p.tool_name in ends]
+    rest = [p for p in response.parts if p not in silent]
     turn.closing = None
-    if not alone or not (silent or any(map(_ends_turn, replies))):
+    if len(replies) + len(silent) < len(calls):
+        return replace(response, parts=rest)
+    if not silent and not any(map(_ends_turn, replies)):
         return response
     turn.closing = replies[-1].tool_call_id
-    if silent:
-        return response
-    return replace(response, parts=[*response.parts, ToolCallPart("end_silently", {})])
+    end = silent[0] if silent else ToolCallPart("end_silently", {})
+    return replace(response, parts=[*rest, end])
 
 
 @dataclass
@@ -572,8 +583,9 @@ class Steps(AbstractCapability[Turn]):
         if not turn.reply or turn.answer is None:
             return response
         # A text beside the call that ends the turn is the answer, when the turn has no
-        # other one.
-        if turn.steps and calls and (not calls & ends or turn.answer.done):
+        # other one. With ``reply``, it is a remark.
+        remark = turn.way == "tool" or turn.answer.replied
+        if turn.steps and calls and (remark or not calls & ends):
             await turn.answer.split()
         return _close(turn, response, ends) if REPLY in calls else response
 

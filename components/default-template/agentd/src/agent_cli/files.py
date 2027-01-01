@@ -11,9 +11,11 @@ model that sees no images also gets no old ones.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -99,8 +101,8 @@ def _read(path: Path, limit: int = MAX_FILE) -> bytes:
 
 async def attach_file(ctx: RunContext[Any], path: str) -> list[str | BinaryContent]:
     """Look at an image (PNG, JPEG, GIF, WebP) or a PDF of this machine. Only you see
-    it, until this turn ends. To show a file to the operator, use `show_file`. This tool
-    cannot open a text file: read that in the shell.
+    it, until this turn ends. "How you answer" tells how to show a file to
+    the operator. This tool cannot open a text file: read that in the shell.
 
     Args:
         path: The absolute path of the file, at most 3.5 MB. A smaller file
@@ -130,10 +132,10 @@ async def show_file(ctx: RunContext[Any], path: str) -> str:
         path: The absolute path of the file, at most 25 MB.
     """
     _takes_files(ctx.deps, 1)
-    found, real = await _upload(ctx.deps, path)
+    name, real, data = await _load(path)
+    found = await _upload(ctx.deps, name, data)
     ctx.deps.answer.files.append(str(found["id"]))
-    how = "a picture" if found.get("content_type") in PICTURES else "a download"
-    name = Path(path).name
+    how = _how(found)
     return f"Your answer will have {name} ({real}) as {how}. Now write the answer."
 
 
@@ -147,21 +149,31 @@ def _takes_files(turn: Any, count: int) -> None:
             " takes no files."
         )
         raise ModelRetry(msg)
-    if len(answer.files) + count > MAX_FILES:
+    if answer.file_count + count > MAX_FILES:
         msg = f"A message takes {MAX_FILES} files at most."
         raise ModelRetry(msg)
 
 
-async def _upload(turn: Any, path: str) -> tuple[dict[str, Any], Path]:
-    """Store the file for one message. Return its reference and its real path."""
+def _how(found: Mapping[str, Any]) -> str:
+    """How the chat shows an uploaded file."""
+    return "a picture" if found.get("content_type") in PICTURES else "a download"
+
+
+async def _load(path: str) -> tuple[str, Path, bytes]:
+    """The name, the real path and the content of a file."""
     name = Path(path).name
     real = await asyncio.to_thread(Path(path).resolve)
     data = await asyncio.to_thread(_read, real, MAX_SHOWN)
     if len(data) > MAX_SHOWN:
         msg = f"{name} has more than 25 MB."
         raise ModelRetry(msg)
+    return name, real, data
+
+
+async def _upload(turn: Any, name: str, data: bytes) -> dict[str, Any]:
+    """Store the file for one message. Return its reference."""
     try:
-        found = await asyncio.to_thread(turn.channel.upload, name, data)
+        return dict(await asyncio.to_thread(turn.channel.upload, name, data))
     except ChannelUnavailableError as err:
         log.warning("cannot upload a file: %s", log_cause(err))
         msg = "hagent did not answer. Try it again one time."
@@ -169,7 +181,13 @@ async def _upload(turn: Any, path: str) -> tuple[dict[str, Any], Path]:
     except ChannelError as err:
         msg = f"hagent refused the file: {err}"
         raise ModelRetry(msg) from err
-    return found, real
+
+
+def mark_of(text: str, files: Sequence[tuple[str, bytes]] = ()) -> str:
+    """What makes two replies the same: the text, and the names and the content of the
+    files."""
+    found = [[name, hashlib.sha256(data).hexdigest()] for name, data in files]
+    return hashlib.sha256(json.dumps([text, found]).encode()).hexdigest()
 
 
 async def reply(
@@ -189,7 +207,8 @@ async def reply(
             most 10 files of 25 MB. The chat shows an image (PNG, JPEG, GIF, WebP) as a
             picture, and each other file as a download. Only for the operator.
         end_turn: true: this is your last message, and the turn ends. Call no other tool
-            beside it. false: the message goes out now, and your work goes on.
+            beside it. false: your work goes on. The operator gets the message now. A
+            room or a program gets all messages of the turn as one text at the end.
     """
     turn = ctx.deps
     answer, text = turn.answer, text.strip()
@@ -205,17 +224,25 @@ async def reply(
         raise ModelRetry(msg)
     if files:
         _takes_files(turn, len(files))
-    found = [str((await _upload(turn, path))[0]["id"]) for path in files or ()]
-    if ctx.tool_call_id == turn.closing:
-        answer.close(text, found)
-        return "This is your answer."
-    now = await answer.say(text, found)
+    loaded = [await _load(path) for path in files or ()]
+    mark = mark_of(text, [(name, data) for name, _, data in loaded])
+    known, found, shown = answer.knows(mark), [], ""
+    for name, _, data in loaded if not known else ():
+        file = await _upload(turn, name, data)
+        found.append(str(file["id"]))
+        shown += f" It shows {name} as {_how(file)}."
+    last = ctx.tool_call_id == turn.closing
+    now = await answer.add(text, mark, found, last=last)
+    if last:
+        return f"This is your answer.{shown}"
     told = "The message is sent." if now else "Your answer starts with this text."
+    if known:
+        told = "You sent this message already, so it does not go out again."
     if not end_turn:
-        return f"{told} Go on with the work. Do not send the same text again."
+        return f"{told}{shown} Go on with the work. Do not send the same text again."
     return (
-        f"{told} The turn goes on, because you called another tool too. Look at its"
-        " result. When it changes nothing for the person, call `end_silently`."
+        f"{told}{shown} The turn goes on, because you called another tool too. Look at"
+        " its result. When it changes nothing for the person, call `end_silently`."
     )
 
 

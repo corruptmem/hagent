@@ -49,7 +49,14 @@ from agent_cli.channel import (
 from agent_cli.check import must_read
 from agent_cli.context import FILE_VAR, ContextFile
 from agent_cli.controls import chosen, pick
-from agent_cli.delivery import CALLER, DELIVERED, MADE, NOWHERE, READY, Delivery
+from agent_cli.delivery import (
+    CALLER,
+    DELIVERED,
+    MADE,
+    NOWHERE,
+    READY,
+    Delivery,
+)
 from agent_cli.files import attach_file, reply, show_file
 from agent_cli.history import (
     Briefs,
@@ -475,6 +482,7 @@ class Turns:
         turn.way = "rule" if alone else way_of(key)
         if turn.answer is not None:
             turn.answer.by_tool = turn.way == "tool"
+            turn.answer.early = bool(basis.facts.get("early_replies"))
         how = "" if alone else instructions_of(turn.way)
         extra = ["\n\n".join(t for t in (starter.rstrip(), how, RULE) if t)]
         extra += [f"# Brief of the operator\n\n{basis.brief}"] if basis.brief else []
@@ -693,6 +701,10 @@ class Turns:
             place=answer.place if default_applies(item, self._default) else None,
         )
         turn.text = text
+        if reply and item.kind != PROMPT:
+            answer.restore(await asyncio.to_thread(self._deliveries.begun, item.id))
+            save = partial(self._deliveries.save_begun, item.id)
+            answer.keep = lambda replies: asyncio.to_thread(save, replies)
         if self._main and (item.kind == "wake" or before is None):
             # Another turn can use a new brief before its wake, but it does not
             # check the change. So the wake must still show it.
@@ -702,15 +714,14 @@ class Turns:
             await self._failed(answer, turn, run, text, history)
             return
         self.chats += 1
-        await answer.retry()
+        if reply and run.said and (answer.by_tool or answer.replied):
+            await answer.end_with(run.said)
         speaks = True
         if not reply:
             answer.take(run.said or "")
             speaks = run.said is not None
-        elif room and not answer.text:
+        elif room and not (answer.replied or (answer.text and not answer.by_tool)):
             # A reaction can be the whole answer, and a room needs no filler.
-            speaks = False
-        elif answer.done:
             speaks = False
         ending = Ending(speaks, messages=run.messages, lost=run.lost)
         if cut_off(run.messages):
@@ -994,6 +1005,7 @@ class Turns:
             before=answer.before,
             text_key=answer.key,
             files=answer.files,
+            reply=None if ending.failure or not speaks else answer.sent,
         )
         await self._keep(result)
         if ending.messages is not None:
@@ -1008,6 +1020,8 @@ class Turns:
                 result.place = answer.place or NOWHERE
                 note = "" if room else note
                 result.text = answer.whole(ending.failure, note, lost)
+                if note or lost:
+                    result.reply = None
             result.state = READY
         if result.place == NOWHERE:
             await self._arrived(result)

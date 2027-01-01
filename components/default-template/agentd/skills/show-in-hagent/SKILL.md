@@ -18,12 +18,12 @@ Take the first line that fits. `hagent-cli help NOUN` has the commands, for exam
 | The operator must | Use | Know this |
 |---|---|---|
 | read something | the text of your answer | Markdown with headings, lists, tables, code, links and TeX formulas. Raw HTML shows as text. An image in Markdown does not load |
-| see a picture, or a fixed chart of a type that no panel has | `show_file` in an answer, else a file on a message (`file`, `message`) | PNG, JPEG, GIF and WebP show in the chat. A tap opens them large. Make a static chart as PNG |
+| see a picture, or a fixed chart of a type that no panel has | a file in your answer ("How you answer" in your instructions), else a file on a message (`file`, `message`) | PNG, JPEG, GIF and WebP show in the chat. A tap opens them large. Make a static chart as PNG |
 | use a form or controls, or see live values or charts in chat | an A2UI panel (`message post --panel`) | see Chat panels |
 | move or explore something in the chat that no panel has, for example turn a 3D graph | a view: a small page of yours (`message post --view`) | see Chat views |
 | use a live dashboard or a tool that needs its own page | a page: a small web server of yours on a port with the mode `ui` (`port`) | it opens in a tab of its own, not in the chat |
 | open this page often | a link in your header (`header`) | at most 6 links |
-| get a file | as for a picture: `show_file`, or a file on a message | each other type, also SVG, HTML and PDF, is a download |
+| get a file | as for a picture | each other type, also SVG, HTML and PDF, is a download |
 | follow your work | nothing: the first comment of each command is a step in the chat | your own code can add a step (`message step`) |
 | decide something | a question with 2 to 6 choices (`message ask`) | the answer starts a new turn |
 | give you a right | a request (`request`) | a card with Approve and Deny |
@@ -137,7 +137,7 @@ documents. Ask for the host first when your allowlist does not have it.
 You do not see the screen of the operator. So say "shown" only after a check:
 
 - A picture: when you made it, look at it yourself with `attach_file`. Then the result of
-  `show_file` must say `a picture`. For a post, `message get` must list the file with a
+  the tool that showed it must say `a picture`. For a post, `message get` must list the file with a
   `content_type` of a picture. hagent knows only the type and the size of the picture. It
   does not know if the picture is whole, or if somebody saw it.
 - For a panel, check that `message get` returns the panel and its summary.
