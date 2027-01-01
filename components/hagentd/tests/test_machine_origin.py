@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import types
@@ -583,9 +584,11 @@ async def test_the_token_is_nowhere(
     texts.append(json.dumps(await world.repos.channel_list(world.one.agent_id)))
     for text in texts:
         assert TOKEN not in text
-    # The address of the remote is only for the operator.
+    # The address of the remote is only for the operator. Look for an address as git and
+    # curl write it: the digits alone can stand in a time of the trace.
+    address = re.compile(rf"(?:127\.0\.0\.1:|port ){world.host.port}\b")
     for text in (*texts[:5], *world.one.outputs):
-        assert str(world.host.port) not in text.replace(str(world.one.port), "")
+        assert not address.search(text)
     for folder in (world.data, *(m.root for m in world.machines)):
         for path in folder.rglob("*"):
             if path.is_file():
@@ -1195,7 +1198,8 @@ async def test_github_is_down(sim: Sim) -> None:
     sim.world.stale()
     text = await sim.fetch()
     assert "hagent cannot reach the remote; nothing changed" in text
-    assert str(sim.world.host.port) not in text
+    # The text of git is only for the operator.
+    assert "Could not resolve host" not in text
     count = sim.git.started.count("fetch")
     # The error holds for some seconds, and the timer waits longer.
     sim.world.fresh()
