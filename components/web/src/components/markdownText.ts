@@ -8,28 +8,8 @@ export function closesFence(line: string, mark: string): boolean {
 
 export const DETAILS_OPEN =
   /^ {0,3}<details>(?:[ \t]*<summary>(.*?)<\/summary>)?[ \t]*$/is;
-const DETAILS_CLOSE = /^ {0,3}<\/details>[ \t]*$/i;
+export const DETAILS_CLOSE = /^ {0,3}<\/details>[ \t]*$/i;
 export const SUMMARY = /^ {0,3}<summary>([^\n]*?)<\/summary>[ \t]*$/i;
-
-/** Index the pairs in one block context. A code fence contains only code. */
-export function detailsPairs(lines: string[]): Map<number, number> {
-  const starts: number[] = [];
-  const pairs = new Map<number, number>();
-  let fence = "";
-  for (const [i, line] of lines.entries()) {
-    if (fence) {
-      if (closesFence(line, fence)) fence = "";
-    } else if (DETAILS_OPEN.test(line)) {
-      starts.push(i);
-    } else if (DETAILS_CLOSE.test(line)) {
-      const start = starts.pop();
-      if (start !== undefined) pairs.set(start, i);
-    } else {
-      fence = FENCE.exec(line)?.[1] ?? "";
-    }
-  }
-  return pairs;
-}
 
 /** True when `url` is a link that the chat may open. */
 export function safeUrl(url: string): boolean {

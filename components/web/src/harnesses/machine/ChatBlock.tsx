@@ -278,11 +278,15 @@ function GrowingText({
   useLayoutEffect(() => {
     follow();
   }, [text, follow]);
-  if (entry.state !== "draft") return <Markdown text={text} />;
+  const streaming = entry.state === "draft";
   return (
     <>
-      <Markdown text={closeMarkdown(text)} className="machine-writing" />
-      <span className="visually-hidden">Writing</span>
+      <Markdown
+        text={streaming ? closeMarkdown(text) : text}
+        className={streaming ? "machine-writing" : ""}
+        streaming={streaming}
+      />
+      {streaming && <span className="visually-hidden">Writing</span>}
     </>
   );
 }

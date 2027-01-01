@@ -3,13 +3,14 @@ import {
   isValidElement,
   use,
   useMemo,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
 import {
   closesFence,
+  DETAILS_CLOSE,
   DETAILS_OPEN,
-  detailsPairs,
   FENCE,
   safeUrl,
   SUMMARY,
@@ -54,24 +55,38 @@ import { MAX_TEX } from "./math/limits";
 export function Markdown({
   text,
   className,
+  streaming = false,
 }: {
   text: string;
   /** An extra class name on the root element. */
   className?: string;
+  streaming?: boolean;
 }) {
   const root = className ? `markdown ${className}` : "markdown";
   return (
     <MarkdownBoundary text={text} className={root}>
-      <Rendered text={text} className={root} />
+      <Rendered text={text} className={root} streaming={streaming} />
     </MarkdownBoundary>
   );
 }
 
-function Rendered({ text, className }: { text: string; className: string }) {
+function Rendered({
+  text,
+  className,
+  streaming,
+}: {
+  text: string;
+  className: string;
+  streaming: boolean;
+}) {
   const content = useMemo(
     () =>
-      text.length > MAX_MARKDOWN ? <PlainText text={text} /> : parse(text),
-    [text],
+      text.length > MAX_MARKDOWN ? (
+        <PlainText text={text} />
+      ) : (
+        parse(text, streaming)
+      ),
+    [text, streaming],
   );
   return <div className={className}>{content}</div>;
 }
@@ -83,9 +98,32 @@ function Rendered({ text, className }: { text: string; className: string }) {
  */
 let mathsLeft = 0;
 
-function parse(text: string): ReactNode[] {
+function parse(text: string, streaming: boolean): ReactNode[] {
   mathsLeft = MAX_MATHS;
-  return blocks(splitLines(text), "b", 0, { cellsLeft: MAX_TABLE_CELLS });
+  return blocks(splitLines(text), "b", 0, {
+    cellsLeft: MAX_TABLE_CELLS,
+    codesLeft: MAX_CODE_BLOCKS,
+    streaming,
+  });
+}
+
+function Foldout({
+  streaming,
+  title,
+  children,
+}: {
+  streaming: boolean;
+  title: ReactNode;
+  children: ReactNode;
+}) {
+  // Keep the initial open prop constant so later renders leave native toggles alone.
+  const [initiallyOpen] = useState(streaming);
+  return (
+    <details className="md-details" open={initiallyOpen}>
+      <summary>{title}</summary>
+      {children}
+    </details>
+  );
 }
 
 /**
@@ -210,6 +248,8 @@ export const MAX_MARKDOWN = 64 * 1024;
 export const MAX_MATHS = 200;
 /** The most HTML table cells one text renders, including padding. */
 const MAX_TABLE_CELLS = 4096;
+/** Beyond this many code boxes, the rest of the block shows as source. */
+export const MAX_CODE_BLOCKS = 64;
 /** The longest inline token (emphasis, code span, link label). */
 const MAX_TOKEN = 500;
 
@@ -272,6 +312,7 @@ function startsBlock(lines: string[], i: number): boolean {
   return (
     FENCE.test(line) ||
     DETAILS_OPEN.test(line) ||
+    DETAILS_CLOSE.test(line) ||
     mathBlock(lines, i) !== null ||
     HEADING.test(line) ||
     isRule(line) ||
@@ -341,15 +382,83 @@ function mathBlock(lines: string[], i: number): [string, number] | null {
   return null;
 }
 
-interface TableBudget {
+interface BlockContext {
   cellsLeft: number;
+  codesLeft: number;
+  streaming: boolean;
+}
+
+function fenceEnd(lines: string[], start: number, mark: string): number {
+  let i = start + 1;
+  while (i < lines.length && !closesFence(lines[i] ?? "", mark)) i += 1;
+  return i;
+}
+
+function partialTag(line: string, tag: string): boolean {
+  const trimmed = line.trim();
+  return (
+    trimmed.length >= 2 &&
+    leading(line) <= 3 &&
+    tag.startsWith(trimmed.toLowerCase())
+  );
+}
+
+function summaryText(line: string, streaming: boolean): string | undefined {
+  const summary = SUMMARY.exec(line);
+  if (summary) return summary[1] ?? "";
+  if (!streaming) return;
+  if (partialTag(line, "<summary>")) return "";
+  const title = /^ {0,3}<summary>(.*)$/is.exec(line)?.[1];
+  if (title === undefined) return;
+  const tail = title.lastIndexOf("<");
+  return tail >= 0 && partialTag(title.slice(tail), "</summary>")
+    ? title.slice(0, tail)
+    : title;
+}
+
+/** Pair markers at this level. The parser handles markers in each list item itself. */
+function detailsPairs(
+  lines: string[],
+  streaming: boolean,
+): Map<number, number> {
+  const starts: number[] = [];
+  const pairs = new Map<number, number>();
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    const mark = FENCE.exec(line)?.[1];
+    const maths = mathBlock(lines, i);
+    if (mark) {
+      i = fenceEnd(lines, i, mark) + 1;
+      continue;
+    }
+    if (maths) {
+      i = maths[1];
+      continue;
+    }
+    if (ITEM.test(line)) {
+      i = readList(lines, i).next;
+      continue;
+    }
+    if (DETAILS_OPEN.test(line)) {
+      starts.push(i);
+    } else if (
+      DETAILS_CLOSE.test(line) ||
+      (streaming && i === lines.length - 1 && partialTag(line, "</details>"))
+    ) {
+      const start = starts.pop();
+      if (start !== undefined) pairs.set(start, i);
+    }
+    i += 1;
+  }
+  return pairs;
 }
 
 function blocks(
   lines: string[],
   prefix: string,
   depth: number,
-  tableBudget: TableBudget,
+  context: BlockContext,
 ): ReactNode[] {
   const out: ReactNode[] = [];
   let details: Map<number, number> | undefined;
@@ -374,30 +483,31 @@ function blocks(
     }
     const fence = FENCE.exec(line);
     if (fence) {
+      if (context.codesLeft === 0) {
+        out.push(<PlainText key={key} text={lines.slice(i).join("\n")} />);
+        break;
+      }
+      context.codesLeft -= 1;
       const mark = fence[1] ?? "```";
       const lang = line.slice(line.indexOf(mark) + mark.length).trim();
-      const body: string[] = [];
-      i += 1;
-      while (i < lines.length && !closesFence(lines[i] ?? "", mark)) {
-        body.push(lines[i] ?? "");
-        i += 1;
-      }
-      const closed = i < lines.length;
+      const end = fenceEnd(lines, i, mark);
+      const closed = end < lines.length;
       out.push(
         <MarkdownCode
           key={key}
-          text={body.join("\n")}
+          text={lines.slice(i + 1, end).join("\n")}
           lang={lang}
           closed={closed}
         />,
       );
-      if (closed) i += 1;
+      i = end + 1;
       continue;
     }
     const foldout = DETAILS_OPEN.exec(line);
     if (foldout) {
-      details ??= detailsPairs(lines);
-      const end = details.get(i);
+      details ??= detailsPairs(lines, context.streaming);
+      const end =
+        details.get(i) ?? (context.streaming ? lines.length : undefined);
       if (end !== undefined) {
         if (depth + 1 >= MAX_DEPTH) {
           out.push(
@@ -407,19 +517,22 @@ function blocks(
           let from = i + 1;
           while (from < end && isBlank(lines[from] ?? "")) from += 1;
           const summary =
-            foldout[1] === undefined ? SUMMARY.exec(lines[from] ?? "") : null;
-          if (summary) from += 1;
-          const title = (foldout[1] ?? summary?.[1])?.trim() || "Details";
+            foldout[1] === undefined
+              ? summaryText(
+                  lines[from] ?? "",
+                  context.streaming && from === end - 1,
+                )
+              : undefined;
+          if (summary !== undefined) from += 1;
+          const title = (foldout[1] ?? summary)?.trim() || "Details";
           out.push(
-            <details key={key} className="md-details">
-              <summary>{inline(title, `${key}s`, true)}</summary>
-              {blocks(
-                lines.slice(from, end),
-                `${key}d`,
-                depth + 1,
-                tableBudget,
-              )}
-            </details>,
+            <Foldout
+              key={key}
+              streaming={context.streaming}
+              title={inline(title, `${key}s`, true)}
+            >
+              {blocks(lines.slice(from, end), `${key}d`, depth + 1, context)}
+            </Foldout>,
           );
         }
         i = end + 1;
@@ -460,7 +573,7 @@ function blocks(
       out.push(
         <blockquote key={key}>
           {depth + 1 < MAX_DEPTH ? (
-            blocks(body, `${key}q`, depth + 1, tableBudget)
+            blocks(body, `${key}q`, depth + 1, context)
           ) : (
             <PlainText text={body.join("\n")} />
           )}
@@ -469,13 +582,13 @@ function blocks(
       continue;
     }
     if (ITEM.test(line)) {
-      const [node, next] = list(lines, i, key, depth, tableBudget);
+      const [node, next] = list(lines, i, key, depth, context);
       out.push(node);
       i = next;
       continue;
     }
     if (isTableStart(lines, i)) {
-      const [node, next] = table(lines, i, key, tableBudget);
+      const [node, next] = table(lines, i, key, context);
       out.push(node);
       i = next;
       continue;
@@ -502,19 +615,14 @@ function withBreaks(lines: string[], key: string): ReactNode[] {
   return out;
 }
 
-function list(
-  lines: string[],
-  start: number,
-  key: string,
-  depth: number,
-  tableBudget: TableBudget,
-): [ReactNode, number] {
+function readList(lines: string[], start: number) {
   const first = ITEM.exec(lines[start] ?? "");
   const indent = (first?.[1] ?? "").length;
   const ordered = /\d/.test(first?.[2] ?? "");
   const startAt = ordered ? Number.parseInt(first?.[2] ?? "1", 10) : 1;
   const items: string[][] = [];
   let loose = false;
+  let contentIndent = indent;
   let i = start;
   while (i < lines.length) {
     const line = lines[i] ?? "";
@@ -524,7 +632,9 @@ function list(
       (item[1] ?? "").length === indent &&
       /\d/.test(item[2] ?? "") === ordered
     ) {
-      items.push([item[3] ?? ""]);
+      const text = item[3] ?? "";
+      items.push([text]);
+      contentIndent = line.length - text.length;
       i += 1;
       continue;
     }
@@ -542,7 +652,7 @@ function list(
       break;
     }
     if (leading(line) > indent) {
-      current.push(line.slice(Math.min(leading(line), indent + 2)));
+      current.push(line.slice(Math.min(leading(line), contentIndent)));
       i += 1;
       continue;
     }
@@ -551,6 +661,17 @@ function list(
     current.push(line.trim());
     i += 1;
   }
+  return { items, loose, ordered, startAt, next: i };
+}
+
+function list(
+  lines: string[],
+  start: number,
+  key: string,
+  depth: number,
+  context: BlockContext,
+): [ReactNode, number] {
+  const { items, loose, ordered, startAt, next } = readList(lines, start);
   const children = items.map((body, n) => {
     const itemKey = `${key}i${String(n)}`;
     const task =
@@ -558,7 +679,7 @@ function list(
     if (task) body[0] = (body[0] ?? "").slice(task[0].length);
     const content =
       depth + 1 < MAX_DEPTH
-        ? blocks(body, itemKey, depth + 1, tableBudget)
+        ? blocks(body, itemKey, depth + 1, context)
         : [<PlainText key="t" text={body.join("\n")} />];
     // A tight item shows its text without a paragraph.
     const shown = loose
@@ -591,7 +712,7 @@ function list(
   ) : (
     <ul key={key}>{children}</ul>
   );
-  return [node, i];
+  return [node, next];
 }
 
 function isElement(node: ReactNode): node is ReactElement<{
@@ -615,7 +736,7 @@ function table(
   lines: string[],
   start: number,
   key: string,
-  budget: TableBudget,
+  budget: BlockContext,
 ): [ReactNode, number] {
   let i = start + 2;
   while (i < lines.length && (lines[i] ?? "").includes("|")) i += 1;

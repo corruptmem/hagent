@@ -1,8 +1,9 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   MAX_DEPTH,
+  MAX_CODE_BLOCKS,
   MAX_MARKDOWN,
   Markdown,
   MarkdownBoundary,
@@ -59,6 +60,88 @@ describe("Markdown", () => {
     expect(root).toHaveTextContent("bad");
     expect(root).toHaveTextContent("data");
   });
+
+  it("keeps list fences inside a foldout and copies ordered-list code without its indent", async () => {
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const root = md(
+        [
+          "<details>",
+          "<summary>Commands</summary>",
+          "",
+          "- ```yaml",
+          "  value: 1",
+          "  </details>",
+          "  ```",
+          "",
+          "12. Run:",
+          "",
+          "    ```sh",
+          "    cat <<EOF",
+          "      indented",
+          "    EOF",
+          "    ```",
+          "</details>",
+        ].join("\n"),
+      );
+      expect(root.querySelectorAll("details")).toHaveLength(1);
+      expect(
+        root.querySelector("details li code[data-lang=yaml]")?.textContent,
+      ).toBe("value: 1\n</details>");
+      const button = root.querySelector("details ol button");
+      if (!button) throw new Error("missing code copy button");
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toHaveAttribute("title", "Copied"));
+      expect(writeText).toHaveBeenCalledWith("cat <<EOF\n  indented\nEOF");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a growing foldout and its native toggle state when the reply finishes", () => {
+    const start = "<details>\n<summary>Log";
+    const { container, rerender } = render(<Markdown text={start} streaming />);
+    const outer = container.querySelector("details");
+    expect(outer?.open).toBe(true);
+    expect(outer?.querySelector("summary")).toHaveTextContent("Log");
+    expect(outer?.textContent).toBe("Log");
+
+    const nested = `${start}</summary>\n\n<details>\n<summary>Nested</summary>\nUpdate\n</details>`;
+    rerender(<Markdown text={`${nested}\n</det`} streaming />);
+    const inner = outer?.querySelector("details");
+    expect(inner?.open).toBe(true);
+    if (!inner) throw new Error("missing inner foldout");
+    inner.open = false;
+    expect(outer?.textContent).toBe("LogNestedUpdate");
+
+    rerender(<Markdown text={`${nested}\n</details>`} />);
+    expect(container.querySelector("details")).toBe(outer);
+    expect(outer?.open).toBe(true);
+    expect(outer?.querySelector("details")).toBe(inner);
+    expect(inner.open).toBe(false);
+  });
+
+  it("shows hidden controls in short code without changing its clipboard source", async () => {
+    const source = "a\u202eb";
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const { container, getByRole, findByText } = render(
+        <Markdown text={`\`\`\`\n${source}\n\`\`\``} />,
+      );
+      expect(container.querySelector("code")?.textContent).toBe("a⟨U+202E⟩b");
+      fireEvent.click(getByRole("button", { name: "Copy code" }));
+      await findByText("Copied");
+      expect(writeText).toHaveBeenCalledWith(source);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("safeUrl", () => {
@@ -95,6 +178,14 @@ describe("cutText and cutMarkdown", () => {
 });
 
 describe("Markdown hardening", () => {
+  it("limits code boxes and keeps the remaining fences as one plain text block", () => {
+    const fence = "```\nx\n```\n";
+    const root = md(fence.repeat(MAX_CODE_BLOCKS + 2));
+    expect(root.querySelectorAll(".md-code-block")).toHaveLength(
+      MAX_CODE_BLOCKS,
+    );
+    expect(root.querySelector(".md-plain")?.textContent).toBe(fence.repeat(2));
+  });
   it.each([
     ["heading with trailing spaces", "# a" + " \t".repeat(2000) + "x"],
     ["heading spaces only", "#" + " \t".repeat(20_000)],

@@ -5,6 +5,7 @@ import {
   type CodeRange,
 } from "./highlight/highlightCode";
 import { Icon } from "./ui/Icon";
+import { visible } from "./plainText";
 
 function coloredCode(text: string, ranges: CodeRange[]): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -84,7 +85,13 @@ export const MarkdownCode = memo(function MarkdownCode({
   closed: boolean;
 }) {
   const label = (lang.split(/\s/, 1)[0] ?? "").slice(0, 32);
-  const language = closed ? codeLanguage(label) : undefined;
+  // Small snippets can show invisible controls without changing the copied source.
+  const displayText = useMemo(
+    () => (text.split("\n", 13).length <= 12 ? visible(text) : text),
+    [text],
+  );
+  const language =
+    closed && displayText === text ? codeLanguage(label) : undefined;
   const [color, setColor] = useState<{
     text: string;
     language: string;
@@ -103,12 +110,12 @@ export const MarkdownCode = memo(function MarkdownCode({
     closed &&
     (label.toLowerCase() === "diff" || label.toLowerCase() === "patch");
   const shown = useMemo(() => {
-    if (diff) return diffCode(text);
+    if (diff) return diffCode(displayText);
     if (color && color.text === text && color.language === language) {
       return coloredCode(text, color.ranges);
     }
-    return text;
-  }, [color, diff, language, text]);
+    return displayText;
+  }, [color, diff, displayText, language, text]);
   const status =
     copy?.text === text ? (copy.ok ? "Copied" : "Copy failed") : "";
 
