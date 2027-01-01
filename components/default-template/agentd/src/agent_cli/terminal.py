@@ -140,11 +140,16 @@ class Front(Listener):
             first = str(command or event.get("name") or "").strip().splitlines()[:1]
             self._write(f"· {' '.join(first)}")
         elif event["type"] == "turn_finished":
-            place = event.get("destination")
-            if place not in {None, "stdout"} and event.get("answer"):
-                self._write(f"[to {place}]\n{event['answer']}")
+            self._sent(event)
         elif event["type"] == "turn_failed" and event.get("destination") != "stdout":
+            # The chat can have texts from before the failure.
+            self._sent(event)
             self._write(f"[failed] {event.get('reason')}")
+
+    def _sent(self, event: Event) -> None:
+        place = event.get("destination")
+        if place not in {None, "stdout"} and event.get("answer"):
+            self._write(f"[to {place}]\n{event['answer']}")
 
     @staticmethod
     def note(text: str) -> None:

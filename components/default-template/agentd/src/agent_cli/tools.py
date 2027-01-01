@@ -17,7 +17,7 @@ import shlex
 import shutil
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +54,7 @@ from agent_cli.channel import ROOM_KINDS, Channel, ChannelError, Item
 from agent_cli.journal import log_cause
 from agent_cli.prompts import room_late, room_post, room_react
 from agent_cli.record import Record
-from agent_cli.rooms import TALK_MESSAGES, RoomView
+from agent_cli.rooms import TALK_MESSAGES, RoomView, is_agent
 from agent_cli.trace import traceparent
 from agent_cli.waits import one_cancel
 
@@ -96,6 +96,8 @@ class Turn:
     text: str = ""
     kept: Sequence[ModelMessage] | None = None
     deadline: float | None = None
+    # The shell commands of this attempt.
+    commands: list[str] = field(default_factory=list)
 
     def ends_in(self, seconds: float) -> None:
         """Set the time limit. The reader of stdout has the same one."""
@@ -146,27 +148,38 @@ class Turn:
             return True
 
     def posted(self) -> bool:
-        """True when a command of this turn already posted a message: in the room of
+        """True when a command of this attempt already posted a message: in the room of
         the turn, else in the chat. The app knows it: each command has the trace of its
-        item, so ``started_by`` of its message names the item."""
+        item, so ``started_by`` of a message in the chat names the item.
+
+        The app does not know the attempt. It also does not know which session wrote a
+        message of a room. There, a command of this attempt must have the text. A
+        text from a file or a variable does not count, so the turn then asks."""
         item = self.item
         try:
             if item.kind in ROOM_KINDS:
                 view = self.view
-                return view is not None and view.mark.acted(
-                    self.channel, reactions=False
+                return view is not None and any(
+                    is_agent(m.get("sender"), view.own) and self._wrote(m.get("text"))
+                    for m in self.channel.room_after(view.room, view.last)
                 )
-            if item.attempt > 1 and item.count > 1:
-                # The app can have merged new work into the item after the message.
-                return False
             return any(
-                m.raw.get("started_by") == item.id and m.state == "final"
+                m.raw.get("started_by") == item.id
+                and m.state == "final"
+                and (item.attempt == 1 or self._wrote(m.raw.get("text")))
                 for m in self.channel.texts_after(item.id)
             )
         except ChannelError as err:
             # A message too many is better than a lost one.
             log.info("cannot read what this turn posted: %s", log_cause(err))
             return False
+
+    def _wrote(self, text: object) -> bool:
+        """True when a command of this attempt posts ``text``."""
+        words = str(text or "").strip()
+        return bool(words) and any(
+            words in c and re.search(r"\bpost\b", c) for c in self.commands
+        )
 
     @property
     def quiet(self) -> bool:
@@ -231,6 +244,7 @@ class PlainShell(Shell[Turn]):
         del tool_def
         if call.tool_name != "shell":
             return await handler(args)
+        ctx.deps.commands.append(str(args.get("command") or ""))
         try:
             return await one_cancel(handler(args))
         except TimeoutError as err:

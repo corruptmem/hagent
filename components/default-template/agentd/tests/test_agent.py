@@ -2277,11 +2277,12 @@ async def test_a_plain_text_for_an_agent_goes_back_and_never_wakes_it(
 
 
 @pytest.mark.parametrize("posts", [True, False])
-@pytest.mark.parametrize("place", ["chat", "room"])
+@pytest.mark.parametrize("place", ["chat", "again", "room"])
 async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
     settings: Settings, place: str, posts: bool
 ) -> None:
-    """TASK-311. A message of another item is no post of this turn."""
+    """TASK-311. A message of another item, of an earlier attempt or of another
+    session in the room is no post of this turn."""
     fake = FakeChannel()
     other = fake.channel()
     old = fake.put("message", {"text": "Hi"}, state="acked")
@@ -2289,24 +2290,27 @@ async def test_a_turn_that_posted_gets_no_request_to_send_its_last_text(
         item = fake.mention(BOILER, "Is it warm?")
     else:
         item = fake.put("event", {"name": "job", "text": "It is done."})
+    if place == "again":
+        fake.items[item]["attempt"] = 1
 
     def script(messages: list[ModelMessage], _info: AgentInfo) -> Reply:
-        if posts and len(messages) == 1:
-            if place == "room":
-                other.room_post("room-1", "News.")
-            else:
-                other.post("News.", started_by=item)
-        elif len(messages) == 1:
-            other.post("Something else.", started_by=old)
-        return "I told them."
+        if len(messages) > 1:
+            return "I told them."
+        if place == "room":
+            other.room_post("room-1", "News." if posts else "Of another session.")
+        elif posts:
+            other.post("News.", started_by=item)
+        else:
+            other.post("Old.", started_by=item if place == "again" else old)
+        return {"shell": {"command": "true message post 'News.'"}}
 
     model = await _do(settings, fake, script, item)
     found = _own(fake) if place == "room" else [m["text"] for m in fake.posted()]
     if posts:
-        assert (len(model.seen), found) == (1, ["News."])
+        assert (len(model.seen), found) == (2, ["News."])
     else:
         # The program asks, and the text of the last try goes out.
-        assert len(model.seen) == 3
+        assert len(model.seen) == 4
         assert found[-1] == "I told them."
 
 
