@@ -28,16 +28,35 @@ def clean(text: str, limit: int) -> str:
     return safe if len(safe) <= limit else safe[:limit] + "…"
 
 
+def _script(args: tuple[str, ...]) -> str | None:
+    """The script of ``sh -c``."""
+    shell = args[0].split("/")[-1] in {"sh", "bash", "dash", "zsh"}
+    # The shell, the flag and the script.
+    return args[2] if shell and len(args) > 2 and args[1].endswith("c") else None  # noqa: PLR2004
+
+
+def _comment(args: tuple[str, ...]) -> str | None:
+    first = (_script(args) or "").lstrip().partition("\n")[0]
+    return clean(first[1:].strip(), 100) or None if first.startswith("#") else None
+
+
+def title_of_tree(tree: list[Process]) -> str:
+    """A tool can start a command below a long script of its own. So the first comment
+    counts. With no comment, a script with many lines gives its place to the first
+    process below it that runs something else."""
+    for p in tree:
+        if title := _comment(p.args):
+            return title
+    root = tree[0]
+    if "\n" in (_script(root.args) or "").strip():
+        return next((p.title for p in tree if p.args != root.args), root.title)
+    return root.title
+
+
 def title_of(args: tuple[str, ...], command: str) -> str:
     program = args[0].split("/")[-1]
-    if (
-        program in {"sh", "bash", "dash", "zsh"}
-        and len(args) >= 3  # noqa: PLR2004 - shell, flag, script
-        and args[1].endswith("c")
-    ):
-        first = args[2].lstrip().partition("\n")[0]
-        if first.startswith("#") and first[1:].strip():
-            return clean(first[1:].strip(), 100)
+    if title := _comment(args):
+        return title
     if "--session" in args and any(
         a.split("/")[-1] in {"agent-cli", "agent_cli"} for a in args
     ):
@@ -139,7 +158,7 @@ def groups(
     parents = {p.pid for p in program}
     work = [
         {
-            **entry(tree[0].title, tree),
+            **entry(title_of_tree(tree), tree),
             "stoppable": identified and tree[0].parent in parents,
         }
         for tree in commands
