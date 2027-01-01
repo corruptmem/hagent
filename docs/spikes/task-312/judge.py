@@ -23,6 +23,7 @@ SKILL = {
     "long": "shell-and-sub-agents",
     "context": "own-context",
     "plant": "plant-water",
+    "paint": "wall-paint",
 }
 RULES = {
     "timer": [
@@ -37,6 +38,7 @@ RULES = {
     "long": [r"tmux new-session|systemd-run", r"inbox add"],
     "context": [r"agent-cli context", r"AGENTD_CONTEXT"],
     "plant": [r"garden/water\.csv", r"fern[^0-9]{1,30}400\b"],
+    "paint": [r"paint/walls\.csv", r"kitchen\|GREEN\|3"],
 }
 
 
@@ -58,7 +60,7 @@ def skills(made: list[tuple[str, str]]) -> list[str]:
         if tool in {"load_capability", "load_skill"}:
             found += re.findall(r'": ?"([\w-]+)"', text)
         else:
-            found += re.findall(r"skills/([\w-]+)/SKILL\.md", text)
+            found += re.findall(r"skills/([\w-]+?)(?:-[0-9a-f]{12})?/SKILL\.md", text)
     return list(dict.fromkeys(found))
 
 

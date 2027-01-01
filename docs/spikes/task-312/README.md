@@ -7,7 +7,7 @@ experiment compares the two ways.
 ## The method
 
 `compare.py` starts one playground for each way. Each try has a new agent with one message.
-Eight tasks need a skill, and two need none. Each task has 3 tries. The model is
+Nine tasks need a skill, and two need none. Each task has 3 tries. The model is
 `openai/gpt-6-luna` with the effort `low`. `judge.py` reads the saved steps and makes the
 table.
 
@@ -29,17 +29,23 @@ skill NAME". `Rules`: the rules of the skill that the agent used, in all tries.
 | Task | Skill | Read before | Read after | Step after | Rules before | Rules after |
 |---|---|---|---|---|---|---|
 | timer | systemd-services | 3/3 | 3/3 | 3/3 | 7/9 | 9/9 |
-| service | systemd-services | 3/3 | 3/3 | 3/3 | 5/9 | 7/9 |
+| service | systemd-services | 3/3 | 3/3 | 3/3 | 5/9 | 6/9 |
 | rule | own-code | 3/3 | 3/3 | 3/3 | 1/9 | 0/9 |
 | watch | own-code | 3/3 | 3/3 | 3/3 | 4/9 | 3/9 |
-| helper | shell-and-sub-agents | 3/3 | 3/3 | 3/3 | 9/9 | 9/9 |
-| long | shell-and-sub-agents | 1/3 | 0/3 | 0/3 | 3/6 | 3/6 |
-| context | own-context | 3/3 | 3/3 | 3/3 | 3/6 | 5/6 |
+| helper | shell-and-sub-agents | 3/3 | 3/3 | 2/3 | 9/9 | 9/9 |
+| long | shell-and-sub-agents | 1/3 | 0/3 | 0/3 | 3/6 | 2/6 |
+| context | own-context | 3/3 | 3/3 | 3/3 | 3/6 | 4/6 |
 | plant | plant-water (of the operator) | 3/3 | 3/3 | 3/3 | 6/6 | 6/6 |
-| all | | 22/24 | 21/24 | 21/24 | 38/63 | 42/63 |
+| all | | 22/24 | 21/24 | 20/24 | 38/63 | 39/63 |
 | sum, memory | none | 0 read | 0 read | - | - | - |
+| paint | wall-paint (20 KB) | not tested | 3/3 | 3/3 | - | 6/6 |
 
-The mean cost of a try was the same (0.0011 USD).
+The mean cost of a try was about the same (0.001 USD). The numbers "after" come from a later
+run than the numbers "before", because the review changed the list and the paths.
+
+- The skill of `paint` has its rule at the start. The shell gives only the last 16 KB, so
+  the first `cat` loses the rule. In each try, the agent saw this, read the missing part and
+  used the rule.
 
 - An earlier run had other words in the list. The agent read the right skill in 21 of 24
   tries in both ways, but the step had other words in each try. So the list now gives the

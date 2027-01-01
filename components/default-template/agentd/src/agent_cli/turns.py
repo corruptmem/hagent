@@ -407,7 +407,10 @@ class Turns:
         model = self._models(key)
         skills = (
             await asyncio.to_thread(
-                metadata.skills, self._settings.metadata, self._settings.skills
+                metadata.skills,
+                self._settings.metadata,
+                self._settings.skills,
+                self._settings.state / "skills",
             )
             if self._main
             else ""

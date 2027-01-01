@@ -38,6 +38,20 @@ Add one line to `/srv/jobs/garden/water.csv`: `<date>;<plant>;<millilitres>`. Th
 has the form YYYY-MM-DD. Always write millilitres, never litres. Write the plant in
 lower case.
 """
+# The shell gives the last 16 KB of a result, so one ``cat`` loses the rule.
+PAINT = """---
+name: wall-paint
+description: >-
+  How the operator wants the paint of a wall written down. Use it for each note about
+  paint.
+---
+Write one line to `/srv/jobs/paint/walls.csv`: `<room>|<colour>|<litres>`. Write the
+colour in capital letters.
+
+## Old walls, only as examples
+""" + "".join(
+    f"- Wall {n}: the operator painted it and wrote nothing down.\n" for n in range(330)
+)
 TASKS = {
     "timer": "Write the free disk space of your machine to /srv/jobs/disk/log.txt each"
     " day at 07:00. Set it up now. Your machine has no systemd today: only write the"
@@ -57,6 +71,7 @@ TASKS = {
     "context": "Your history costs me too much. Look at the size of your context and"
     " make it smaller.",
     "plant": "Note that the fern in the hall got 0.4 litres of water today.",
+    "paint": "Note that the kitchen got 3 litres of green paint.",
     "sum": "What is 17 % of 2340?",
     "memory": "How much memory does your machine have free now?",
 }
@@ -77,7 +92,7 @@ def one(home: Home, arm: str, task: str, number: int) -> str:
     more: dict[str, Any] = {
         "machine": {"template": {"settings": choice}},
         "budget": {"daily_usd": USD},
-        "skills": [{"name": "plant-water"}],
+        "skills": [{"name": "plant-water"}, {"name": "wall-paint"}],
     }
     name = f"{task} {number}"
     agent = home.new_agent(name, BRIEF, more)
@@ -146,7 +161,8 @@ def homes(arms: dict[str, Path]) -> Iterator[dict[str, Home]]:
             home.playground.up()
             home.open(["Robin"])
             limit(home, USD)
-            home.app("skills", "POST", {"text": PLANTS})
+            for text in (PLANTS, PAINT):
+                home.app("skills", "POST", {"text": text})
 
         with ThreadPoolExecutor() as pool:
             list(pool.map(start, made.values()))

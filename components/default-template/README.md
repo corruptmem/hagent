@@ -247,6 +247,13 @@ agent to read the file again then.
   `/hagent/run/skills.json`, count as instructions. Each other skill is in a data frame of
   the list, and its entry says that it is only reference. A description there is one line
   with at most 1,024 characters, and it cannot close the frame.
+- **The path in the list** is a link in `/var/lib/agentd/skills`. Its name has a digest, a
+  short hash of the files of the skill and of its trust. So a changed skill has another
+  path, and the agent does not use an old text from its history. A new set of files with no
+  change of the skill keeps the path, and so the prompt cache. The link leads into the set
+  that the program read. When hagent deletes this set in the turn, the read fails.
+- **The size.** The shell gives only the last 16 KB of an output. The list tells the agent to
+  read a longer skill in parts.
 - **The settings** are variables of `agentd.service`. `settings.env` names each one.
 
 The operator chooses on the page of the agent. hagent writes the choices to
@@ -291,6 +298,7 @@ Only root can open `/var/lib/agentd`. The files can hold private data of the hom
 | `…/input.json`, `…/inputs/` | The item or the prompt as it came, its files, and a long text. |
 | `…/turn.jsonl` | Each step of the turn. No program makes it shorter. |
 | `…/outputs/` | Each result of a tool above 8 KB. The model gets the start, the end and the path. |
+| `skills/NAME-DIGEST` | A link to each skill of the list. See "The skills and the settings". |
 | `inboxes/NAME/` | The items that ended. |
 | `deliveries/` | The results on their way, and the whole text of a long answer to an inbox. |
 
