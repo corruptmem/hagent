@@ -77,7 +77,9 @@ _STATUS = {
     "not_found": 404,
     "bad_request": 400,
     "conflict": 409,
+    "agent_off": 409,
     "not_removable": 409,
+    "inbox_full": 409,
     "expired": 409,
     "too_large": 413,
     "rate_limited": 429,
@@ -233,6 +235,10 @@ class MachineChatApi:
         return [
             web.get(f"{_BASE}/chat", self.chat),
             web.post(
+                f"{_BASE}/messages/{{message_id:post-[0-9a-f]{{32}}}}/panel-action",
+                self.panel_action,
+            ),
+            web.post(
                 f"{_BASE}/messages/{{message_id:post-[0-9a-f]{{32}}}}/answer",
                 self.answer,
             ),
@@ -310,9 +316,12 @@ class MachineChatApi:
             lambda c: chat_entries(c, agent_id, before, limit, agent_on=agent.enabled)
         )
         messages = self._machine.messages
-        if messages is not None:
-            for entry in page["entries"]:
+        for entry in page["entries"]:
+            if messages is not None:
                 messages.live.for_reader(entry)
+            if entry.get("panel"):
+                entry["panel_sender"] = agent.name
+                entry["panel_enabled"] = agent.enabled
         cards = [e for e in page["entries"] if e["type"] == "request"]
         if cards and self._decisions is not None:
             ready = iter(await self._decisions.for_ui(agent, cards))
@@ -524,6 +533,22 @@ class MachineChatApi:
         return self._json((await decisions.for_ui(agent, [found]))[0])
 
     # ------------------------------------------------------------ chat
+
+    async def panel_action(self, request: web.Request) -> web.Response:
+        agent = await self._machine_agent(request)
+        messages = self._parts().messages
+        assert messages is not None  # noqa: S101 - _parts checks it
+        try:
+            item = await messages.panel_action(
+                agent.id,
+                request.match_info["message_id"],
+                await read_json(request),
+                person_of(request),
+                enabled=agent.enabled,
+            )
+        except (MessageError, InboxError) as err:
+            raise _error(err) from None
+        return self._json({"item_id": item}, 202)
 
     async def answer(self, request: web.Request) -> web.Response:
         """POST: the answer of the operator to a question."""
