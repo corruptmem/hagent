@@ -329,6 +329,7 @@ _NO_SECRET = {
     "managed_inputs.key",
     "managed_outputs.key",
     "output_writes.key",
+    "panel_actions.key",  # Identifies a retry of a press. It grants no access.
     "pipeline_settings_backup.key",
     "settings_backup_task159.key",
 }
