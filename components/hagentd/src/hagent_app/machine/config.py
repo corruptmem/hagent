@@ -85,6 +85,9 @@ class MachineConfig:
     - ``disk_reserve_mib``: the reserve that the outer shell adds to the
       root disk of a full machine while the host switch ``quota_override``
       is off (``pool.py``). With the switch, no machine needs it.
+    - ``nesting``: a new machine gets ``security.nesting``. An Ubuntu host needs
+      it: its AppArmor rules stop systemd in a machine without it. With it, root in
+      the machine can start containers of its own. The default is off.
     - ``timeout_seconds``: the time limit of one Incus operation.
     - ``origin_host``: the address that the sandbox origins listen on
       (design-machine section 9). The default listens on each address.
@@ -143,6 +146,7 @@ class MachineConfig:
     processes: int = 2000
     disk_gib: int = 10
     disk_reserve_mib: int = 64
+    nesting: bool = False
     timeout_seconds: float = 120.0
     origin_host: str = "0.0.0.0"  # noqa: S104 - the address guard applies
     origin_port_first: int = 18000
