@@ -202,6 +202,22 @@ interface EntryNotice {
   notice_to?: NoticeReceiver[] | "unknown" | null;
 }
 
+export interface ChatPanel {
+  format: number;
+  mode: "once" | "repeat";
+  revision: number;
+  data_revision: number;
+  state: "open" | "sent" | "closed";
+  a2ui: unknown;
+}
+
+export interface PanelAction {
+  name: string;
+  surfaceId: string;
+  sourceComponentId: string;
+  context: Record<string, unknown>;
+}
+
 /** A message of the agent, of the operator or of a connected program. The agent
  * text is model text. */
 export interface MachineMessageEntry extends EntryNotice, StopState {
@@ -214,6 +230,9 @@ export interface MachineMessageEntry extends EntryNotice, StopState {
   kind: string;
   text: string;
   created_at: string;
+  panel?: ChatPanel;
+  panel_sender?: string;
+  panel_enabled?: boolean;
   /** Agent messages. */
   state?: "draft" | "final" | "cut";
   /** The only people who get the notice. Null: the message is for everyone. */
@@ -812,6 +831,19 @@ export const machineChatApi = {
       `${base(agentId)}/machine/turns/${encodeURIComponent(traceId)}`,
       undefined,
       signal,
+    ),
+  panelAction: (
+    agentId: string,
+    messageId: string,
+    body: { action: PanelAction; key: string; revision: number },
+  ) =>
+    request<{ item_id: string }>(
+      "POST",
+      base(agentId) +
+        "/machine/messages/" +
+        encodeURIComponent(messageId) +
+        "/panel-action",
+      body,
     ),
   answer: (agentId: string, messageId: string, choice: string) =>
     request<MachineMessageEntry>(

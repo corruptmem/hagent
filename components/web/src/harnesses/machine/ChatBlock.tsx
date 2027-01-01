@@ -14,6 +14,7 @@ import {
   type MachineTurn,
   type StopState,
 } from "../../api/machineChat";
+import { A2uiPanel } from "../../components/a2ui/A2uiPanel";
 import { CommandText, Markdown } from "../../components/Markdown";
 import { visible } from "../../components/plainText";
 import { Icon, StatusChip } from "../../components/ui";
@@ -75,6 +76,20 @@ export function ChatBlock({
               <>
                 <Addressees to={part.entry.to} />
                 <AgentMessage agentId={agentId} entry={part.entry} />
+                {part.entry.panel && part.entry.panel_sender ? (
+                  <A2uiPanel
+                    key={[
+                      agentId,
+                      part.entry.id,
+                      part.entry.panel.revision,
+                    ].join("/")}
+                    agentName={part.entry.panel_sender}
+                    agentId={agentId}
+                    messageId={part.entry.id}
+                    enabled={part.entry.panel_enabled === true}
+                    panel={part.entry.panel}
+                  />
+                ) : null}
               </>
             )}
             <NoticeLine
@@ -218,7 +233,7 @@ function AgentMessage({
         {files}
       </>
     );
-  if (criticalAllowed && entry.notify === "critical")
+  if (!entry.panel && criticalAllowed && entry.notify === "critical")
     return (
       <AgentCard kind="critical" pinned={entry.pin?.open ?? false}>
         <div className="agent-card-main">
@@ -251,7 +266,11 @@ function AgentMessage({
           ) : null}
         </p>
       ) : null}
-      <Markdown text={entry.text} />
+      {entry.panel ? (
+        <span className="chat-user-text">{visible(entry.text)}</span>
+      ) : (
+        <Markdown text={entry.text} />
+      )}
       {files}
       {entry.state === "draft" ? (
         <StatusChip tone="info">Writing</StatusChip>

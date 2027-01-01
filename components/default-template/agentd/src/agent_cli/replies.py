@@ -23,7 +23,7 @@ from agent_cli.terminal import Front
 
 # The kinds that the operator waits for. After a decision on a request, they
 # can wait for the work that needed it.
-REPLY_KINDS = frozenset({"message", "answer", "request_decision"})
+REPLY_KINDS = frozenset({"message", "answer", "panel_action", "request_decision"})
 # The limit of the channel for the text of an added item.
 MAX_ITEM_TEXT = 8_000
 
