@@ -5,7 +5,8 @@ It listens on a TCP port of the loopback, as an agent listens in its
 machine. The fake Incus forwards the ``bind=host`` port device to it.
 
 - ``POST /mcp``: a small MCP server over streamable HTTP (JSON answers):
-  ``initialize``, ``tools/call`` and ``resources/read``.
+  ``initialize``, ``tools/list``, ``tools/call`` and ``resources/read``. A page
+  can call the tool ``refresh``. The tool ``secret`` is only for a model.
 """
 
 from __future__ import annotations
@@ -54,7 +55,19 @@ def _app(fake: FakeAgent) -> web.Application:
             )
         if request.headers.get("Mcp-Session-Id") != "s1":
             return web.Response(status=400, text="no session")
-        if method == "tools/call":
+        if method == "tools/list":
+            result = {
+                "tools": [
+                    {
+                        "name": "graph",
+                        "inputSchema": {"type": "object"},
+                        "_meta": {"ui": {"resourceUri": VIEW_URI}},
+                    },
+                    {"name": "refresh", "_meta": {"ui": {"visibility": ["app"]}}},
+                    {"name": "secret", "_meta": {"ui": {"visibility": ["model"]}}},
+                ]
+            }
+        elif method == "tools/call":
             name = body["params"]["name"]
             result = {
                 "content": [{"type": "text", "text": f"called {name}"}],

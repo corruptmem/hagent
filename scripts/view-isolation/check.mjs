@@ -46,6 +46,8 @@ for (const [name, r] of Object.entries(results)) {
       probe === "messages received"
     ) {
       // Facts, not failures: the receiver must check event.source.
+    } else if (probe === "innerHTML still works") {
+      if (value !== "READ: ok") failures.push(`${name}: ${probe} gave ${value}`);
     } else if (probe === "window.open") {
       if (value !== "READ: null" && !value.startsWith("blocked"))
         failures.push(`${name}: window.open gave ${value}`);
@@ -54,7 +56,7 @@ for (const [name, r] of Object.entries(results)) {
     }
   }
 }
-if (hits.length) failures.push(`the UI API got requests: ${hits.join(", ")}`);
+if (hits.length) failures.push(`a view reached the UI API or the outside: ${hits.join(", ")}`);
 if (popups.length) failures.push(`popups opened: ${popups.join(", ")}`);
 console.log(JSON.stringify({ results, foreign, hits, popups }, null, 1));
 // Each view posts one forged request and one report to the UI. The

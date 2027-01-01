@@ -84,31 +84,50 @@ _ORIGIN = re.compile(r"https?://[A-Za-z0-9.\-\[\]:]{1,255}")
 # The policy of the proxy page and of each view. A view runs its own
 # scripts and styles (inline), and shows images from data URLs. It makes no
 # network request and frames nothing.
+# Browsers do not know the directive ``webrtc``, so ``GUARD`` removes WebRTC. A
+# ``srcdoc`` frame would give a view a new window with WebRTC, and ``frame-src``
+# does not stop such a frame. Trusted Types do: each text that a script turns into
+# HTML passes the policy of ``GUARD`` first.
 VIEW_CSP = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data: blob:; font-src data:; media-src data: blob:; "
-    "base-uri 'none'; form-action 'none'"
+    "base-uri 'none'; form-action 'none'; "
+    "require-trusted-types-for 'script'; trusted-types default"
 )
 
-# The proxy page. ``__UI_ORIGIN__`` and ``__VIEW_CSP__`` are JSON strings.
+# The first script of each view. The proxy page puts it before the HTML of the view.
+GUARD = """
+delete window.RTCPeerConnection;
+delete window.webkitRTCPeerConnection;
+window.trustedTypes?.createPolicy("default", {
+  createHTML: (text, _type, sink) => {
+    if (/srcdoc/i.test(text) || /srcdoc/i.test(sink)) throw new TypeError("no frames");
+    return text;
+  },
+});
+document.currentScript.remove();
+"""
+
+# The proxy page. ``__UI_ORIGIN__``, ``__VIEW_CSP__`` and ``__GUARD__`` are JSON
+# strings.
 PROXY_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>view</title>
-<style>html,body{margin:0;padding:0;background:transparent}
-iframe{border:0;width:100%;display:block}</style></head>
+<meta name="color-scheme" content="light dark">
+<style>html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
+iframe{border:0;width:100%;height:100%;display:block}</style></head>
 <body><script>
 "use strict";
 const UI = __UI_ORIGIN__;
 const CSP = __VIEW_CSP__;
+const GUARD = __GUARD__;
+window.trustedTypes?.createPolicy("default", { createHTML: (text) => text });
 let inner = null;
 function toUi(message) { window.parent.postMessage(message, UI); }
 function withPolicy(html) {
-  const meta = '<meta http-equiv="Content-Security-Policy" content="' +
-    CSP.replace(/"/g, "&quot;") + '">';
-  // Not <header>: a policy in the body has no effect.
-  const at = html.search(/<head(\\s[^>]*)?>/i);
-  if (at < 0) return meta + html;
-  const end = html.indexOf(">", at) + 1;
-  return html.slice(0, end) + meta + html.slice(end);
+  // Always first: a place that the HTML names can be inside a comment.
+  const first = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' +
+    CSP.replace(/"/g, "&quot;") + '"><script>' + GUARD + "</scr" + "ipt>";
+  return first + (/srcdoc/i.test(html) ? "<p>A view cannot have frames.</p>" : html);
 }
 window.addEventListener("message", (event) => {
   const data = event.data;
@@ -129,10 +148,8 @@ window.addEventListener("message", (event) => {
     return;
   }
   if (inner && event.source === inner.contentWindow) {
-    if (data.method === "ui/notifications/size-changed" && data.params) {
-      const h = Number(data.params.height);
-      if (h > 0 && h < 100000) inner.style.height = h + "px";
-    }
+    // These names belong to this page. A view that sends one would load again.
+    if (String(data.method).startsWith("ui/notifications/sandbox-")) return;
     toUi(data);
   }
 });
@@ -243,8 +260,10 @@ def valid_ui_origin(origin: str) -> bool:
 
 
 def proxy_page(ui_origin: str) -> str:
-    return PROXY_PAGE.replace("__UI_ORIGIN__", json.dumps(ui_origin)).replace(
-        "__VIEW_CSP__", json.dumps(VIEW_CSP)
+    return (
+        PROXY_PAGE.replace("__UI_ORIGIN__", json.dumps(ui_origin))
+        .replace("__VIEW_CSP__", json.dumps(VIEW_CSP))
+        .replace("__GUARD__", json.dumps(GUARD))
     )
 
 
@@ -256,6 +275,7 @@ def _headers(ui_origin: str) -> dict[str, str]:
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",
         "Cross-Origin-Resource-Policy": "same-origin",
+        "X-DNS-Prefetch-Control": "off",
     }
 
 

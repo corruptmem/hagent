@@ -1,11 +1,13 @@
 """The management API of the MCP Apps views of a machine agent
-(design-machine section 9, TASK-210.5).
+(design-machine section 9, TASK-210.5, TASK-317).
 
 - ``GET /api/agents/<id>/machine/view`` gives the address of the sandbox
   proxy page of the agent, with a token for the UI origin of the request.
-- ``POST /api/agents/<id>/machine/mcp`` sends one MCP request of a view
-  (``tools/call`` or ``resources/read``) to the ``mcp`` port of the agent.
-  The audit log records each request.
+- ``GET /api/agents/<id>/machine/messages/<message>/view`` gives the present
+  page of the view of a message, with its stored input and result.
+- ``POST /api/agents/<id>/machine/messages/<message>/view-call`` sends one MCP
+  request of this view (``tools/call`` or ``resources/read``) to the ``mcp``
+  port of the agent. The audit log records each request.
 
 The UI origin is the address that the browser uses for the UI: the ``Host`` of
 the request, and ``https`` when ``ingress.ui_origins`` says so (``ui_scheme``).
@@ -14,7 +16,7 @@ A reverse proxy must keep the ``Host`` header.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -23,19 +25,34 @@ from aiohttp import web
 from hagent_app.harness.kinds import MACHINE
 from hagent_app.http.errors import ApiError, json_response, read_json
 from hagent_app.ingress.origin import ui_scheme
-from hagent_app.machine.endpoint import EndpointBusyError, EndpointError
 from hagent_app.machine.origins import PROXY_PATH, OriginError, valid_ui_origin
+from hagent_app.machine.views import MAX_CALL, ViewError, Views
+from hagent_app.redact import dumps_clean
 from hagent_app.tools.audit import MACHINE_ORIGIN, AuditCall
 
 if TYPE_CHECKING:
-    from hagent_app.agents import AgentReader
-    from hagent_app.machine.endpoint import Endpoints
+    from hagent_app.agents import Agent, AgentReader
     from hagent_app.machine.origins import SandboxOrigins
     from hagent_app.tools.audit import AuditLog
 
 BASE = "/api/agents/{agent_id:[A-Za-z0-9_-]{1,64}}/machine"
-VIEW_METHODS = frozenset({"tools/call", "resources/read"})
-MAX_BODY = 1024 * 1024
+MESSAGE = f"{BASE}/messages/{{message_id:post-[0-9a-f]{{32}}}}"
+
+type ViewParts = tuple[AgentReader, SandboxOrigins, Views]
+
+# The HTTP status of each refusal. The others are 400.
+_STATUS = {
+    "not_found": 404,
+    "forbidden": 403,
+    "agent_off": 409,
+    "port_gone": 409,
+    "machine_off": 409,
+    "page_gone": 409,
+    "too_large": 413,
+    "rate_limited": 429,
+    "no_answer": 502,
+    "busy": 503,
+}
 
 
 class ViewRoutes:
@@ -44,31 +61,32 @@ class ViewRoutes:
 
     def __init__(
         self,
-        parts: Callable[[], tuple[AgentReader, SandboxOrigins, Endpoints] | None],
+        parts: Callable[[], ViewParts | None],
         audit: Callable[[], AuditLog | None],
+        secrets: Callable[[], Iterable[str]],
     ) -> None:
+        self._secrets = secrets
         self._parts = parts
         self._audit = audit
 
     def routes(self) -> list[web.RouteDef]:
         return [
             web.get(f"{BASE}/view", self._view),
-            web.post(f"{BASE}/mcp", self._mcp),
+            web.get(f"{MESSAGE}/view", self._open),
+            web.post(f"{MESSAGE}/view-call", self._call),
         ]
 
-    async def _agent(
-        self, request: web.Request
-    ) -> tuple[Any, SandboxOrigins, Endpoints]:
+    async def _agent(self, request: web.Request) -> tuple[Agent, SandboxOrigins, Views]:
         parts = self._parts()
         if parts is None:
             raise ApiError(
                 503, "harness_unavailable", "the machine harness does not run"
             )
-        reader, origins, endpoints = parts
+        reader, origins, views = parts
         agent = await reader.get(request.match_info["agent_id"])
         if agent is None or not MACHINE.owns(agent.definition):
             raise ApiError(404, "not_found", "no machine agent with this ID")
-        return agent, origins, endpoints
+        return agent, origins, views
 
     async def _view(self, request: web.Request) -> web.Response:
         agent, origins, _ = await self._agent(request)
@@ -90,48 +108,51 @@ class ViewRoutes:
             }
         )
 
-    async def _mcp(self, request: web.Request) -> web.Response:
-        agent, _, endpoints = await self._agent(request)
-        if request.content_length is not None and request.content_length > MAX_BODY:
+    def _json(self, data: Any) -> web.Response:
+        return json_response(text=dumps_clean(data, self._secrets()))
+
+    async def _open(self, request: web.Request) -> web.Response:
+        agent, _, views = await self._agent(request)
+        try:
+            page = await views.open(
+                agent.id, request.match_info["message_id"], enabled=agent.enabled
+            )
+        except ViewError as err:
+            raise _error(err) from err
+        return self._json(page)
+
+    async def _call(self, request: web.Request) -> web.Response:
+        agent, _, views = await self._agent(request)
+        if (request.content_length or 0) > MAX_CALL + 1024:
             raise ApiError(413, "too_large", "the request is too large")
         body = await read_json(request)
-        method, params = _request(body)
         audit = self._audit()
         if audit is None:
             raise ApiError(503, "audit_unavailable", "the audit log does not run")
+        method = body.get("method") if isinstance(body, dict) else None
+        known = method in {"tools/call", "resources/read"}
+        message_id = request.match_info["message_id"]
         call = AuditCall(
             agent.id,
             agent.version,
             None,
-            f"view.{method}",
+            f"view.{method if known else 'other'}",
             "view",
-            {"method": method, "params": params},
+            {"message_id": message_id, "request": body},
             MACHINE_ORIGIN,
         )
         row = await audit.begin(call)
         try:
-            result = await endpoints.mcp(agent.id, method, params)
-        except EndpointBusyError as err:
-            await audit.finish(row, "error", error=str(err))
-            raise ApiError(503, "machine_busy", str(err)) from err
-        except EndpointError as err:
-            await audit.finish(row, "error", error=str(err))
-            raise ApiError(502, "agent_error", str(err)) from err
+            result = await views.call(agent.id, message_id, body, enabled=agent.enabled)
+        except ViewError as err:
+            await audit.finish(row, "error", error=err.message)
+            raise _error(err) from err
         await audit.finish(row, "ok")
-        return json_response({"result": result})
+        return self._json({"result": result})
 
 
-def _request(body: Any) -> tuple[str, Mapping[str, Any]]:
-    if not isinstance(body, Mapping):
-        raise ApiError(400, "bad_request", "the body must be a JSON object")
-    method = body.get("method")
-    if method not in VIEW_METHODS:
-        methods = ", ".join(sorted(VIEW_METHODS))
-        raise ApiError(400, "bad_request", f"method must be one of: {methods}")
-    params = body.get("params") or {}
-    if not isinstance(params, Mapping):
-        raise ApiError(400, "bad_request", "params must be a JSON object")
-    return str(method), params
+def _error(err: ViewError) -> ApiError:
+    return ApiError(_STATUS.get(err.code, 400), err.code, err.message)
 
 
 def hostname(host: str) -> str:

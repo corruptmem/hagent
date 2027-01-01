@@ -205,11 +205,12 @@ TEXTS: Mapping[str, str] = {
     "GET /messages": "The chat. Query: after, limit.",
     "POST /messages": (
         "Post a message: {text, title, pin, notify, to, choices, expires_at,"
-        ' inbox, panel, in_reply_to, draft, interim, kind: "step", key}.'
+        ' inbox, panel, view, in_reply_to, draft, interim, kind: "step", key}.'
         " A second post with the same key gives the first message."
         " interim: true for a remark before more work, which is never unread."
         " The answer of a question comes in its inbox. to: the IDs of the people"
-        " who get the notice; all people can read the message."
+        " who get the notice; all people can read the message. view: {tool or uri,"
+        " input, height}: a page of your mcp port in the message (MCP Apps)."
     ),
     "GET /messages/<id>": "One message.",
     "PATCH /messages/<id>": (

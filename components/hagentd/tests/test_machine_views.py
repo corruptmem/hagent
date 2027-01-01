@@ -8,9 +8,9 @@ section 9).
   request and only the UI origin as a frame parent. It puts the view into
   an inner frame with ``sandbox="allow-scripts"`` and no
   ``allow-same-origin``.
-- The management API forwards ``tools/call`` and ``resources/read`` of a
-  view to the ``mcp`` port and records each request in the audit log.
-  It refuses every other method, and agents of other harnesses.
+- A message carries a view (TASK-317). The management API forwards
+  ``tools/call`` and ``resources/read`` of this view to the ``mcp`` port of the
+  agent of the message, and records each request in the audit log.
 - While the machine harness runs, the API refuses a foreign ``Origin``
   and a change with neither ``Origin`` nor ``X-Hagent-UI``.
 """
@@ -37,9 +37,10 @@ from hagent_app.ingress.origin import OriginGuard
 from hagent_app.machine.component import MachineComponent
 from hagent_app.machine.lifecycle import machine_name
 from hagent_app.machine.origins import Tokens
+from hagent_app.machine.views import CALLS_PER_MINUTE
 from hagent_app.tools.audit import AuditLog
 from helpers.fake_incus import FakeIncus, fake_incus, reserve_origin_ports, short_dir
-from helpers.fake_mcp import VIEW_HTML, FakeAgent, fake_mcp
+from helpers.fake_mcp import VIEW_HTML, VIEW_URI, FakeAgent, fake_mcp
 from helpers.no_machines import NO_MACHINES
 from helpers.router import make_router
 from helpers.tools import Harness, harness
@@ -98,10 +99,24 @@ class Env:
         assert response.status == 200, await response.text()
         return cast("dict[str, Any]", await response.json())
 
-    async def mcp(self, agent_id: str, body: Any) -> aiohttp.ClientResponse:
-        return await self.api.post(
-            f"/api/agents/{agent_id}/machine/mcp", json=body, headers={UI: "1"}
+    async def post(self, agent_id: str, view: Any) -> tuple[int, Any]:
+        body = {"text": "The heating", "view": view}
+        return await self.channel(agent_id, "POST", "/messages", body)
+
+    async def open(self, agent_id: str, message_id: str) -> tuple[int, Any]:
+        path = f"/api/agents/{agent_id}/machine/messages/{message_id}/view"
+        response = await self.api.get(path)
+        return response.status, await response.json()
+
+    async def ask(
+        self, agent_id: str, message_id: str, method: str, params: Any
+    ) -> tuple[int, Any]:
+        response = await self.api.post(
+            f"/api/agents/{agent_id}/machine/messages/{message_id}/view-call",
+            json={"method": method, "params": params},
+            headers={UI: "1"},
         )
+        return response.status, await response.json()
 
 
 @pytest.fixture
@@ -210,6 +225,9 @@ async def test_the_proxy_page_needs_a_token_of_its_agent(env: Env) -> None:
         ui_origin = f"http://{env.api.host}:{env.api.port}"
         assert f"frame-ancestors {ui_origin}" in headers["Content-Security-Policy"]
         assert "default-src 'none'" in headers["Content-Security-Policy"]
+        # Without these two, a view can open WebRTC to any address.
+        assert "trusted-types default" in headers["Content-Security-Policy"]
+        assert "delete window.RTCPeerConnection" in page
         assert headers["X-Content-Type-Options"] == "nosniff"
         assert headers["Referrer-Policy"] == "no-referrer"
         assert json.dumps(ui_origin) in page
@@ -229,32 +247,79 @@ async def test_the_proxy_page_needs_a_token_of_its_agent(env: Env) -> None:
 # ------------------------------------------------------------ view requests
 
 
-async def test_a_view_request_goes_to_the_mcp_port_with_an_audit_row(
-    env: Env,
-) -> None:
+async def test_a_view_reaches_only_the_server_of_its_agent(env: Env) -> None:
     agent = await env.machine_agent()
-    response = await env.mcp(
-        agent.id, {"method": "resources/read", "params": {"uri": "ui://x/view"}}
+    other = await env.machine_agent(mcp=False)
+    status, message = await env.post(
+        agent.id, {"tool": "graph", "input": {"hours": 24}, "height": 300}
     )
-    assert response.status == 200, await response.text()
-    contents = (await response.json())["result"]["contents"]
-    assert contents[0]["text"] == VIEW_HTML
-    response = await env.mcp(
-        agent.id,
-        {"method": "tools/call", "params": {"name": "refresh", "arguments": {}}},
-    )
-    assert response.status == 200
-    methods = [r["method"] for r in env.agent.mcp_requests]
-    assert methods[-2:] == ["resources/read", "tools/call"]
+    assert status == 201, message
+    ident = message["id"]
+    assert message["view"] == {
+        "port": "views",
+        "tool": "graph",
+        "uri": VIEW_URI,
+        "height": 300,
+    }
+    status, page = await env.open(agent.id, ident)
+    assert (status, page["html"], page["input"]) == (200, VIEW_HTML, {"hours": 24})
+    assert page["result"]["structuredContent"] == {"tool": "graph"}
+
+    call = {"name": "refresh", "arguments": {}, "_meta": {"x": 1}}
+    status, found = await env.ask(agent.id, ident, "tools/call", call)
+    assert (status, found["result"]["structuredContent"]) == (200, {"tool": "refresh"})
+    assert env.agent.mcp_requests[-1]["params"] == {"name": "refresh", "arguments": {}}
+
+    # A tool that is not for pages, another method, the message of another
+    # agent: nothing reaches a server.
+    before = len(env.agent.mcp_requests)
+    for who, method, params, refusal in (
+        (agent.id, "tools/call", {"name": "secret"}, 403),
+        (agent.id, "tools/list", {}, 400),
+        (other.id, "tools/call", call, 404),
+    ):
+        assert (await env.ask(who, ident, method, params))[0] == refusal
+    assert (await env.open(other.id, ident))[0] == 404
+    assert len(env.agent.mcp_requests) == before
     rows = await env.h.db.run(
         lambda c: c.execute(
-            "SELECT agent_id, tool, level, status, machine FROM tool_audit ORDER BY id"
+            "SELECT agent_id, tool, status, machine FROM tool_audit ORDER BY id"
         ).fetchall()
     )
     assert [tuple(r) for r in rows] == [
-        (agent.id, "view.resources/read", "view", "ok", 1),
-        (agent.id, "view.tools/call", "view", "ok", 1),
+        (agent.id, "view.tools/call", "ok", 1),
+        (agent.id, "view.tools/call", "error", 1),
+        (agent.id, "view.other", "error", 1),
+        (other.id, "view.tools/call", "error", 1),
     ]
+
+    # The app stops a page that calls without an end.
+    views = env.machine.views
+    assert views is not None
+    views._calls[agent.id].extend([views.now()] * CALLS_PER_MINUTE)
+    assert (await env.ask(agent.id, ident, "tools/call", call))[0] == 429
+
+
+async def test_a_message_keeps_its_text_when_its_view_is_gone(env: Env) -> None:
+    agent = await env.machine_agent()
+    # The agent hears of a fault at the post, and the chat gets no message.
+    for bad in ({"tool": "absent"}, {"tool": "refresh"}, {"uri": "https://x.test"}):
+        status, body = await env.post(agent.id, bad)
+        assert (status, body["error"]["code"]) == (400, "bad_request")
+    _, listing = await env.channel(agent.id, "GET", "/messages")
+    assert listing["messages"] == []
+
+    _, message = await env.post(agent.id, {"uri": VIEW_URI})
+    ident = message["id"]
+    size = await env.h.db.run(
+        lambda c: c.execute("SELECT bytes FROM message_sizes").fetchone()[0]
+    )
+    assert size > 1024
+    await env.channel(agent.id, "DELETE", "/ports/views")
+    status, body = await env.open(agent.id, ident)
+    assert (status, body["error"]["code"]) == (409, "port_gone")
+    _, found = await env.channel(agent.id, "GET", f"/messages/{ident}")
+    assert found["text"] == "The heating"
 
 
 # ------------------------------------------------------------ Origin check
@@ -263,7 +328,8 @@ async def test_a_view_request_goes_to_the_mcp_port_with_an_audit_row(
 async def test_the_api_refuses_a_sandbox_origin(env: Env) -> None:
     agent = await env.machine_agent()
     view = await env.view(agent.id)
-    path = f"/api/agents/{agent.id}/machine/mcp"
+    _, message = await env.post(agent.id, {"tool": "graph"})
+    path = f"/api/agents/{agent.id}/machine/messages/{message['id']}/view-call"
     body = {"method": "resources/read", "params": {"uri": "ui://x/view"}}
     # A page on the sandbox origin (or any other origin) gets 403, for a
     # read and for a change, with or without X-Hagent-UI.

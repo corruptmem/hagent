@@ -200,7 +200,8 @@ from hagent_app.machine.ui import MachineUi
 from hagent_app.machine.unknown import UnknownApi, UnknownMachines, agent_rows, deleted
 from hagent_app.machine.version_api import VersionApi
 from hagent_app.machine.versions import MachineVersions, pending_reverts
-from hagent_app.machine.view_routes import ViewRoutes
+from hagent_app.machine.view_routes import ViewParts, ViewRoutes
+from hagent_app.machine.views import Views
 from hagent_app.maintenance.gate import CODE, TEXT, MaintenanceError, RunGate
 from hagent_app.pins import store as pin_store
 from hagent_app.providers.meter import HOLD_CHECK_INTERVAL
@@ -308,6 +309,7 @@ class MachineComponent:
         self._skills = skills
         self._metadata: Metadata | None = None
         self.endpoints: Endpoints | None = None
+        self.views: Views | None = None
         self.inbox: Inbox | None = None
         self.messages: Messages | None = None
         self.options: Options | None = None
@@ -568,6 +570,7 @@ class MachineComponent:
         # The memory of the open requests of all agents together.
         total = Total(config.held_mib * 1024 * 1024)
         self.endpoints = Endpoints(ctx.db, machines.port_path, total)
+        self.views = Views(self.endpoints, lambda: self.messages)
         self.header = HeaderLinks(ctx.db, self._publish)
         self.ui = MachineUi(
             ctx.db,
@@ -588,6 +591,7 @@ class MachineComponent:
             people=lambda: self.people(),  # noqa: PLW0108
             grew=self._grew,
             secrets=self._known_secrets,
+            view=self.views.prepare,
         )
         await self.messages.forget_sends()
         self.options = Options(ctx.db, self._publish)
@@ -768,6 +772,7 @@ class MachineComponent:
             self.records = self.monitor = self.logs = self.egress = None
             self.resources = None
             self.endpoints = self.ui = self.origins = self.a2a = None
+            self.views = None
             self.header = None
             self.apis = None
             self.traces = None
@@ -900,6 +905,7 @@ class MachineComponent:
             *ViewRoutes(
                 self._view_parts,
                 lambda: None if self._tools is None else self._tools.audit,
+                self._known_secrets,
             ).routes(),
             *VersionApi(self._version_parts).routes(),
             *BrowseApi(self._browse_parts).routes(),
@@ -1081,10 +1087,10 @@ class MachineComponent:
         audit = None if self._tools is None else self._tools.audit
         return TerminalParts(self._reader, self._incus, self._running_machine, audit)
 
-    def _view_parts(self) -> tuple[AgentReader, SandboxOrigins, Endpoints] | None:
-        if self._reader is None or self.origins is None or self.endpoints is None:
+    def _view_parts(self) -> ViewParts | None:
+        if self._reader is None or self.origins is None or self.views is None:
             return None
-        return self._reader, self.origins, self.endpoints
+        return self._reader, self.origins, self.views
 
     # ------------------------------------------------- MachineRuntime
 

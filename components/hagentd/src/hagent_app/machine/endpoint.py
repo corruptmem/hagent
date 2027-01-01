@@ -92,9 +92,8 @@ class Endpoints:
     # -------------------------------------------------------------- MCP
 
     async def mcp(self, agent_id: str, method: str, params: Any) -> Any:
-        """Send one MCP request of a view (``tools/call``,
-        ``resources/read``) to the ``mcp`` port. Return the JSON-RPC
-        result. Raise ``EndpointBusyError`` or ``EndpointError``."""
+        """Send one MCP request of a view (``views.py``) to the ``mcp`` port.
+        Return the JSON-RPC result. Raise ``EndpointBusyError`` or ``EndpointError``."""
         target = await self.target(agent_id, "mcp")
         if target is None:
             msg = "the agent has no mcp port"
@@ -185,7 +184,8 @@ class Endpoints:
                 ) as response,
             ):
                 new_session = response.headers.get("Mcp-Session-Id") or session
-                if response.status == 404 and session:  # noqa: PLR2004
+                # A server that started again. Some versions of the SDK say 400.
+                if response.status in {400, 404} and session:
                     raise _SessionGoneError
                 if ident is None:
                     return None, new_session
