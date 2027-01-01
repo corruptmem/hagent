@@ -313,6 +313,7 @@ class StateCache:
         self._refresh_failures = 0
         self._refresh_task: asyncio.Task[None] | None = None
         self._states: dict[str, State] = {}
+        self._watchers: dict[asyncio.Event, set[str]] = {}
         self._held: list[Event] | None = None
         self._ready = asyncio.Event()
         self._sub: Subscription | None = None
@@ -492,6 +493,20 @@ class StateCache:
                 OUTAGE_BOUND.total_seconds() + 1, self._check_bound
             )
 
+    def watch(self, entities: set[str], wake: asyncio.Event) -> Callable[[], None]:
+        """Wake a reader after an update, a removal or a change of connection."""
+        self._watchers[wake] = entities
+
+        def remove() -> None:
+            self._watchers.pop(wake, None)
+
+        return remove
+
+    def _changed(self, entity: str | None = None) -> None:
+        for wake, entities in self._watchers.items():
+            if entity is None or entity in entities:
+                wake.set()
+
     def get(self, entity_id: str) -> State | None:
         """Return the state of one entity, or ``None``."""
         return self._states.get(entity_id)
@@ -549,6 +564,7 @@ class StateCache:
 
     async def _on_disconnect(self) -> None:
         self._synced = False
+        self._changed()
         self._outage_starts()
         await self._cancel_retry()
 
@@ -588,6 +604,7 @@ class StateCache:
             self._held = None
         self._synced = True
         self._ready.set()
+        self._changed()
         self._refresh_now.set()
         if self._client.connected:
             self._check_end()
@@ -638,6 +655,9 @@ class StateCache:
             self._held.append(event)
             return
         self._apply(event)
+        entity = (event.get("data") or {}).get("entity_id")
+        if isinstance(entity, str):
+            self._changed(entity)
 
     def _apply(self, event: Event) -> None:
         data = event.get("data") or {}

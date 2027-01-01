@@ -729,17 +729,20 @@ class HAGateway:
         named = name in READ_ALLOWLIST or name in scope.services.allow
         return scope.can_read and response_only and named
 
-    async def history(
+    async def history(  # noqa: PLR0913 - keep the audit source out of HA flags
         self,
         agent_id: str,
         start: str,
         end: str | None,
         entity_ids: list[str] | None,
         flags: Mapping[str, bool],
+        *,
+        panel: bool = False,
     ) -> Make:
         """The REST history: one list of states for each entity."""
         request = {"start": start, "end": end, "entity_ids": entity_ids}
-        async with self._reading(agent_id, "ha.get_history", request) as scoped:
+        tool = "panel.get_history" if panel else "ha.get_history"
+        async with self._reading(agent_id, tool, request) as scoped:
             read = scoped.scope.read
             if entity_ids is None:
                 ids = sorted(
@@ -781,7 +784,9 @@ class HAGateway:
 
         return make
 
-    async def statistics(self, agent_id: str, message: Mapping[str, Any]) -> Make:
+    async def statistics(
+        self, agent_id: str, message: Mapping[str, Any], *, panel: bool = False
+    ) -> Make:
         """HA long-term statistics of entities in the read scope: the
         answer of ``recorder/statistics_during_period``, one list of rows
         for each statistic ID.
@@ -789,6 +794,7 @@ class HAGateway:
         As the tool ``ha.get_statistics``, one ID outside the
         read scope refuses the whole call before HA gets a command.
         """
+        tool = "panel.get_statistics" if panel else "ha.get_statistics"
         extra = sorted(str(k) for k in message if k not in STATISTICS_KEYS)
         if extra:
             msg = f"the channel does not take {', '.join(extra)}"
@@ -820,12 +826,12 @@ class HAGateway:
         except ScopeDeniedError as err:
             if scoped.scope.can_read:
                 # A level refusal gets its audit row in _read.
-                await self._denied(scoped, "ha.get_statistics", command, err)
+                await self._denied(scoped, tool, command, err)
                 changing = err.code == REGISTRY_CHANGING
                 code = "ha_unavailable" if changing else "scope_denied"
                 raise HAFailure(code, err.message) from None
         check = partial(self._same_access, agent_id, ids)
-        async with self._reading(agent_id, "ha.get_statistics", command):
+        async with self._reading(agent_id, tool, command):
             try:
                 async with asyncio.timeout(STATISTICS_LIMIT):
                     raw = await self._pages(paging.statistics, command, check)

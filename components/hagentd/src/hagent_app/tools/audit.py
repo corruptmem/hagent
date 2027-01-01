@@ -14,7 +14,8 @@ hold ``code``: a call from the code of the removed code harness.
 The table stores the origin ``machine`` as the flag column ``machine``
 with the column ``origin`` NULL (migration 20261209072337). The CHECK of
 ``origin`` allows only ``code``, and a change of the CHECK rewrites the
-table. ``_stored`` and ``row_origin`` convert between the two forms.
+table. The machine gateway also reads for chat panels. Its two dedicated
+tool names distinguish these rows without a change to the table.
 
 ``trace_id`` and ``span_id`` hold the trace context of a call from the
 channel of a machine (``common/traces.py``). They only group the rows.
@@ -96,6 +97,8 @@ def _stored(origin: str | None) -> tuple[str | None, int]:
 
 def row_origin(row: sqlite3.Row) -> str | None:
     """The origin of a ``tool_audit`` row, ``machine`` included."""
+    if row["machine"] and row["tool"] in {"panel.get_history", "panel.get_statistics"}:
+        return "panel"
     return MACHINE_ORIGIN if row["machine"] else row["origin"]
 
 

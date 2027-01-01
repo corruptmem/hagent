@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from hagent_app.machine import panels
-from test_machine_chat import Env
+from hagent_app.agents.definition import AgentDefinition
+from hagent_app.machine import ha_api, panel_values, panels
+from hagent_app.tools.audit import AuditLog
+from helpers.fake_ha import Message
+from helpers.wait import wait_until
+from test_machine_chat import Env, chat_env
 from test_machine_chat import env as env  # noqa: PLC0414 - fixture
 from test_message_people import BOB
 from test_people import _chat_routes, _ui
@@ -199,3 +206,168 @@ async def test_panel_receipts_share_an_agent_limit_until_post_deletion(
         agent.id,
     )
     assert (await env.api.post(second, json=SEND)).status == 202
+
+
+LIVE = {"text": "Room temperature", "panel": {"format": 1, "a2ui": CASES["live"]}}
+SENSOR = "sensor.lounge_temp"
+READ = {"read": {"entities": [SENSOR]}}
+
+
+async def test_live_values_belong_to_the_chat_and_revision(env: Env) -> None:
+    owner = await env.machine_agent(tools__ha=READ)
+    other = await env.machine_agent(tools__ha=READ)
+    post = await env.post(owner.id, LIVE)
+    for agent, revision in ((other, 1), (owner, 2)):
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(
+                [{"message": post["id"], "revision": revision, "component": "now"}]
+            )
+            assert (await ws.receive_json())["values"] == [None]
+
+
+async def test_scope_loss_removes_state_and_cached_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ha_api, "HA_CALLS", 0)
+    async with chat_env(tmp_path, all_routes=True) as env:
+        agent = await env.machine_agent(tools__ha=READ)
+        post = await env.post(agent.id, LIVE)
+        ha = env.h.ha
+        await ha.set_state(
+            SENSOR, "20", {"friendly_name": "Room", "unit_of_measurement": "°C"}
+        )
+        await wait_until(
+            lambda: bool((s := env.h.states.get(SENSOR)) and s.state == "20")
+        )
+        command = "history/history_during_period"
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def changes(_ha: object, msg: Message) -> Message:
+            if started.is_set():
+                return {}
+            started.set()
+            await resume.wait()
+            start = datetime.fromisoformat(msg["start_time"]).timestamp()
+            readings = {1: "95", 2: "-1", 3: "unavailable"}
+            return {
+                SENSOR: [
+                    {"s": readings.get(i, "19"), "lu": start + i} for i in range(300)
+                ]
+            }
+
+        ha.handlers[command] = changes
+        refs = [
+            {"message": post["id"], "revision": 1, "component": c}
+            for c in ("now", "day")
+        ]
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(refs)
+            state, history = (await ws.receive_json())["values"]
+            assert state == {"name": "Room", "state": "20", "unit": "°C"}
+            assert history["loading"]
+            await wait_until(started.is_set)
+            async with env.api.ws_connect(
+                f"/api/agents/{agent.id}/machine/panel-values"
+            ) as second:
+                await second.send_json(refs[1:] * 7)
+                initial = (await second.receive_json())["values"]
+                assert initial[5]["loading"] and initial[6]["limit"]
+                resume.set()
+                frame = await ws.receive_json()
+                assert frame["refs"] == refs[1:]
+                points = frame["values"][0]["points"]
+                assert len(points) <= 192
+                assert [v for _, v in points][:5] == ["19", "95", "-1", None, "19"]
+                assert (await second.receive_json())["values"][0]["points"] == points
+            await ha.set_state(SENSOR, "21")
+            frame = await ws.receive_json()
+            assert frame["refs"] == refs[:1] and frame["values"][0]["state"] == "21"
+            data = json.loads(agent.definition.model_dump_json())
+            data["tools"]["ha"] = {}
+            await env.h.agents.update(
+                agent.id, AgentDefinition.from_json(json.dumps(data))
+            )
+            assert (await ws.receive_json())["values"] == [None, None]
+            before = len(ha.commands_of(command))
+            await ws.send_json(refs)
+            assert (await ws.receive_json())["values"] == [None, None]
+            assert len(ha.commands_of(command)) == before
+
+
+async def test_meter_history_leaves_missing_hours_empty(tmp_path: Path) -> None:
+    async with chat_env(tmp_path, all_routes=True) as env:
+        agent = await env.machine_agent(tools__ha=READ)
+        panel = deepcopy(CASES["live"])
+        panel["createSurface"]["components"][-1]["hours"] = 48
+        post = await env.post(
+            agent.id, {"text": "Meter", "panel": {"format": 1, "a2ui": panel}}
+        )
+        ha = env.h.ha
+        await ha.set_state(SENSOR, "20")
+        await wait_until(lambda: env.h.states.get(SENSOR) is not None)
+        hour = 3600000
+        start = (int(time.time() // 3600) - 24) * hour
+        ha.handlers["recorder/statistics_during_period"] = lambda _ha, _msg: {
+            SENSOR: [
+                {"start": start, "state": 10},
+                {"start": start + 3 * hour, "state": 20},
+            ]
+        }
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(
+                [{"message": post["id"], "revision": 1, "component": "day"}]
+            )
+            assert (await ws.receive_json())["values"][0]["loading"]
+            graph = (await ws.receive_json())["values"][0]
+            assert graph["measure"] == "state"
+            assert graph["points"] == [
+                [start, 10],
+                [start + hour, None],
+                [start + 3 * hour, 20],
+            ]
+            assert (await AuditLog(env.h.db).entries(agent.id))[0].origin == "panel"
+
+
+async def test_busy_graph_keeps_its_five_second_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tick = asyncio.Event()
+    now = 100
+
+    def clock() -> float:
+        tick.set()
+        return now
+
+    monkeypatch.setattr(panel_values, "monotonic", clock)
+    async with chat_env(tmp_path, all_routes=True) as env:
+        agent = await env.machine_agent(tools__ha=READ)
+        post = await env.post(agent.id, LIVE)
+        ha = env.h.ha
+        await ha.set_state(SENSOR, "20")
+        await wait_until(lambda: env.h.states.get(SENSOR) is not None)
+        ha.handlers["history/history_during_period"] = lambda _ha, _msg: {
+            SENSOR: [{"s": "20", "lu": time.time() - 60}]
+        }
+        async with env.api.ws_connect(
+            f"/api/agents/{agent.id}/machine/panel-values"
+        ) as ws:
+            await ws.send_json(
+                [{"message": post["id"], "revision": 1, "component": "day"}]
+            )
+            assert (await ws.receive_json())["values"][0]["loading"]
+            assert (await ws.receive_json())["values"][0]["points"]
+            for now in range(101, 111):
+                tick.clear()
+                await ha.set_state(SENSOR, str(now))
+                await wait_until(tick.is_set)
+            # End with a real frame so a missing heartbeat fails without a wait.
+            await ha.remove_state(SENSOR)
+            assert await ws.receive_str() == ""
+            assert await ws.receive_str() == ""
+            assert (await ws.receive_json())["values"] == [None]

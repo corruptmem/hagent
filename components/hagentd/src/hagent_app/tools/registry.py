@@ -655,6 +655,7 @@ class HARegistry:
         self._linked = False
         # The number of the view (module text).
         self.version = 0
+        self._watchers: set[asyncio.Event] = set()
         # The changes that the last load does not show for certain.
         self._changes = _Changes()
         # The changes since the start of the running load. After the load,
@@ -811,9 +812,16 @@ class HARegistry:
         self._during.whole = True
         self._new_view()
 
+    def watch(self, wake: asyncio.Event) -> Callable[[], None]:
+        """Wake a read stream also when an entry first comes in doubt."""
+        self._watchers.add(wake)
+        return lambda: self._watchers.discard(wake)
+
     def _new_view(self) -> None:
         self._view = None
         self.version += 1
+        for wake in self._watchers:
+            wake.set()
 
     def _on_lost(self) -> None:
         """The connection is lost. The client calls this at once, and

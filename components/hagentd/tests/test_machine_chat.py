@@ -218,7 +218,9 @@ async def chat_env(  # noqa: PLR0915 - one start for each part
         router = make_router()
         router.agent_events = h.agents._events
         tools = ToolsComponent() if all_routes else None
-        machine = MachineComponent(router.harnesses, tools=tools)
+        machine = MachineComponent(
+            router.harnesses, tools=tools, events=h.agents._events
+        )
         if tools is not None:
             # The routes of the config files need a link to HA (TASK-300).
             tools.files = machine.files_link = FakeConfigFiles()
