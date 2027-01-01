@@ -2,8 +2,8 @@
 
 A model call has no memory: each request holds the whole history. So the calls
 alone give the chat. A request that continues the known history appends to it. A
-request that does not (a compaction, a stopped turn, new instructions) starts a
-fork: a new chat with a link to the one before it. A request with nothing in common
+request that does not (an edit of the context, a stopped turn, new instructions) starts
+a fork: a new chat with a link to the one before it. A request with nothing in common
 with the earlier ones, for example the quick check of a room, has no link.
 
 Calls can run at the same time. Then each one has its own fork, because the answer of
