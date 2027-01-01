@@ -42,6 +42,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Protocol
+from weakref import WeakValueDictionary
 
 from hagent_app import json_text
 from hagent_app.common.inboxes import DEFAULT_INBOX
@@ -678,6 +679,10 @@ class Messages:
         self._db = db
         # The check of the view of a post (``Views.prepare``).
         self._check_view = view
+        # One post of a view at a time for each agent and key.
+        self._view_posts: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._inbox = inbox
         self._pins = pins
         self._publish = publish
@@ -781,7 +786,7 @@ class Messages:
         """``POST /messages``."""
         return (await self.post_once(agent_id, body, traceparent))[0]
 
-    async def post_once(  # noqa: PLR0915 - the checks of section 5.7.2
+    async def post_once(
         self, agent_id: str, body: Any, traceparent: str | None
     ) -> tuple[dict[str, Any], bool]:
         """``POST /messages``: the message, and false when an earlier post with the
@@ -789,6 +794,31 @@ class Messages:
         if not isinstance(body, dict):
             msg = "the body must be a JSON object"
             raise _bad(msg)
+        key = _message_key(body, text=body.get("kind", "text") == "text")
+        if key is None or "view" not in body:
+            return await self._post(agent_id, body, traceparent, key)
+        # A retry must not need the server of the agent, and must not call its
+        # tool again. So the key comes before the check of the view.
+        lock = self._view_posts.setdefault((agent_id, key), asyncio.Lock())
+        async with lock:
+            known = await self._db.run(
+                lambda c: (
+                    None
+                    if (row := _with_key(c, agent_id, key)) is None
+                    else message_json(c, row)
+                )
+            )
+            if known is not None:
+                return self._with_live(agent_id, known), False
+            return await self._post(agent_id, body, traceparent, key)
+
+    async def _post(  # noqa: PLR0915 - the checks of section 5.7.2
+        self,
+        agent_id: str,
+        body: Mapping[str, Any],
+        traceparent: str | None,
+        key: str | None,
+    ) -> tuple[dict[str, Any], bool]:
         now_dt = self.now()
         now = iso(now_dt)
         kind = body.get("kind", "text")
@@ -826,7 +856,6 @@ class Messages:
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
         started = body.get("started_by")
-        key = _message_key(body, text=kind == "text")
         ident = pin_store.new_id()
 
         def run(
@@ -941,6 +970,9 @@ class Messages:
             raise _bad(msg)
         # Before the gate: the server of the agent can be slow.
         final = body.get("final") is True and body.get("interim") is not True
+        if "view" in body:
+            # A retry of a stored PATCH must not call the tool of the agent.
+            await self._db.run(lambda c: _draft_row(c, agent_id, ident))
         view = await self._view(agent_id, body, allowed=final)
         async with self.live.gate(agent_id):
             if body.get("live") is not None:
@@ -965,7 +997,6 @@ class Messages:
     ) -> tuple[dict[str, Any], _Notice | None]:
         """Write a change of a draft. The caller holds the gate."""
         trace = parse_traceparent(traceparent)
-        row_id = parse_post(ident)
         append, whole = body.get("append"), body.get("text")
         if (append is None) == (whole is None):
             msg = "send append or text"
@@ -992,12 +1023,8 @@ class Messages:
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
             with transaction(conn):
-                row = None if row_id is None else _row(conn, agent_id, row_id)
-                if row is None or row_id is None:
-                    raise MessageError("not_found", f"no message {ident!r}")
-                if row["state"] != "draft":
-                    msg = f"the message {ident} is {row['state']}, not a draft"
-                    raise MessageError("conflict", msg)
+                row = _draft_row(conn, agent_id, ident)
+                row_id = row["id"]
                 before = row["text"] if live is None else live.text
                 text = before + piece if append is not None else piece
                 if len(text) > MAX_TEXT:
@@ -1884,6 +1911,17 @@ def _message_key(body: Mapping[str, Any], *, text: bool) -> str | None:
         msg = "only a text message takes a key"
         raise _bad(msg)
     return key
+
+
+def _draft_row(conn: sqlite3.Connection, agent_id: str, ident: str) -> sqlite3.Row:
+    row_id = parse_post(ident)
+    row = None if row_id is None else _row(conn, agent_id, row_id)
+    if row is None:
+        raise MessageError("not_found", f"no message {ident!r}")
+    if row["state"] != "draft":
+        msg = f"the message {ident} is {row['state']}, not a draft"
+        raise MessageError("conflict", msg)
+    return row
 
 
 def _with_key(

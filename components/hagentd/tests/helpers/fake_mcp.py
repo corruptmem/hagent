@@ -33,6 +33,8 @@ class FakeAgent:
     port: int = 0
     mcp_requests: list[dict[str, Any]] = field(default_factory=list)
     view_csp: dict[str, Any] | None = None
+    # The answer to ``tools/list`` in place of the good one.
+    tools: Any = None
 
 
 def _app(fake: FakeAgent) -> web.Application:
@@ -67,6 +69,8 @@ def _app(fake: FakeAgent) -> web.Application:
                     {"name": "secret", "_meta": {"ui": {"visibility": ["model"]}}},
                 ]
             }
+            if fake.tools is not None:
+                result = {"tools": fake.tools}
         elif method == "tools/call":
             name = body["params"]["name"]
             result = {

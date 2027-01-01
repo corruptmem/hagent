@@ -309,13 +309,31 @@ async def test_a_message_keeps_its_text_when_its_view_is_gone(env: Env) -> None:
     _, listing = await env.channel(agent.id, "GET", "/messages")
     assert listing["messages"] == []
 
-    _, message = await env.post(agent.id, {"uri": VIEW_URI})
+    env.agent.tools = 1
+    status, body = await env.post(agent.id, {"tool": "graph"})
+    assert (status, body["error"]["code"]) == (400, "bad_request")
+    env.agent.tools = None
+
+    # Two posts with one key at the same time: one call of the tool, one message.
+    once = {"text": "The heating", "view": {"tool": "graph"}, "key": "k1"}
+    env.agent.mcp_requests.clear()
+    answers = await asyncio.gather(
+        *(env.channel(agent.id, "POST", "/messages", once) for _ in range(2))
+    )
+    assert sorted(status for status, _ in answers) == [200, 201]
+    message = answers[0][1]
     ident = message["id"]
+    assert answers[1][1]["id"] == ident
+    methods = [r["method"] for r in env.agent.mcp_requests]
+    assert methods.count("tools/call") == 1
     size = await env.h.db.run(
         lambda c: c.execute("SELECT bytes FROM message_sizes").fetchone()[0]
     )
     assert size > 1024
     await env.channel(agent.id, "DELETE", "/ports/views")
+    # A retry needs no server.
+    status, again = await env.channel(agent.id, "POST", "/messages", once)
+    assert (status, again["id"]) == (200, ident)
     status, body = await env.open(agent.id, ident)
     assert (status, body["error"]["code"]) == (409, "port_gone")
     _, found = await env.channel(agent.id, "GET", f"/messages/{ident}")

@@ -234,7 +234,9 @@ class Views:
                 return []
             raise
         tools = listed.get("tools") if isinstance(listed, dict) else None
-        return [t for t in tools or [] if isinstance(t, dict)]
+        if not isinstance(tools, list):
+            raise ViewError("no_answer", "tools/list of the server gave no list tools")
+        return [t for t in tools if isinstance(t, dict)]
 
     async def _ask(self, agent_id: str, method: str, params: Object) -> Any:
         try:
