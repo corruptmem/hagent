@@ -133,6 +133,9 @@ from hagent_app.storage import Database, transaction
 
 _LOG = logging.getLogger(__name__)
 
+# The error in the record of a call that worked and gave no usage.
+NO_USAGE = "the provider did not report usage"
+
 # The time that a refusal of a daily budget (``budget_holds.held_at``)
 # counts (TASK-164). So a hold from an older, higher estimate cannot hold an
 # agent for the rest of the day.
@@ -839,7 +842,7 @@ class Meter:
                 await self._finish(call, error=error, request_id=request_id)
             raise
         if call.usage is None:
-            await self._finish(call, error="the provider did not report usage")
+            await self._finish(call, error=NO_USAGE)
         else:
             await self._finish(call, error=None)
 

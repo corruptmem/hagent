@@ -12,6 +12,7 @@ import type {
   MachineTurnRow,
   HarnessRequest,
   HaScopeRequest,
+  HeaderLink,
 } from "../../src/api/machineChat";
 import type {
   MachineTrace,
@@ -381,7 +382,11 @@ const ENTRIES: NoCursor<MachineEntry>[] = [
   }),
   operator(7, MINUTE, "Tell me when it is above 1.0 bar.", {
     ...MARKUP,
-    item_state: "leased",
+    // `?fault=hold-queued`: the agent did not take it yet.
+    item_state:
+      new URLSearchParams(location.search).get("fault") === "hold-queued"
+        ? "queued"
+        : "leased",
   }),
 ];
 
@@ -535,12 +540,57 @@ const OPTIONS: MachineOption[] = [
   { key: "plan", type: "toggle", label: "Plan only", default: false },
 ];
 
+/** `?fault=links`: the agent has three links in the header of its page.
+ * `?fault=links-many`: it has the most links, and a long name (TASK-307). */
+function headerLinks(): HeaderLink[] {
+  const fault = new URLSearchParams(location.search).get("fault");
+  const page = (key: string, label: string, icon: string): HeaderLink => ({
+    key,
+    label,
+    icon,
+    port: key,
+    path: "/",
+    url: `https://${key}.example.org/`,
+    host: null,
+    state: "active",
+  });
+  const few = [
+    page("graph", "Pressure", "chart"),
+    {
+      ...page("weather", "Weather for the week", "map"),
+      port: null,
+      path: null,
+      host: "weather.example.org",
+    },
+    {
+      ...page("old", "Old page", "book"),
+      path: null,
+      url: null,
+      state: "off" as const,
+    },
+  ];
+  if (fault === "links") return few;
+  if (fault !== "links-many") return [];
+  return [
+    ...few,
+    page("cameras", "Cameras", "camera"),
+    page("plan", "Plan of the week", "calendar"),
+    page("lists", "Lists", "list"),
+  ];
+}
+
+const HOLDS = ["budget", "model", "lost"] as const;
+
 /** `?fault=named-inboxes`: the agent has more than one inbox (TASK-266.3).
  * `?fault=inbox`: the agent does not read its inbox (TASK-210.33).
  * `?fault=start`: the agent does not start (TASK-293.19).
- * `?fault=limits`: the kernel stopped programs (TASK-301). */
+ * `?fault=limits`: the kernel stopped programs (TASK-301).
+ * `?fault=hold-budget`, `hold-model` and `hold-lost`: what the agent does with its
+ * message (TASK-307). */
 function problems(): MachineProblems {
   const fault = new URLSearchParams(location.search).get("fault");
+  const hold = HOLDS.find((name) => fault === `hold-${name}`);
+  if (hold) return { problems: [], waiting: 1, hold, last_read: ago(20_000) };
   if (fault === "named-inboxes")
     return {
       problems: [
@@ -589,7 +639,12 @@ function problems(): MachineProblems {
   if (fault === "limits")
     return { problems: [killProblem], waiting: 0, last_read: ago(20_000) };
   if (fault !== "inbox")
-    return { problems: [], waiting: 1, last_read: ago(20_000) };
+    return {
+      problems: [],
+      waiting: 1,
+      hold: "working",
+      last_read: ago(20_000),
+    };
   const since = ago(26 * MINUTE);
   return {
     problems: [
@@ -1256,6 +1311,8 @@ export function machineAnswer(
       };
     case "options":
       return { options: OPTIONS, version: 1 };
+    case "header-links":
+      return { links: headerLinks() };
     case "problems":
       return problems();
     case "inbox": {

@@ -39,6 +39,10 @@ async function findSkills(page, text) {
 
 /** [name, path, before] of each screen. A function path reads IDs in the
  * page. `before` (optional) acts on the page before the screenshot. */
+/** The links of the agent in the top bar (TASK-307). */
+const linksReady = (page) =>
+  page.locator(":is(.agent-links, .agent-links-menu)").waitFor();
+
 const SCREENS = [
   ["agents", "agents"],
   [
@@ -477,6 +481,45 @@ const SCREENS = [
   ["machine-inboxes-named", `agents/${MACHINE}/chat?fault=named-inboxes`],
   ["machine-automations", `agents/${MACHINE}/chat?fault=automations`],
   ["machine-limits", `agents/${MACHINE}/chat?fault=limits`],
+  ...["working", "queued", "budget", "model", "lost"].map((name) => [
+    `machine-hold-${name}`,
+    `agents/${MACHINE}/chat?fault=hold-${name}`,
+    (page) => page.locator(".machine-activity").waitFor(),
+  ]),
+  [
+    "machine-hold-stopping",
+    `agents/${MACHINE}/chat?latency=3000`,
+    async (page) => {
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      await stop.waitFor();
+      // A new button takes no press (`SettledButton`).
+      await page.waitForTimeout(700);
+      await stop.click();
+      await page.getByRole("button", { name: "Stopping" }).waitFor();
+    },
+  ],
+  ["machine-links", `agents/${MACHINE}/chat?fault=links`, linksReady],
+  ["machine-links-many", `agents/${MACHINE}/chat?fault=links-many`, linksReady],
+  [
+    "machine-links-open",
+    `agents/${MACHINE}/chat?fault=links-many`,
+    (page) => page.getByRole("button", { name: /^Links of the agent/ }).click(),
+  ],
+  [
+    "machine-hold-details",
+    `agents/${MACHINE}/chat`,
+    // The time and the cost of a turn show on hover, and after a tap.
+    async (page) => {
+      const turn = page.locator(".machine-row:has(> .machine-turn)").last();
+      await turn.hover();
+      await turn.click({ position: { x: 2, y: 2 } });
+    },
+  ],
+  [
+    "machine-hold-text",
+    `agents/${MACHINE}/chat`,
+    (page) => page.getByLabel("Message", { exact: true }).fill("And the hall?"),
+  ],
   [
     "machine-panel-inbox-named",
     `agents/${MACHINE}/chat?view=inbox&fault=named-inboxes`,

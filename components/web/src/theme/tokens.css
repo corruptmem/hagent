@@ -36,6 +36,11 @@
   --hg-color-primary-tint-strong: rgba(91, 91, 214, 0.18);
   --hg-color-hover: rgba(24, 24, 27, 0.045);
 
+  /* The stop of a turn, at the place of Send (TASK-307). */
+  --hg-color-stop: #d9580d;
+  --hg-color-stop-hover: #bf4a06;
+  --hg-color-on-stop: #ffffff;
+
   /* Colour: status. `text` is for text and icons, `tint` a background. */
   --hg-color-error: #dc3545;
   --hg-color-error-text: #b42332;
@@ -150,6 +155,10 @@
   --hg-color-primary-tint: rgba(130, 130, 238, 0.16);
   --hg-color-primary-tint-strong: rgba(130, 130, 238, 0.2);
   --hg-color-hover: rgba(255, 255, 255, 0.07);
+
+  --hg-color-stop: #f08c3c;
+  --hg-color-stop-hover: #e67e2c;
+  --hg-color-on-stop: #1c1c21;
 
   --hg-color-error: #eb6263;
   --hg-color-error-text: #f8a5a5;

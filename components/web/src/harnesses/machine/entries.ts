@@ -3,6 +3,7 @@ import {
   machineChatApi,
   machineChatKeys,
   type MachineEntry,
+  type MachineHold,
   type MachineMessageEntry,
   type MachineRequestEntry,
   type MachineStepEntry,
@@ -162,24 +163,31 @@ function isNamed({ inbox }: { inbox?: string | null }): boolean {
   return Boolean(inbox) && inbox !== "default";
 }
 
+/** The inbox item of a turn, and the time at which the item came. */
+export interface RunningItem {
+  id: string;
+  since: string;
+}
+
 /**
  * The inbox item of the turn that runs now, for the stop of the operator
  * (TASK-293.1). The agent holds more items than the one that it works on, so the
  * newest message can be one that waits. A step or a draft shows the turn that runs.
  * Before the first one, it is the oldest message that the agent has.
  */
-export function runningItem(entries: MachineEntry[]): string | null {
-  let oldest: string | null = null;
+export function runningItem(entries: MachineEntry[]): RunningItem | null {
+  let oldest: RunningItem | null = null;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
     if (!entry || entry.type === "divider") continue;
     if (entry.type === "message" && entry.role !== "agent") {
-      if (entry.item_state === "leased" && !isNamed(entry)) oldest = entry.id;
+      if (entry.item_state === "leased" && !isNamed(entry))
+        oldest = { id: entry.id, since: entry.created_at };
       continue;
     }
     const turn = entry.turn;
     if (turn?.item_id && turn.started_at && !turn.ended_at && !isNamed(turn))
-      return turn.item_id;
+      return { id: turn.item_id, since: turn.started_at };
   }
   return oldest;
 }
@@ -215,4 +223,30 @@ export function activityOf(
       : null;
   }
   return null;
+}
+
+/** What the chat says about the agent. */
+export type Progress = "waiting" | MachineHold;
+
+/**
+ * What the agent does now, and since when (TASK-307). The entries say that the agent
+ * has an item, also after a crash. `hold` is what the app knows about it: the
+ * agent works, waits for its budget or a model, or does not respond.
+ */
+export function progressOf(
+  entries: MachineEntry[],
+  hold: MachineHold | null,
+): { state: Progress | null; since: string | null } {
+  const running = runningItem(entries);
+  if (running && hold && hold !== "working")
+    return { state: hold, since: running.since };
+  const state = activityOf(entries);
+  if (state !== "waiting") return { state, since: running?.since ?? null };
+  const sent = entries.findLast(
+    (e) => e.type === "message" && e.role !== "agent" && !isNamed(e),
+  );
+  return {
+    state,
+    since: sent?.type === "message" ? sent.created_at : null,
+  };
 }

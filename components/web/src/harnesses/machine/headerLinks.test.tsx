@@ -124,10 +124,12 @@ describe("the links of the agent in the header", () => {
     app([PAGE, link({ label: "<b>Hi</b>" }), GONE]);
     renderApp(`/agents/${AGENT_ID}/chat`);
     const group = await screen.findByRole("group", {
-      name: "Links of this agent",
+      name: "Links of the agent",
     });
-    expect(group).toHaveTextContent("By the agent");
-    const page = within(group).getByRole("link", { name: "Graph" });
+    // The name of each link says that it is no control of hagent.
+    const page = within(group).getByRole("link", {
+      name: "Link of the agent: Graph",
+    });
     expect(page).toHaveAttribute("href", PAGE.url);
     expect(page).toHaveAttribute("target", "_blank");
     expect(page).toHaveAttribute("rel", "noopener noreferrer");
@@ -135,7 +137,9 @@ describe("the links of the agent in the header", () => {
     expect(within(group).getAllByRole("link")).toHaveLength(1);
     expect(group.querySelector("b")).toBeNull();
     await userEvent.click(
-      within(group).getByRole("button", { name: "<b>Hi</b>" }),
+      within(group).getByRole("button", {
+        name: "Link of the agent: <b>Hi</b>",
+      }),
     );
     const row = screen.getByRole("menuitem");
     expect(row).toHaveTextContent("Opens example.com");
@@ -147,7 +151,9 @@ describe("the links of the agent in the header", () => {
     expect(screen.queryByRole("menuitem")).toBeNull();
     // The page is gone: it says so and opens nothing.
     await userEvent.click(
-      within(group).getByRole("button", { name: "Old page" }),
+      within(group).getByRole("button", {
+        name: "Link of the agent: Old page",
+      }),
     );
     const off = screen.getByRole("menuitem");
     expect(off).toHaveAttribute("aria-disabled", "true");
@@ -160,7 +166,7 @@ describe("the links of the agent in the header", () => {
     app([link({ url: "https://example.com:99999/" })]);
     renderApp(`/agents/${AGENT_ID}/chat`);
     await userEvent.click(
-      await screen.findByRole("button", { name: /Links of this agent/ }),
+      await screen.findByRole("button", { name: /Links of the agent/ }),
     );
     expect(screen.getByRole("menuitem")).toHaveTextContent(
       "Off: this address is not valid",

@@ -72,6 +72,9 @@ export interface HarnessUi {
   /** The import of a part of the top bar, left of the status pill, on the
    * screens of an agent (TASK-210.22). */
   topBar?: ScreenLoader;
+  /** The import of a part of the top bar beside the menu of the agent, for
+   * what belongs to the agent and not to hagent (TASK-307). */
+  agentBar?: ScreenLoader;
   /** The import of a card of the report panel (TASK-210.9). */
   report?: ScreenLoader;
   /** The chat panels (`?view=`) that show the versions and the report
@@ -87,6 +90,7 @@ interface Entry {
   newAgent: LazyExoticComponent<ComponentType<NewAgentProps>> | undefined;
   chatView: LazyExoticComponent<ComponentType<ChatViewProps>> | undefined;
   topBar: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
+  agentBar: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
   report: LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined;
   health: LazyExoticComponent<ComponentType> | undefined;
 }
@@ -99,6 +103,7 @@ export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
   const load = ui.newAgent;
   const chat = ui.chatView;
   const bar = ui.topBar;
+  const agentBar = ui.agentBar;
   const report = ui.report;
   const health = ui.health;
   entries.set(kind, {
@@ -106,6 +111,7 @@ export function registerHarnessUi(kind: AgentKind, ui: HarnessUi): void {
     newAgent: load ? lazy(reloadOnChunkError(load)) : undefined,
     chatView: chat ? lazy(reloadOnChunkError(chat)) : undefined,
     topBar: bar ? lazy(reloadOnChunkError(bar)) : undefined,
+    agentBar: agentBar ? lazy(reloadOnChunkError(agentBar)) : undefined,
     report: report ? lazy(reloadOnChunkError(report)) : undefined,
     health: health ? lazy(reloadOnChunkError(health)) : undefined,
   });
@@ -135,11 +141,12 @@ export function chatViewOf(
   return kind === undefined ? undefined : entries.get(kind)?.chatView;
 }
 
-/** The top bar part of the harness of `kind`, or undefined. */
+/** A top bar part of the harness of `kind`, or undefined. */
 export function topBarPart(
   kind: AgentKind | undefined,
+  place: "topBar" | "agentBar",
 ): LazyExoticComponent<ComponentType<HarnessScreenProps>> | undefined {
-  return kind === undefined ? undefined : entries.get(kind)?.topBar;
+  return kind === undefined ? undefined : entries.get(kind)?.[place];
 }
 
 /** The chat panels of the versions and the report of `kind`, or

@@ -34,7 +34,8 @@ import {
 
 /**
  * The page frame (TASK-161): one top bar and the page. The bar holds the
- * logo, the agent drop-down, the part of the harness, the status pill (TASK-231.1) and the settings gear. There is no sidebar.
+ * logo, the agent drop-down, the links of the agent, the part of the harness,
+ * the status pill (TASK-231.1) and the settings gear. There is no sidebar.
  * A page that is not an agent page shows only the logo at the left
  * (TASK-231.10).
  * The pill also shows the state of the change-event socket: Connecting or
@@ -71,9 +72,10 @@ function TopBar() {
           <Logo />
         </Link>
         {agentId ? <AgentMenu agentId={agentId} /> : null}
+        {agentId ? <HarnessPart agentId={agentId} place="agentBar" /> : null}
       </div>
       <div className="topbar-end">
-        {agentId ? <HarnessPart agentId={agentId} /> : null}
+        {agentId ? <HarnessPart agentId={agentId} place="topBar" /> : null}
         <StatusPill />
         <Link
           to="/settings"
@@ -88,10 +90,16 @@ function TopBar() {
   );
 }
 
-/** The part of the harness of the agent in the top bar (TASK-210.22). */
-function HarnessPart({ agentId }: { agentId: string }) {
+/** A part of the harness of the agent in the top bar (TASK-210.22). */
+function HarnessPart({
+  agentId,
+  place,
+}: {
+  agentId: string;
+  place: "topBar" | "agentBar";
+}) {
   const { harness } = useAgentHarness(agentId);
-  const part = topBarPart(harness?.kind);
+  const part = topBarPart(harness?.kind, place);
   return part ? (
     <Suspense fallback={null}>
       {createElement(part, { key: agentId, agentId })}
