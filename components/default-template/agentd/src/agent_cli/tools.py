@@ -334,6 +334,11 @@ def end_silently(ctx: RunContext[Turn]) -> None:
         turn.reminded = True
         raise ModelRetry(_reminder(turn))
     if turn.reply:
+        # The chat shows the earlier texts as remarks. One reminder is enough: the
+        # item then gets the short standard answer.
+        if turn.reminded and turn.answer and turn.answer.begun:
+            return
+        turn.reminded = True
         msg = "The operator waits for an answer. End the turn with a text."
         raise ModelRetry(msg)
 
@@ -452,10 +457,26 @@ class EmptyEnd(AbstractCapability[Turn]):
 
 @dataclass
 class Steps(AbstractCapability[Turn]):
-    """Hold back a post when the room has newer messages (``Turn.late``). Post a step
+    """Hold back a post when the room has newer messages (``Turn.late``). Post the text
+    before a tool call as a message of its own (``Answer.split``). Post a step
     before each other tool call (after it for a skill), and give a command the trace of
     its call. The hooks run inside the span of the tool call, so the step links to this
     span."""
+
+    async def after_model_request(
+        self,
+        ctx: RunContext[Turn],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        turn = ctx.deps
+        ends = {t.name for t in request_context.model_request_parameters.output_tools}
+        calls = {p.tool_name for p in response.parts if isinstance(p, ToolCallPart)}
+        # A text beside the call that ends the turn is the answer.
+        if turn.steps and turn.reply and turn.answer and calls and not calls & ends:
+            await turn.answer.split()
+        return response
 
     async def before_tool_execute(
         self,

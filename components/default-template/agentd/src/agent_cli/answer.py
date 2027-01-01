@@ -1,5 +1,9 @@
 """The answer to an inbox item: one message for each item.
 
+In the chat, a text before a tool call is no answer. It becomes an **interim message**
+of its own before the step of the call (``Answer.split``), so the chat shows the work in
+its order. The text after the last call is the answer.
+
 A short answer goes out at once. A long answer goes out as a draft that
 grows, at most once each second. The final message has ``in_reply_to``, so
 the app takes it as the reply of the chat invocation. So the
@@ -11,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterable, Callable
 
 from pydantic_ai.messages import (
@@ -46,16 +51,16 @@ DRAFT_SECONDS = 1.0
 WAITS = (1.0, 2.0, 5.0, 10.0, 30.0, 30.0, 60.0, 60.0, 60.0)
 
 
-async def must_arrive[T](call: Callable[[], T]) -> T:
-    """Run ``call`` in a thread. Try again while the channel is not there, and
-    after ``rate_limited``: the requests of other agents can fill the memory
-    of the app."""
+async def must_arrive[T](call: Callable[[], T], *, limited: bool = True) -> T:
+    """Run ``call`` in a thread. Try again while the channel is not there, and with
+    ``limited`` also after ``rate_limited``: the requests of other agents can fill the
+    memory of the app."""
     for wait in WAITS:
         try:
             return await asyncio.to_thread(call)
         except ChannelError as err:
             gone = isinstance(err, ChannelUnavailableError)
-            if not gone and err.code != "rate_limited":
+            if not gone and not (limited and err.code == "rate_limited"):
                 raise
             log.info(
                 "the channel refused a call (%s); retry in %.0f s", log_cause(err), wait
@@ -76,13 +81,23 @@ class Answer:
     # The place of the answer, as an event names it. ``None``: the answer goes nowhere.
     place: str | None = "operator"
 
-    def __init__(self, channel: Channel, item_id: str, *, again: bool = False) -> None:
+    def __init__(
+        self,
+        channel: Channel,
+        item_id: str,
+        *,
+        again: bool = False,
+        splits: bool = False,
+    ) -> None:
         self._channel = channel
         self._item = item_id
         # True when the chat can hold the final answer already.
         self._unsure = again
-        # One text for each text part of the run. The answer joins them, so
-        # no text that the model wrote for the operator gets lost.
+        self._splits = splits
+        # True when the chat has a text of this turn that is no answer.
+        self._remarked = False
+        # One text for each text part since the last interim message. The answer joins
+        # them, so no text that the model wrote for the operator gets lost.
         self._parts: list[str] = []
         self._draft: Draft | None = None
         self._last = 0.0
@@ -105,6 +120,27 @@ class Answer:
             else:
                 continue
             await self._grow()
+
+    async def split(self) -> None:
+        """A tool call comes next: end the text so far as an interim message. When the
+        app does not take it, the text stays and goes into the next message."""
+        text, draft = self.text, self._draft
+        if not self._splits or not text or (draft and not draft.can_split):
+            return
+        text, key = _cut(text, self.limit), f"interim:{uuid.uuid4().hex}"
+        try:
+            if draft is None or not await self._finish_draft(draft, text, interim=True):
+                await must_arrive(
+                    lambda: self._channel.post(
+                        text, started_by=self._item, key=key, interim=True
+                    ),
+                    limited=False,
+                )
+        except ChannelError as err:
+            log.info("the text before a call waits: %s", log_cause(err))
+            return
+        self._parts, self._draft, self._last = [], None, 0.0
+        self._remarked = True
 
     def take(self, text: str) -> None:
         """Make ``text`` the whole text of the answer."""
@@ -148,7 +184,7 @@ class Answer:
     @property
     def begun(self) -> bool:
         """True when the chat shows the start of the answer."""
-        return self._draft is not None
+        return self._draft is not None or self._remarked
 
     async def arrived(self, result: Delivery) -> bool:
         """True when ``result`` is at its place. One look, for a turn that ends."""
@@ -179,10 +215,14 @@ class Answer:
             key=result.key,
         )
 
-    async def _finish_draft(self, draft: Draft, text: str) -> bool:
+    async def _finish_draft(
+        self, draft: Draft, text: str, *, interim: bool = False
+    ) -> bool:
         """Make the draft final. Return false when the app closed it."""
         try:
-            await must_arrive(lambda: draft.finish(text))
+            await must_arrive(
+                lambda: draft.finish(text, interim=interim), limited=not interim
+            )
         except ChannelError as err:
             if err.code not in {"conflict", "not_found"}:
                 raise

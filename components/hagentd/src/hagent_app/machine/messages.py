@@ -12,6 +12,8 @@ channel. Terms:
   ``cut``.
 - **Step**: a message of the kind ``step``: one line about the work of the
   agent, linked to a span of its trace.
+- **Interim message**: a text that the agent wrote before more work of the same
+  turn. It answers nothing and never counts as unread.
 - **Question**: a message with ``choices``. The app pins it. It is open
   until the operator answers it, the agent withdraws it, or it expires.
 - **Named people**: the people for whom a message is (``to``). Only they get
@@ -63,6 +65,8 @@ MAX_DRAFTS = 20
 MAX_STEPS_PER_HOUR = 600
 # As many text posts as steps, including drafts.
 MAX_TEXTS_PER_HOUR = 600
+# An interim text needs a free post below this number, so the answers have the rest.
+MAX_INTERIM_PER_HOUR = 500
 DRAFT_IDLE = timedelta(minutes=10)
 MIN_EXPIRY = timedelta(minutes=1)
 # The time from the clock of the caller to the check in the app.
@@ -213,6 +217,7 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "kind": row["kind"],
         "text": row["text"],
         "state": row["state"],
+        "interim": bool(row["interim"]),
         "title": row["title"],
         "in_reply_to": row["in_reply_to"],
         "started_by": row["started_by"],
@@ -750,6 +755,7 @@ class Messages:
         if draft and any(body.get(k) not in (None, False) for k in QUESTION_FIELDS):
             msg = "a draft takes title, pin, choices, notify and to in its final PATCH"
             raise _bad(msg)
+        interim = _interim(body, final=kind == "text" and not draft)
         fields.people = self._named(fields.to)
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
@@ -768,6 +774,8 @@ class Messages:
                 reply = _reply_target(conn, agent_id, in_reply_to)
                 origin = _started_by(conn, agent_id, started, trace)
                 _limits(conn, agent_id, kind=kind, draft=draft, now_dt=now_dt)
+                if interim:
+                    _interim_limit(conn, agent_id, now_dt)
                 if fields.pin and pin_store.open_count(conn, agent_id) >= (
                     pin_store.MAX_OPEN_PINS
                 ):
@@ -782,8 +790,8 @@ class Messages:
                 conn.execute(
                     "INSERT INTO machine_messages (id, agent_id, kind, state, title,"
                     " in_reply_to, started_by, trace_id, span_id, created_at,"
-                    " updated_at, message_key)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " updated_at, message_key, interim)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         ident,
                         agent_id,
@@ -797,6 +805,7 @@ class Messages:
                         now,
                         now,
                         key,
+                        interim,
                     ),
                 )
                 if trace is not None:
@@ -856,6 +865,7 @@ class Messages:
         if not final and any(body.get(k) not in (None, False) for k in QUESTION_FIELDS):
             msg = "title, pin, choices, notify and to go with final"
             raise _bad(msg)
+        interim = _interim(body, final=final)
         fields.people = self._named(fields.to)
 
         def run(conn: sqlite3.Connection) -> tuple[dict[str, Any], _Notice | None]:
@@ -880,6 +890,14 @@ class Messages:
                     >= (pin_store.MAX_OPEN_PINS)
                 ):
                     raise MessageError("rate_limited", _pin_limit_text())
+                if interim:
+                    _interim_limit(conn, agent_id, now_dt)
+                    # The draft began as the answer, and it is none.
+                    conn.execute(
+                        "UPDATE machine_messages SET interim = 1, in_reply_to = NULL"
+                        " WHERE id = ? AND agent_id = ?",
+                        (row_id, agent_id),
+                    )
                 conn.execute(
                     "UPDATE code_chat_posts SET text = ? WHERE id = ? AND agent_id = ?",
                     (text, row_id, agent_id),
@@ -1468,6 +1486,36 @@ def _limits(
     ).fetchone()[0]
     if count >= limit:
         msg = f"the agent posted {limit} {kind} messages in one hour"
+        raise MessageError("rate_limited", msg)
+
+
+def _interim(body: Mapping[str, Any], *, final: bool) -> bool:
+    """The field ``interim`` of a post or of the final PATCH of a draft."""
+    interim = body.get("interim", False)
+    if not isinstance(interim, bool):
+        msg = "interim must be true or false"
+        raise _bad(msg)
+    if not interim:
+        return False
+    if not final:
+        msg = "only a final text message takes interim"
+        raise _bad(msg)
+    for key in ("in_reply_to", *QUESTION_FIELDS):
+        if body.get(key) not in (None, False):
+            msg = f"an interim message cannot have {key}"
+            raise _bad(msg)
+    return True
+
+
+def _interim_limit(conn: sqlite3.Connection, agent_id: str, now_dt: datetime) -> None:
+    """Keep the last posts of the hour for the answers."""
+    count = conn.execute(
+        "SELECT COUNT(*) FROM machine_messages WHERE agent_id = ?"
+        " AND kind = 'text' AND request_id IS NULL AND created_at > ?",
+        (agent_id, iso(now_dt - timedelta(hours=1))),
+    ).fetchone()[0]
+    if count >= MAX_INTERIM_PER_HOUR:
+        msg = f"no interim message after {MAX_INTERIM_PER_HOUR} texts in one hour"
         raise MessageError("rate_limited", msg)
 
 

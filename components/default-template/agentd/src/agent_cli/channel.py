@@ -154,18 +154,22 @@ class Item:
 
 @dataclass(slots=True)
 class Draft:
-    """A message that grows in the chat until ``finish``."""
+    """A message that grows in the chat until ``finish``. ``can_split`` is false with
+    an older app, which does not know ``interim``."""
 
     id: str
     channel: Channel = field(repr=False)
+    can_split: bool = False
 
     def replace(self, text: str) -> None:
         """Send the whole text. A repeated call changes nothing."""
         self.channel.patch(self.id, {"text": text})
 
-    def finish(self, text: str | None = None) -> Message:
-        """Make the message final."""
+    def finish(self, text: str | None = None, *, interim: bool = False) -> Message:
+        """Make the message final. With ``interim``, it is no answer any more."""
         body: dict[str, Any] = {"final": True}
+        if interim:
+            body["interim"] = True
         if text is not None:
             body["text"] = text
         return self.channel.patch(self.id, body)
@@ -298,15 +302,18 @@ class Channel:
         in_reply_to: str | None = None,
         started_by: str | None = None,
         key: str | None = None,
+        interim: bool = False,
     ) -> Message:
         """Post a final message. A second post with the same ``key`` gives the first
-        message."""
+        message. ``interim``: a text before more work, which never counts as unread. An
+        older app ignores it."""
         return self._message(
             {
                 "text": text,
                 "in_reply_to": in_reply_to,
                 "started_by": started_by,
                 "key": key,
+                "interim": interim or None,
             }
         )
 
@@ -325,7 +332,7 @@ class Channel:
                 "started_by": started_by,
             }
         )
-        return Draft(found.id, self)
+        return Draft(found.id, self, "interim" in found.raw)
 
     def step(self, summary: str, *, started_by: str | None = None) -> Message:
         return self._message(

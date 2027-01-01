@@ -2015,7 +2015,7 @@ the management routes and what the UI shows.
 
 ```json
 {"id": "post-<32 hex>", "role": "agent", "kind": "text",
- "text": "The tank is full.", "state": "final", "title": null,
+ "text": "The tank is full.", "state": "final", "interim": false, "title": null,
  "in_reply_to": "inbox-1234", "started_by": "inbox-1234", "to": null,
  "choices": null, "question": null, "pin": null,
  "notify": null, "notice": "none", "expires_at": null,
@@ -2030,6 +2030,7 @@ the management routes and what the UI shows.
 | `kind` | `text` (the default) or `step` (section 5.7.3). |
 | `text` | Model text. The UI shows it as text of the agent, never as text of the operator or the app. |
 | `state` | `draft`, `final` or `cut` (a draft that the app closed, section 5.7.2). |
+| `interim` | True for an **interim message**: a text that the agent wrote before more work of the same turn (section 5.7.2). |
 | `title` | A short title for the pin, the question and the notice: one line, 1 to 120 characters. Model text. |
 | `in_reply_to` | The message that this message answers: an agent message (`post-...`) or an operator message or answer (`inbox-...`), or `null`. |
 | `started_by` | The inbox item that caused this message (`inbox-...`), or `agent` when the agent started the work itself. |
@@ -2077,6 +2078,7 @@ Fields of `POST /messages`:
 | `traceparent` | text | Optional. The W3C `traceparent` value, for a client that cannot set the header. The header wins. |
 | `attachments` | list of file IDs | 0 to 10 files that the agent uploaded (section 5.7.8). |
 | `key` | text or `null` | 1 to 200 characters. A name for this post, for a safe retry (below). Only for a final message of the kind `text`. |
+| `interim` | boolean | Default false. True makes an interim message (below). Only for a final message of the kind `text`, with no `in_reply_to`, `title`, `pin`, `choices`, `expires_at`, `inbox`, `notify` or `to`. |
 
 A safe retry (TASK-295):
 
@@ -2085,6 +2087,23 @@ A safe retry (TASK-295):
   message. A new message gives `201`.
 - The key belongs to the agent. The first message with a key wins, also when the second
   body has another text.
+
+Interim messages (TASK-306):
+
+- An agent often writes a text, calls a tool and writes the next text. The text before
+  the call is an interim message. The chat shows it at its place, before the step.
+- An interim message answers nothing. It never counts as unread, and the list of chats
+  does not show it as the newest message. So a turn gives one unread answer.
+- A draft can start with `in_reply_to`, because the agent does not know yet if a call
+  follows. The final `PATCH` with `interim: true` removes `in_reply_to`.
+- The app refuses an interim message when the agent has 500 texts in the last hour
+  (`rate_limited`). The other 100 posts stay for the answers. The default agent does not
+  wait then: it puts the text into its next message.
+- The default agent uses them only in the chat with a person. A room, an invocation, an
+  inbox for replies and a connected program get one complete text.
+- An older agent does not send the field, and nothing changes for it. An older app
+  ignores the field: the text is then an ordinary message that counts as unread. Its
+  draft has no field `interim`. The default agent then does not split the draft.
 
 People (TASK-267.5):
 
@@ -2109,8 +2128,8 @@ Drafts:
 
 - `PATCH /messages/<id>` takes `{"append": "<text>"}` or
   `{"text": "<whole text>"}`, and optionally `"final": true`. With
-  `final`, it can also set `title`, `pin`, `choices`, `expires_at`, `inbox`,
-  `notify` and `to`. The pin, the question and the notice start when the message
+  `final`, it can also set `interim`, or `title`, `pin`, `choices`, `expires_at`,
+  `inbox`, `notify` and `to`. The pin, the question and the notice start when the message
   becomes final, not before.
 - The text of a draft stays within 64,000 characters. An append past the
   limit fails with `too_large` and changes nothing.
@@ -4774,7 +4793,7 @@ unprivileged container (for example `open_by_handle_at errno 38`).
 | Drafts | 20 at the same time | message service | `rate_limited` |
 | Named people | 50 on one message | message service | `bad_request` |
 | Radio queries and stream starts | 600 in 60 s per channel, as for HA reads | channel server | `rate_limited` |
-| Agent messages | 600 new texts in one hour including drafts, as for steps. Texts and steps share 256 MiB per agent, at least 1 KiB per post for metadata. This fits 1,000 maximum-size posts. | message service | `rate_limited` or remove oldest unpinned posts first |
+| Agent messages | 600 new texts in one hour including drafts, as for steps. An interim message needs fewer than 500. Texts and steps share 256 MiB per agent, at least 1 KiB per post for metadata. This fits 1,000 maximum-size posts. | message service | `rate_limited` or remove oldest unpinned posts first |
 | Steps | 600 in one hour | message service | `rate_limited` |
 | Notices | 10 in one hour, all kinds together | pin notifier | the message posts; `notice` is `limited` |
 | Inbox items waiting | 1000 queued or leased for each inbox; events count only against events; changes of inputs count only against events | inbox | trigger and peer items are dropped and counted; other kinds fail with `inbox_full` |
@@ -8508,7 +8527,7 @@ messages") gives the routes.
   count again.
 - **The end of a message gives the number.** A message ends as `final`, or as
   `cut` with a text. The card of a harness request counts, because it waits for a
-  person.
+  person. An interim message (section 5.7.2) gets no number.
 - **The session names the reader.** The body of a request holds only the
   position. So a person cannot change the count of another person. With the login
   off, the reader is the empty string.
