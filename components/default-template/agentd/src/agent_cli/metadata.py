@@ -50,12 +50,15 @@ GUIDE = """\
 
 A skill is a guide for one kind of work, in a file. Before you start work that fits a
 description below, read the whole file, also when you think that you know how. Then
-follow it. The first line of the command names the skill, because the operator sees it:
+follow it. Read each skill with a call of its own, and with exactly these two lines:
 
 ```sh
 # Read the skill NAME
 cat FILE
 ```
+
+Only NAME and FILE change: take them from the list. The operator knows the first line,
+so write no other words there, for example `# Read the skill garden-water`.
 
 - A short question about such work needs no skill, and no skill fits most other work.
 - Look at your history first. When the text of the skill is still there, do not read it
