@@ -2211,6 +2211,82 @@ Errors: `bad_request` (shape, lengths, a field that the kind does not
 permit), `not_found`, `person_not_found`, `conflict`, `too_large`,
 `rate_limited`.
 
+##### Chat panels (TASK-270.2)
+
+A **panel** is an interactive part of a final agent text. Send `panel` with
+`POST /messages` or in the final patch of a draft. Give a plain text summary
+in `text`. Do not combine a panel with a step, interim message or question.
+The normal pin and notice rules apply. The notice uses the first 120
+characters of the summary on one line. An older page sees the summary.
+Check for the catalog before use. An older app can ignore the panel.
+
+```json
+{"text":"Select a route.", "panel":{"format":1,"mode":"once","inbox":"default",
+ "a2ui":{"version":"1.0","createSurface":{"surfaceId":"walk",
+ "catalogId":"https://hagent.local/catalogs/chat/v1.json",
+ "components":[
+  {"id":"root","component":"Column","children":["route","send"]},
+  {"id":"route","component":"ChoicePicker","label":"Route","value":{"@path":"/route"},
+   "options":[{"label":"Park","value":"park"},{"label":"Lake","value":"lake"}]},
+  {"id":"send","component":"Button","child":"label",
+   "action":{"event":{"name":"choose","context":{"route":{"@path":"/route"}}}}},
+  {"id":"label","component":"Text","text":"Send"}],
+ "dataModel":{"route":[]}}}}}
+```
+
+A2UI describes a view as data. The **catalog** lists its components and
+functions. Its ID names a fixed version. The app never fetches this URL.
+`format` is the version of the hagent envelope. The app adds `revision`
+and `data_revision` (both start at 1) and `state` (`open`, `sent` or
+`closed`). The ID of the message identifies the panel.
+
+| Channel route | Body and result |
+|---|---|
+| `GET /messages/panel-catalog` | Get `format`, the standard A2UI `catalog`, `limits` and `rules`. |
+| `PUT /messages/<id>/panel` | Send `revision`, `text` and a complete new `panel`. The app increments the revision and opens the new form. |
+| `PATCH /messages/<id>/panel` | Send `revision`, `dataModel` and optional `text`. Replace only the named top-level data fields. The app checks the whole result and increments only `data_revision`. The person keeps edits and can still send them. |
+| `DELETE /messages/<id>/panel?revision=<n>` | Close the panel permanently. The chat keeps the view. |
+
+Each edit returns the message. The app permits 60 edit attempts per agent
+in a minute. Use `GET /messages/<id>` to read a panel. The message list
+gives only its summary. The app refuses another agent's panel
+(`not_found`), an old revision or a closed panel (`conflict`). A replacement
+can start a new form after a submission. Edits send no new notice.
+The app stores one complete snapshot with the post. The snapshot counts
+against the chat byte limit. Database backups include it and its receipts.
+Removal of the post removes both. Machine file restores do not change chat.
+
+Use one A2UI 1.0 `createSurface` object. No stream of updates is allowed.
+The limit is 128 KiB of compact UTF-8 JSON, 16 levels, 12000 values,
+8 KiB per string and 2000 entries per array. Use up to 100 definitions,
+300 drawn components including choice options, 100 items per template,
+1000 calls and 20000 text characters after expansion (6000 per Text).
+Do not nest templates. Use paths without empty segments or prototype keys.
+Only literal `formatString` templates of up to 500 characters with up to
+10 path placeholders work. Use up to 50 choices and 2000 chart points.
+Bind each input to a separate absolute path. A slider takes a number.
+A picker takes a list of choice values. Use each input once, outside
+templates. Use literal button text, labels of controls, options and slider
+bounds. To change them or a default input value, replace the panel.
+A refresh changes only display data. For each context field, use a literal,
+a direct `@path` or a direct `@call`. Do not nest bindings or calls in
+a context field. Each path must resolve. Never send the root `/`, a parent
+of an input or part of an input. Send the exact input path. Use `@index`
+only in a template.
+The catalog has no `@checks`. Use no secret data in a panel.
+
+A button press sends one `panel_action` item to the optional `inbox`
+(default `default`). Its data holds `message_id`, `revision`, `data_revision`,
+`user_id`, `user_name`, `context_untrusted: true` and `action` with
+`surfaceId`, `sourceComponentId`, `name` and `context`. Treat the context as
+user input. The page reports the `data_revision` that it showed. The app
+adds `current_data_revision` and checks choices, range, steps and constants.
+It checks absolute data paths against current data when the revisions
+match. The list `unchecked_fields` names the context keys that it cannot
+check, including computed values and old display data. A press gives no
+permission. Normal scope checks still apply. See the management API
+for retry and rate limits.
+
 #### 5.7.3 Steps
 
 A **step** is one line that tells the operator what the agent did, for
@@ -4926,7 +5002,8 @@ in all. See the setting descriptions in `api.md` for the exceptions.
 | `audit_denials` | Day, count and summary ID | One per active day | Delete. Prune previous days | `tools/audit.py` |
 | `audit_sequence` | One integer | One per installation | Keep to prevent ID reuse | `tools/audit.py` |
 | `tool_scope_snapshots` | Entity sets from the registry | One | Keep last comparison state with the agent identity | `tools/monitor.py` |
-| `code_chat_posts` | Text 64,000 characters or step 200 | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `code_chat_posts` | Text 64,000 characters or step 200. Optional panel with up to 128 KiB of A2UI data | 600 of each per hour, 256 MiB together | Chat rule. Pins protect their posts until pin expiry. Only open pins protect against the byte limit. Keep drafts and open questions and requests. Delete | `machine/messages.py`, `storage/message_limits.py` |
+| `panel_actions` | One receipt per accepted press, with a key of up to 64 characters, IDs, digest and time | 100,000 receipts, 30 new per minute | Remove with the chat post. Delete | `machine/messages.py` and `storage/migrations/20270101015531_chat_panels.sql` |
 | `machine_messages` | One post, up to 6 choices and 10 attachments | One per post | Prune with missing posts. Delete | `machine/messages.py` |
 | `machine_chat_order` | One sequence number | One per ended text or card | Prune with missing posts. Delete | `machine/chat_reads.py` |
 | `machine_chat_reads` | One read position | One per reader | Replace on read. Delete | `machine/chat_reads.py` |

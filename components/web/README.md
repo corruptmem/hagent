@@ -659,6 +659,31 @@ machine agent has one (`src/harnesses/machine/`, TASK-210.22).
 - The screen has no tab strip (TASK-231.10). `/versions` shows the versions with Revert, Export and Delete. `/report` shows
   the totals, the cost of each day and the runs. A run opens its trace page.
 
+### Agent panels (TASK-270.3)
+
+A panel is an interactive part of a chat message. A2UI describes the parts
+as data. The **catalog** defines the parts and functions that hagent accepts.
+See [Chat panels](../../docs/design-machine.md#chat-panels-task-2702) for
+the message format. Keep the summary outside the renderer so that a page
+can show it even if it cannot load or understand the panel.
+
+To add a part, work in `src/components/a2ui/`.
+
+1. Define the schema in `definitions.ts` and register it in `components`.
+   Run `node harness/panel-catalog.mjs` from `components/web`. Commit the
+   catalog and common types that this command writes for the app.
+   `npm run typecheck` checks that the generated files match the source.
+2. In `machine/panels.py`, classify the part as display or input.
+   The app checks the schema. Add rules for resolved values there. Include each use in the size limits.
+   Mirror those limits in `safety.ts` before the browser starts A2UI.
+3. Implement the React part in `catalog.tsx` and register it in the catalog.
+   Use the examples in `src/test/fixtures/panels.json` for both checks.
+
+Keep old catalog IDs and their meanings when you introduce an incompatible
+format. Load all runtime imports through `a2uiRuntime.tsx`. A data refresh
+changes the data model of the existing view. Only a new panel revision
+resets the controls.
+
 ### History and restore (TASK-293.6)
 
 `src/history/` compares two states: of a definition

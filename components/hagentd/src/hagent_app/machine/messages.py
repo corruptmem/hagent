@@ -36,6 +36,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -47,7 +48,7 @@ from hagent_app.common.inboxes import DEFAULT_INBOX
 from hagent_app.common.outside import outside_note, program_fields
 from hagent_app.common.people import Person, person_fields, stored_fields
 from hagent_app.common.traces import touch
-from hagent_app.machine import chat_reads
+from hagent_app.machine import chat_reads, panels
 from hagent_app.machine import inbox as inbox_rows
 from hagent_app.machine.inbox import Inbox, Item, insert_item, iso
 from hagent_app.machine.live_texts import Grew, LiveTexts
@@ -165,7 +166,7 @@ def parse_traceparent(value: Any) -> tuple[str, str] | None:
 
 def _row(conn: sqlite3.Connection, agent_id: str, ident: str) -> sqlite3.Row | None:
     row: sqlite3.Row | None = conn.execute(
-        "SELECT m.*, p.text FROM machine_messages m JOIN code_chat_posts p"
+        "SELECT m.*, p.text, p.panel FROM machine_messages m JOIN code_chat_posts p"
         " ON p.id = m.id AND p.agent_id = m.agent_id"
         " WHERE m.id = ? AND m.agent_id = ?",
         (ident, agent_id),
@@ -195,7 +196,9 @@ def _answer_json(stored: str | None) -> dict[str, Any] | None:
     return {**answer, **stored_fields(answer)}
 
 
-def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+def message_json(
+    conn: sqlite3.Connection, row: sqlite3.Row, *, include_panel: bool = True
+) -> dict[str, Any]:
     """The message object of section 5.7.1."""
     ident = post_id(row["id"])
     choices = None if row["choices"] is None else json.loads(row["choices"])
@@ -215,6 +218,11 @@ def message_json(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
         "id": ident,
         "role": "app" if card else "agent",
         **card,
+        **(
+            {"panel": json.loads(row["panel"])}
+            if include_panel and row["panel"]
+            else {}
+        ),
         "kind": row["kind"],
         "text": row["text"],
         "state": row["state"],
@@ -385,7 +393,7 @@ def chat_rows(  # noqa: PLR0913 - the bounds of a page
         if r["source"] == "post":
             row = _row(conn, agent_id, r["ref"])
             if row is not None:
-                entry = message_json(conn, row)
+                entry = message_json(conn, row, include_panel=not for_agent)
                 if not for_agent:
                     # The people and the services of HA: not for the agent.
                     entry["notice_to"] = _notice_to(row["notice_to"])
@@ -435,6 +443,7 @@ class Fields:
     # The people of ``to`` (``Messages._named``).
     people: list[Person] | None = None
     attachments: list[str] | None = None
+    panel: str | None = None
 
 
 def _bad(message: str) -> MessageError:
@@ -611,6 +620,43 @@ class _Notice:
     to: list[Person] | None
 
 
+async def _panel(body: Mapping[str, Any], *, allowed: bool) -> str | None:
+    if "panel" not in body:
+        return None
+    if not allowed or body.get("choices") is not None:
+        msg = "a panel needs a final text without choices"
+        raise _bad(msg)
+    try:
+        return panels.encode(await asyncio.to_thread(panels.snapshot, body["panel"]))
+    except panels.PanelError as err:
+        raise MessageError(err.code, err.message) from None
+
+
+def _save_panel(
+    conn: sqlite3.Connection, agent: str, ident: str, text: str, encoded: str
+) -> None:
+    if not text.strip() or len(text) > MAX_TEXT:
+        msg = f"a panel needs a summary of 1 to {MAX_TEXT} characters"
+        raise _bad(msg)
+    conn.execute(
+        "UPDATE code_chat_posts SET panel=?, text=? WHERE agent_id=? AND id=?",
+        (encoded, text, agent, ident),
+    )
+
+
+def _panel_row(conn: sqlite3.Connection, agent: str, ident: str) -> sqlite3.Row:
+    key = parse_post(ident)
+    row = _row(conn, agent, key) if key else None
+    if row is None or not row["panel"]:
+        raise MessageError("not_found", "no panel on this message")
+    return row
+
+
+def _check_revision(panel: dict[str, Any], revision: Any) -> None:
+    if type(revision) is not int or panel["revision"] != revision:
+        raise MessageError("conflict", "the panel changed")
+
+
 class Messages:
     """The message service of the channel and of the management routes."""
 
@@ -632,6 +678,7 @@ class Messages:
         # The people that an agent can name.
         self.people = people
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self._panel_edits: dict[str, deque[datetime]] = {}
         # The last change event of each draft: at most one each second.
         self._draft_events: dict[str, float] = {}
         self._draft_timers: dict[str, asyncio.TimerHandle] = {}
@@ -763,6 +810,9 @@ class Messages:
             msg = "a draft takes title, pin, choices, notify and to in its final PATCH"
             raise _bad(msg)
         interim = _interim(body, final=kind == "text" and not draft)
+        fields.panel = await _panel(
+            body, allowed=kind == "text" and not draft and not interim
+        )
         fields.people = self._named(fields.to)
         trace = parse_traceparent(traceparent or body.get("traceparent"))
         in_reply_to = body.get("in_reply_to")
@@ -896,6 +946,7 @@ class Messages:
             msg = "title, pin, choices, notify and to go with final"
             raise _bad(msg)
         interim = _interim(body, final=final)
+        fields.panel = await _panel(body, allowed=final and not interim)
         fields.people = self._named(fields.to)
         live = self.live.get(agent_id, ident)
 
@@ -1079,6 +1130,165 @@ class Messages:
         return rows, rows[-1]["id"] if more and rows else None
 
     # ------------------------------------------------------------ pins
+
+    async def edit_panel(
+        self, agent_id: str, ident: str, method: str, body: Any
+    ) -> dict[str, Any]:
+        """Replace a panel, refresh its data or close it. Compare again at commit."""
+        if not isinstance(body, dict):
+            msg = "expected a panel edit"
+            raise _bad(msg)
+        # Bound validation work as well as successful chat changes.
+        now = self.now()
+        times = self._panel_edits.setdefault(agent_id, deque())
+        while times and times[0] <= now - timedelta(minutes=1):
+            times.popleft()
+        if len(times) >= panels.LIMITS["edits_per_minute"]:
+            raise MessageError("rate_limited", "too many panel edits")
+        times.append(now)
+        previous = await self.get(agent_id, ident)
+        panel = previous.get("panel")
+        if not panel:
+            raise MessageError("not_found", "no panel on this message")
+        _check_revision(panel, body.get("revision"))
+        if panel["state"] == "closed":
+            raise MessageError("conflict", "the panel is closed")
+        text = body.get("text", previous["text"])
+        if not isinstance(text, str):
+            msg = "expected summary text"
+            raise _bad(msg)
+        try:
+            updated = await asyncio.to_thread(panels.edit, panel, method, body)
+        except panels.PanelError as err:
+            raise MessageError(err.code, err.message) from None
+
+        def run(conn: sqlite3.Connection) -> dict[str, Any]:
+            with transaction(conn):
+                row = _panel_row(conn, agent_id, ident)
+                if json.loads(row["panel"]) != panel:
+                    raise MessageError("conflict", "the panel changed")
+                _save_panel(conn, agent_id, row["id"], text, panels.encode(updated))
+                conn.execute(
+                    "UPDATE machine_messages SET updated_at=?"
+                    " WHERE agent_id=? AND id=?",
+                    (iso(self.now()), agent_id, row["id"]),
+                )
+                _space(conn, agent_id, row["id"])
+                return message_json(conn, _panel_row(conn, agent_id, ident))
+
+        message = await self._run(run)
+        self._changed(agent_id, "panel")
+        return message
+
+    async def panel_action(
+        self,
+        agent_id: str,
+        ident: str,
+        body: Any,
+        person: Person | None,
+        *,
+        enabled: bool,
+    ) -> str:
+        """One transaction for the receipt, the item and the state in chat."""
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"key", "revision", "data_revision", "action"}
+            or type(body["revision"]) is not int
+            or type(body["data_revision"]) is not int
+        ):
+            msg = "send key, revision, data_revision and action"
+            raise _bad(msg)
+        key = body["key"]
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", key):
+            msg = "invalid action key"
+            raise _bad(msg)
+        who = person_fields(person)
+        now = self.now()
+
+        def run(conn: sqlite3.Connection) -> tuple[str, str | None]:
+            with transaction(conn):
+                row = _panel_row(conn, agent_id, ident)
+                digest = panels.fingerprint(body)
+                old = conn.execute(
+                    "SELECT item_id,user_id,digest FROM panel_actions"
+                    " WHERE post=? AND key=?",
+                    (row["id"], key),
+                ).fetchone()
+                if old:
+                    if old["user_id"] != who["user_id"] or old["digest"] != digest:
+                        raise MessageError("conflict", "action key in use")
+                    return old["item_id"], None
+                if not enabled:
+                    raise MessageError("agent_off", "the agent is turned off")
+                panel = json.loads(row["panel"])
+                _check_revision(panel, body["revision"])
+                if panel["state"] != "open":
+                    raise MessageError("conflict", "the panel is no longer open")
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM panel_actions"
+                    " WHERE agent_id=? AND created_at>?",
+                    (agent_id, iso(now - timedelta(minutes=1))),
+                ).fetchone()
+                if count[0] >= panels.LIMITS["actions_per_minute"]:
+                    raise MessageError("rate_limited", "too many panel actions")
+                # Keep every retry key until its post goes, even for repeat panels.
+                receipts = conn.execute(
+                    "SELECT COUNT(*) FROM panel_actions WHERE agent_id=?", (agent_id,)
+                ).fetchone()
+                if receipts[0] >= panels.LIMITS["receipts_per_agent"]:
+                    raise MessageError("rate_limited", "panel receipt limit reached")
+                action, values, unchecked = panels.action_for(
+                    panel, body["action"], body["data_revision"]
+                )
+                data = {
+                    **who,
+                    "message_id": ident,
+                    "revision": panel["revision"],
+                    "data_revision": body["data_revision"],
+                    "current_data_revision": panel["data_revision"],
+                    "unchecked_fields": unchecked,
+                    "action": action,
+                    "context_untrusted": True,
+                }
+                item = insert_item(
+                    conn,
+                    agent_id,
+                    "panel_action",
+                    "operator",
+                    "Panel action",
+                    data,
+                    now=now,
+                    inbox=panel["inbox"],
+                ).item
+                assert item is not None  # noqa: S101 - operator items never drop
+                conn.execute(
+                    "INSERT INTO panel_actions VALUES (?,?,?,?,?,?,?)",
+                    (
+                        row["id"],
+                        agent_id,
+                        key,
+                        who["user_id"],
+                        digest,
+                        item.id,
+                        iso(now),
+                    ),
+                )
+                if panel["mode"] == "once":
+                    panel["state"] = "sent"
+                    panel["submission"] = {**who, "values": values}
+                    _save_panel(
+                        conn, agent_id, row["id"], row["text"], panels.encode(panel)
+                    )
+                return item.id, panel["inbox"]
+
+        try:
+            item_id, inbox = await self._run(run)
+        except panels.PanelError as err:
+            raise MessageError(err.code, err.message) from None
+        if inbox:
+            self._inbox.added(agent_id, inbox)
+            self._changed(agent_id, "panel")
+        return item_id
 
     async def pin(self, agent_id: str, ident: str, body: Any) -> dict[str, Any]:
         """``POST /messages/<id>/pin``."""
@@ -1716,6 +1926,12 @@ def _finish(
 ) -> _Notice | None:
     """Make a message final: the question, the people, the pin and the
     attachments. Return the notice to send, or ``None``."""
+    notice_title = fields.title
+    if fields.panel:
+        row = _row(conn, agent_id, ident)
+        assert row is not None  # noqa: S101 - finalizing an existing post
+        _save_panel(conn, agent_id, ident, row["text"], fields.panel)
+        notice_title = " ".join(row["text"].split())[:MAX_TITLE]
     chat_reads.message_ended(conn, agent_id, ident, now)
     message_id = post_id(ident)
     if fields.choices is not None:
@@ -1752,9 +1968,9 @@ def _finish(
     if fields.pin:
         assert fields.title is not None  # noqa: S101 - check_fields needs it
         pin_id, new = pin_store.pin(conn, agent_id, message_id, fields.title, now)
-    if (new or fields.notify is not None) and fields.title is not None:
+    if (new or fields.notify is not None) and notice_title is not None:
         level = fields.notify or "normal"
-        return _Notice(message_id, pin_id, fields.title, level, fields.people)
+        return _Notice(message_id, pin_id, notice_title, level, fields.people)
     return None
 
 

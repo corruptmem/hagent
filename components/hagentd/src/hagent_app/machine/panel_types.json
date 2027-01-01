@@ -1,0 +1,409 @@
+{
+  "ComponentId": {
+    "type": "string",
+    "pattern": "^[\\p{XID_Start}_][\\p{XID_Continue}]*$"
+  },
+  "CallId": {
+    "type": "string"
+  },
+  "AccessibilityAttributes": {
+    "type": "object",
+    "properties": {
+      "label": {
+        "$ref": "#/$defs/DynamicString"
+      },
+      "live": {
+        "type": "string",
+        "enum": [
+          "off",
+          "polite",
+          "assertive"
+        ],
+        "default": "off"
+      },
+      "hidden": {
+        "$ref": "#/$defs/DynamicBoolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "Extensions": {
+    "type": "object",
+    "patternProperties": {
+      "^[\\p{XID_Start}_][\\p{XID_Continue}]*$": {}
+    },
+    "additionalProperties": false
+  },
+  "ComponentCommon": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "$ref": "#/$defs/ComponentId"
+      },
+      "@catalogId": {
+        "type": "string"
+      },
+      "@accessibility": {
+        "$ref": "#/$defs/AccessibilityAttributes"
+      },
+      "@metadata": {
+        "type": "object",
+        "properties": {
+          "extensions": {
+            "$ref": "#/$defs/Extensions"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "Child": {
+    "$ref": "#/$defs/ComponentId"
+  },
+  "ChildList": {
+    "oneOf": [
+      {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ComponentId"
+        }
+      },
+      {
+        "type": "object",
+        "properties": {
+          "componentId": {
+            "$ref": "#/$defs/ComponentId"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "componentId",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "DataBinding": {
+    "type": "object",
+    "properties": {
+      "@path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "@path"
+    ],
+    "additionalProperties": false
+  },
+  "DynamicValue": {
+    "oneOf": [
+      {
+        "type": "string"
+      },
+      {
+        "type": "number"
+      },
+      {
+        "type": "boolean"
+      },
+      {
+        "type": "array"
+      },
+      {
+        "type": "object",
+        "propertyNames": {
+          "not": {
+            "pattern": "^@([^@]|$)"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "@path"
+              ]
+            },
+            {
+              "required": [
+                "@call"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "$ref": "#/$defs/DataBinding"
+      },
+      {
+        "$ref": "#/$defs/FunctionCall"
+      }
+    ]
+  },
+  "DynamicString": {
+    "oneOf": [
+      {
+        "type": "string"
+      },
+      {
+        "$ref": "#/$defs/DataBinding"
+      },
+      {
+        "$ref": "#/$defs/FunctionCall"
+      }
+    ]
+  },
+  "DynamicNumber": {
+    "oneOf": [
+      {
+        "type": "number"
+      },
+      {
+        "$ref": "#/$defs/DataBinding"
+      },
+      {
+        "$ref": "#/$defs/FunctionCall"
+      }
+    ]
+  },
+  "DynamicBoolean": {
+    "oneOf": [
+      {
+        "type": "boolean"
+      },
+      {
+        "$ref": "#/$defs/DataBinding"
+      },
+      {
+        "$ref": "#/$defs/FunctionCall"
+      }
+    ]
+  },
+  "DynamicStringList": {
+    "oneOf": [
+      {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      {
+        "$ref": "#/$defs/DataBinding"
+      },
+      {
+        "$ref": "#/$defs/FunctionCall"
+      }
+    ]
+  },
+  "FunctionCommon": {
+    "type": "object",
+    "properties": {
+      "@call": {
+        "type": "string"
+      },
+      "catalogId": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "@call"
+    ]
+  },
+  "IndexSystemFunction": {
+    "type": "object",
+    "properties": {
+      "@call": {
+        "const": "@index"
+      },
+      "args": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "$ref": "#/$defs/DynamicNumber",
+            "default": 0
+          }
+        },
+        "unevaluatedProperties": false
+      }
+    },
+    "required": [
+      "@call"
+    ],
+    "unevaluatedProperties": false,
+    "returnType": "number"
+  },
+  "FunctionCall": {
+    "type": "object",
+    "allOf": [
+      {
+        "$ref": "#/$defs/FunctionCommon"
+      },
+      {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/IndexSystemFunction"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "@call": {
+                "type": "string",
+                "pattern": "^[^@]"
+              },
+              "catalogId": {
+                "type": "string"
+              },
+              "args": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "@call"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    ]
+  },
+  "CheckRule": {
+    "type": "object",
+    "properties": {
+      "condition": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/DataBinding"
+          },
+          {
+            "$ref": "#/$defs/FunctionCall"
+          }
+        ]
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "condition"
+    ],
+    "additionalProperties": false
+  },
+  "Checkable": {
+    "type": "object",
+    "properties": {
+      "@checks": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/CheckRule"
+        }
+      }
+    }
+  },
+  "Action": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "userMessage": {
+                "$ref": "#/$defs/DynamicString"
+              },
+              "context": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/DynamicValue"
+                }
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "functionCall": {
+            "$ref": "#/$defs/FunctionCall"
+          }
+        },
+        "required": [
+          "functionCall"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "Surface": {
+    "title": "Surface Container Component",
+    "type": "object",
+    "allowedParents": [],
+    "properties": {
+      "component": {
+        "const": "Surface"
+      },
+      "child": {
+        "const": "root"
+      }
+    },
+    "additionalProperties": false
+  },
+  "FunctionResponse": {
+    "type": "object",
+    "properties": {
+      "functionCallId": {
+        "$ref": "#/$defs/CallId"
+      },
+      "value": {},
+      "error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "functionCallId"
+    ],
+    "oneOf": [
+      {
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "required": [
+          "error"
+        ]
+      }
+    ],
+    "additionalProperties": false
+  }
+}
