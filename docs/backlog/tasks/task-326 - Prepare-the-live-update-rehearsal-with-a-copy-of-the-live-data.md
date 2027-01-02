@@ -4,7 +4,7 @@ title: 'Prepare the live update: rehearsal with a copy of the live data'
 status: Done
 assignee: []
 created_date: '2027-01-01 21:57'
-updated_date: '2027-01-01 23:38'
+updated_date: '2027-01-02 03:30'
 labels:
   - release
 dependencies: []
@@ -31,6 +31,8 @@ The live server runs 817e7df4. Main has 576 commits and 40 migrations more. Befo
 
 <!-- SECTION:NOTES:BEGIN -->
 All 45 playground tests pass (44 and 1 in two runs side by side) after a correction of the scripted model (699632fb); no product fault. The two live agent programs: no break found by reading and 8 offline tests. Private report outside the repository.
+
+The live update ran on 2027-01-02 with the yes of the operator: app dd373bbf since 03:22 UTC (102 s down), HA integration of the same commit since 03:27 UTC. No denied call, no missing entity, heating and both agents work.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
