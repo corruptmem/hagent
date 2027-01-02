@@ -1,12 +1,12 @@
 /**
  * TASK-297.1: the choices for the template of a machine, later on the page of the
- * agent: the Skills panel and the Settings panel.
+ * agent: the Skills panel and the Settings panel. TASK-327: the limits of the machine.
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentImage, ImageManifest } from "../../api/machineNew";
-import type { Agent, MachineTemplate } from "../../api/types";
+import type { Agent, MachineLimits, MachineTemplate } from "../../api/types";
 import { AGENT_SKILLS, TEMPLATE_TEXT as TEXT } from "../../help";
 import { AGENT_ID, fakeApi, makeAgent } from "../../test/fakeApi";
 import { MANIFEST } from "../../test/fixtures/manifest";
@@ -29,7 +29,12 @@ const imageOf = (manifest: ImageManifest | null): AgentImage => ({
 function app({
   image = imageOf(MANIFEST),
   template,
-}: { image?: AgentImage | null; template?: MachineTemplate } = {}) {
+  limits,
+}: {
+  image?: AgentImage | null;
+  template?: MachineTemplate;
+  limits?: MachineLimits;
+} = {}) {
   const made = makeAgent();
   const now: { agent: Agent; refuse: string | null } = {
     agent: {
@@ -37,7 +42,11 @@ function app({
       definition: {
         ...made.definition,
         kind: "machine",
-        machine: { ...made.definition.machine, ...(template && { template }) },
+        machine: {
+          ...made.definition.machine,
+          ...(template && { template }),
+          ...(limits && { limits }),
+        },
       },
     },
     refuse: null,
@@ -57,6 +66,18 @@ function app({
     if (call.method !== "GET") return undefined;
     if (path === BASE) return { status: 200, body: now.agent };
     if (path === "/api/skills") return { status: 200, body: { skills: [] } };
+    // A person set the memory in Incus.
+    if (path === `${BASE}/machine/limits`)
+      return {
+        status: 200,
+        body: {
+          limits: [
+            { field: "memory_mib", limit: 1228, used: 812 },
+            { field: "disk_gib", limit: 8, used: 2 },
+            { field: "cpus", limit: 1, used: null },
+          ],
+        },
+      };
     if (path === `${BASE}/machine/image`)
       return { status: 200, body: { image } };
     return undefined;
@@ -65,7 +86,8 @@ function app({
     calls
       .filter((c) => c.method === "PUT" && c.path === BASE)
       .map((c) => (c.body as Agent).definition.machine.template);
-  return { now, saved };
+  const limitsNow = () => now.agent.definition.machine.limits;
+  return { now, saved, limitsNow };
 }
 
 async function open(view: string, title: string) {
@@ -170,5 +192,30 @@ describe("the settings of the template", () => {
     await waitFor(() => {
       expect(saved().at(-1)).toEqual({ skills: {}, settings: {} });
     });
+  });
+});
+
+it("shows the live limits, and a save changes only its own limit", async () => {
+  const { limitsNow } = app({
+    limits: { memory_mib: 2048, cpus: 1, disk_gib: null },
+  });
+  const panel = await open("settings", "Settings");
+  const memory = await panel.findByLabelText("Memory (MiB)");
+  expect(memory).toHaveValue(1228);
+  const cpus = panel.getByLabelText("CPUs");
+  await userEvent.clear(cpus);
+  await userEvent.type(cpus, "2{Enter}");
+  await waitFor(() => {
+    expect(limitsNow()).toEqual({ memory_mib: 2048, cpus: 2, disk_gib: null });
+  });
+  await userEvent.clear(memory);
+  await userEvent.type(memory, "850");
+  expect(panel.getByRole("alert")).toHaveTextContent(/uses 812 MiB now/);
+  await userEvent.click(
+    panel.getByRole("button", { name: "Revert Memory (MiB)" }),
+  );
+  await userEvent.click(panel.getByRole("button", { name: "Save 1228 MiB" }));
+  await waitFor(() => {
+    expect(limitsNow()).toEqual({ memory_mib: 1228, cpus: 2, disk_gib: null });
   });
 });

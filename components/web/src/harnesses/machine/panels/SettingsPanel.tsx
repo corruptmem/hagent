@@ -1,6 +1,7 @@
 /**
- * The settings of the template of a machine agent (TASK-297.1): what the image of
- * the agent offers. A pick saves at once. A text and a number have a Save button.
+ * The limits of the machine (TASK-327), and the settings of the template of a machine
+ * agent (TASK-297.1): what the image of the agent offers. A pick saves at once. A text
+ * and a number have a Save button.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -28,11 +29,30 @@ import {
   settingNote,
 } from "../templateChoices";
 import { imageQuery } from "../imageQuery";
+import { LimitFields } from "../LimitFields";
 import { useSave, type Saving } from "../useSave";
 import type { PanelProps } from "./registry";
 
 export default function SettingsPanel({ agentId }: PanelProps) {
   const agent = useQuery(agentQuery(agentId));
+  if (!agent.data)
+    return agent.error ? <ErrorMessage error={agent.error} /> : <Loading />;
+  return (
+    <>
+      <LimitFields agent={agent.data} />
+      <h3 className="machine-previous">{TEXT.settings}</h3>
+      <TemplateSettings agentId={agentId} agent={agent.data} />
+    </>
+  );
+}
+
+function TemplateSettings({
+  agentId,
+  agent,
+}: {
+  agentId: string;
+  agent: Agent;
+}) {
   const image = useQuery(imageQuery(agentId));
   const saving = useSave(agentId);
   const client = useQueryClient();
@@ -41,9 +61,8 @@ export default function SettingsPanel({ agentId }: PanelProps) {
       queryKey: machineChatKeys.options(agentId),
     });
   };
-  const error = agent.error ?? image.error;
-  if (!agent.data || !image.data)
-    return error ? <ErrorMessage error={error} /> : <Loading />;
+  if (!image.data)
+    return image.error ? <ErrorMessage error={image.error} /> : <Loading />;
   const manifest = image.data.image?.manifest;
   if (!manifest?.settings.length)
     return <EmptyState>{TEXT.noSettings}</EmptyState>;
@@ -56,7 +75,7 @@ export default function SettingsPanel({ agentId }: PanelProps) {
           isPick(setting) ? (
             <PickRow
               key={setting.key}
-              agent={agent.data}
+              agent={agent}
               manifest={manifest}
               setting={setting}
               onSaved={refreshOptions}
@@ -65,7 +84,7 @@ export default function SettingsPanel({ agentId }: PanelProps) {
           ) : (
             <TypeRow
               key={setting.key}
-              agent={agent.data}
+              agent={agent}
               manifest={manifest}
               setting={setting}
               onSaved={refreshOptions}

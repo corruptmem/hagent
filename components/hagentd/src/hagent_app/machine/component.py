@@ -739,7 +739,7 @@ class MachineComponent:
                 ha_client=ctx.ha,
                 directory=directory if self._tools is not None else None,
                 scope=self._scope,
-                limits=self._limit_facts,
+                limits=self.limit_facts,
                 budget=self._own_budget,
                 ui=self.ui,
                 header=self.header,
@@ -1776,9 +1776,9 @@ class MachineComponent:
             agent_id, next(items, {}), metrics, datetime.now(UTC)
         )
 
-    async def _limit_facts(self, agent_id: str) -> dict[str, Any] | None:
-        """``GET /self/limits``: the numbers of this machine, and nothing else about
-        the host."""
+    async def limit_facts(self, agent_id: str) -> dict[str, Any] | None:
+        """``GET /self/limits`` and the limits in the settings of the agent: the
+        numbers of this machine, and nothing else about the host."""
         config, resources = self._config, self.resources
         if self._db is None or config is None or resources is None:
             return None

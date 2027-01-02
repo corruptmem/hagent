@@ -3217,6 +3217,27 @@ good for 1.5 seconds.
 - `fault` is true when the machine is off after a crash or after a start that
   failed. The status sensor then shows `error`.
 
+`GET api/agents/{id}/machine/limits` returns the limits that the machine has in Incus
+(TASK-327). A limit can differ from `machine.limits` in the definition, because a
+person can set it directly in Incus (design-machine section 6). The answer is the
+same as for `GET /self/limits` of the agent:
+
+```json
+{"limits": [{"resource": "memory", "field": "memory_mib", "unit": "MiB",
+             "limit": 1228, "used": 812, "peak": 990, "most": 4096}],
+ "memory_kills": 0, "last_kill_at": null,
+ "started_at": "<time>", "measured_at": "<time>"}
+```
+
+- `limits` has one entry for each of `memory_mib`, `disk_gib`, `cpus` and `processes`.
+- `limit` is `null` when Incus has no such limit, when the agent has no machine or
+  when Incus does not answer.
+- `used` is the use at the time `measured_at`, at most about 30 seconds ago. The memory
+  is without the file cache, and the disk is without the image. `null`: not known.
+- `most` is the most that a request of the agent can get now.
+
+Errors: 404 `agent_not_found`; 503 `harness_unavailable`.
+
 `POST api/agents/{id}/machine/processes/stop` takes the root of a command
 from `processes.groups.commands`, for example `{"pid": 212, "started": 4312}`.
 Only the management API has this operation. The app audits the two numbers.

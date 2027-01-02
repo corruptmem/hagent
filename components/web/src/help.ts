@@ -864,6 +864,35 @@ export const TEMPLATE_TEXT = {
       : "The saved value is now the default. Save replaces it.",
 } as const;
 
+/** The limits of the machine in the Settings panel of an agent (TASK-327). */
+export const MACHINE_LIMITS_TEXT = {
+  title: "Limits of the machine",
+  unknown:
+    "hagent cannot read the limits of the machine now. The fields show the saved values.",
+  range: (min: string, max: string) =>
+    `${min} to ${max}. Empty: the machine setting, ${max}.`,
+  used: (used: string) => `In use now: ${used}.`,
+  differs: (live: string, saved: string) =>
+    `The machine has ${live}, but the saved value is ${saved}.`,
+  differsFromSetting: (live: string, setting: string) =>
+    `The machine has ${live}, but the machine setting is ${setting}. This agent has no saved value.`,
+  keep: (live: string) => `Save ${live}`,
+  none: "The machine has no such limit in Incus. The field shows the value of hagent.",
+  applying: (live: string | null) =>
+    live === null
+      ? "Saved. Applying…"
+      : `Saved. Applying… The machine still has ${live}.`,
+  /** `savable`: the field takes the live value. A disk of 7.5 GiB is no such value. */
+  stays: (live: string, wanted: string, savable: boolean) =>
+    `The machine keeps ${live}, because ${wanted} is no new value for hagent. To change it, save ${savable ? live : "another value that is large enough"} first, then ${wanted}.`,
+  tooLow: {
+    memory_mib: (used: string) =>
+      `The machine uses ${used} now. With so little memory, the kernel stops programs of the agent.`,
+    disk_gib: (used: string) =>
+      `The machine uses ${used} now. With so little space, the agent cannot write files.`,
+  },
+} as const;
+
 export const AGENT_SKILLS = {
   title: "Installed",
   none: "This agent has no skills.",

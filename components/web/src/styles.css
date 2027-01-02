@@ -7842,6 +7842,13 @@ button.machine-bin {
   margin: 8px 0 0;
 }
 
+.machine-limit-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .machine-limit-said:empty {
   margin: 0;
 }
