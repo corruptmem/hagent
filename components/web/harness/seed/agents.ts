@@ -200,6 +200,7 @@ const seeds: AgentSeed[] = [
         notify_critical: true,
         egress: ["api.example.org:443"],
         egress_standard: true,
+        limits: { memory_mib: 2048, disk_gib: 8 },
       },
       operator_instructions:
         "Watch the doors, the boiler pressure and the humidity. Tell me when something needs me. Never unlock a door.\n",

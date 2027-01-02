@@ -12,6 +12,8 @@ TASK-210.24, TASK-210.25).
   webhook port on or off (TASK-210.6).
 - ``GET /api/agents/<id>/machine/header-links``: the links that the agent put
   into the header of its page (TASK-297.5).
+- ``GET /api/agents/<id>/machine/limits``: the limits in Incus and the use
+  (TASK-327).
 - ``GET /api/agents/<id>/machine/calls``: the webhook and A2A calls
   (TASK-210.6).
 
@@ -76,6 +78,7 @@ class StatusApi:
         return [
             web.get(f"{BASE}/state", self._state),
             web.post(f"{BASE}/state", self._step),
+            web.get(f"{BASE}/limits", self._limits),
             web.post(f"{BASE}/processes/stop", self._stop),
             web.get(f"{BASE}/states", self._records),
             web.get(f"{BASE}/logs", self._logs),
@@ -136,6 +139,15 @@ class StatusApi:
             "ports": ports,
         }
         return json_response(data, headers=HEADERS)
+
+    async def _limits(self, request: web.Request) -> web.Response:
+        agent, parts = await self._agent(request)
+        found = await parts.machine.limit_facts(agent.id)
+        if found is None:
+            raise ApiError(
+                503, "harness_unavailable", "the machine harness does not run"
+            )
+        return json_response(found, headers=HEADERS)
 
     async def _stop(self, request: web.Request) -> web.Response:
         agent, parts = await self._agent(request)

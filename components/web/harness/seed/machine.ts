@@ -1330,6 +1330,16 @@ export function machineAnswer(
     return automationContent(content[1] ?? "") ?? fileContent(content[1] ?? "");
   const changes = changeRequests();
   switch (route) {
+    // A person set the memory in Incus: the saved value is another one (TASK-327).
+    case "limits":
+      return {
+        limits: [
+          { field: "memory_mib", limit: 1228, used: 812 },
+          { field: "disk_gib", limit: 8, used: 2.1 },
+          { field: "cpus", limit: 1, used: 0.12 },
+          { field: "processes", limit: 2000, used: 41 },
+        ],
+      };
     case "chat":
       return chat();
     case "requests":

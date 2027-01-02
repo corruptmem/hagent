@@ -4851,7 +4851,9 @@ the key. So a patch that failed runs again. A limit that a person set only in In
 stays: a start of the app, an update of the app and a restart of the machine do not
 change it. A new wanted value of one limit does not change the other limits. A
 machine from an app without this key keeps each limit that Incus has. The app then
-writes the key, and a limit that Incus does not have.
+writes the key, and a limit that Incus does not have. The Settings panel of the agent
+shows the limits in Incus and the saved ones (TASK-327). To keep a limit from Incus for
+good, a person saves it there.
 
 The limits are no part of a version. After a revert, the machine has the limits from
 directly before it. The snapshot `before_revert` holds them, so also a revert that a stop

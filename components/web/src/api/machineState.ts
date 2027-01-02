@@ -164,6 +164,29 @@ export const machineStateQuery = (agentId: string) =>
     refetchInterval: STATE_POLL_MS,
   });
 
+/** One limit of the machine in Incus and its use (TASK-327). Null: not known, or
+ * Incus has no such limit. */
+export interface MachineLimitNow {
+  field: "memory_mib" | "disk_gib" | "cpus" | "processes";
+  limit: number | null;
+  used: number | null;
+}
+
+export const machineLimitsQuery = (agentId: string) =>
+  queryOptions({
+    queryKey: ["machine-limits", agentId] as const,
+    queryFn: ({ signal }) =>
+      request<{ limits: MachineLimitNow[] }>(
+        "GET",
+        `${base(agentId)}/limits`,
+        undefined,
+        signal,
+      ),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: STATE_POLL_MS,
+  });
+
 /** The operator turns a webhook port on or off. The body names the
  * declaration that the operator saw: the app refuses the change (409) when
  * the agent changed the port since then. `secret` makes a new secret, or

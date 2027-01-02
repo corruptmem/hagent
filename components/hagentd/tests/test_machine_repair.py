@@ -357,7 +357,7 @@ async def test_an_update_keeps_the_limits_that_a_person_set_in_incus(
 
 async def test_a_new_value_changes_only_its_own_limit(env: Env) -> None:
     """A person set all limits in Incus. A new memory limit in the definition
-    leaves the other ones."""
+    leaves the other ones. A person can also save the live value (TASK-327)."""
     agent_id = await _agent(env)
     data = _fake(env).instances[f"hagent-{agent_id}"]
     _set_by_hand(data)
@@ -366,6 +366,20 @@ async def test_a_new_value_changes_only_its_own_limit(env: Env) -> None:
     assert data["config"]["limits.cpu.allowance"] == _BY_HAND["limits.cpu.allowance"]
     assert data["config"]["limits.processes"] == _BY_HAND["limits.processes"]
     assert data["devices"]["root"]["size"] == _BY_HAND_DISK
+    data["config"]["limits.memory"] = "768MiB"
+    async with _client(env) as client:
+        response = await client.get(f"/api/agents/{agent_id}/machine/limits")
+        rows = {r["field"]: r["limit"] for r in (await response.json())["limits"]}
+    assert (rows["memory_mib"], rows["cpus"]) == (768, 1.5)
+    _fake(env).requests.clear()
+    await _set_memory(env, agent_id, 768)
+    written = [
+        body["config"]["limits.memory"]
+        for _, _, body in _fake(env).writes()
+        if "limits.memory" in (body or {}).get("config", {})
+    ]
+    assert written == ["768MiB"]
+    assert data["config"]["limits.cpu.allowance"] == _BY_HAND["limits.cpu.allowance"]
 
 
 # ------------------------------------------------- GET /self/limits (TASK-301)
