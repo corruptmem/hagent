@@ -877,8 +877,14 @@ export const MACHINE_LIMITS_TEXT = {
   differsFromSetting: (live: string, setting: string) =>
     `The machine has ${live}, but the machine setting is ${setting}. This agent has no saved value.`,
   keep: (live: string) => `Save ${live}`,
-  stays: (live: string, wanted: string) =>
-    `The machine keeps ${live}, because ${wanted} is no new value for hagent. To change it, save ${live} first, then ${wanted}.`,
+  none: "The machine has no such limit in Incus. The field shows the value of hagent.",
+  applying: (live: string | null) =>
+    live === null
+      ? "Saved. Applying…"
+      : `Saved. Applying… The machine still has ${live}.`,
+  /** `savable`: the field takes the live value. A disk of 7.5 GiB is no such value. */
+  stays: (live: string, wanted: string, savable: boolean) =>
+    `The machine keeps ${live}, because ${wanted} is no new value for hagent. To change it, save ${savable ? live : "another value that is large enough"} first, then ${wanted}.`,
   tooLow: {
     memory_mib: (used: string) =>
       `The machine uses ${used} now. With so little memory, the kernel stops programs of the agent.`,

@@ -37,6 +37,12 @@ const FULL_SHARE = 0.9;
 /** The app sets a new limit directly after the save. */
 const APPLY_MS = 10_000;
 
+/** As `round` of Python in the app: a half goes to the even number. */
+function roundHalfEven(value: number): number {
+  const up = Math.round(value);
+  return up - value === 0.5 && up % 2 !== 0 ? up - 1 : up;
+}
+
 export function LimitFields({ agent }: { agent: Agent }) {
   const live = useQuery(machineLimitsQuery(agent.id));
   const settings = useQuery({
@@ -44,14 +50,15 @@ export function LimitFields({ agent }: { agent: Agent }) {
     queryFn: machineNewApi.defaults,
   });
   const error = live.error ?? settings.error;
+  const unknown = live.data?.limits.every((row) => row.limit === null) ?? true;
   return (
     <>
       <h3 className="machine-previous">{TEXT.title}</h3>
       {live.data && settings.data ? (
         <>
-          {live.data.limits.every((row) => row.limit === null) ? (
-            <p className="meta">{TEXT.unknown}</p>
-          ) : null}
+          {/* After a failed read, the fields keep the values of the last one. */}
+          <ErrorMessage error={live.error} />
+          {unknown ? <p className="meta">{TEXT.unknown}</p> : null}
           <ul className="template-settings" aria-label={TEXT.title}>
             {FIELDS.map((field) => (
               <LimitField
@@ -60,6 +67,8 @@ export function LimitFields({ agent }: { agent: Agent }) {
                 field={field}
                 row={live.data.limits.find((r) => r.field === field.field)}
                 readAt={live.dataUpdatedAt}
+                old={live.isError}
+                unknown={unknown}
                 max={settings.data.limits.max}
               />
             ))}
@@ -79,6 +88,8 @@ function LimitField({
   field: { field: name, unit, min, integer },
   row,
   readAt,
+  old,
+  unknown,
   max: maxima,
 }: {
   agent: Agent;
@@ -86,6 +97,10 @@ function LimitField({
   row: MachineLimitNow | undefined;
   /** The time of the read of `row`. */
   readAt: number;
+  /** The last read failed: `row` is from an earlier one. */
+  old: boolean;
+  /** hagent knows no limit of this machine. */
+  unknown: boolean;
   max: MachineNew["limits"]["max"];
 }) {
   const path = `machine.limits.${name}` as const;
@@ -113,7 +128,7 @@ function LimitField({
   /** What the app wants for a saved text. It compares CPUs in percent. */
   const wantedOf = (text: string) => {
     const value = text.trim() ? Math.min(Number(text), max) : max;
-    return name === "cpus" ? Math.round(value * 100) / 100 : value;
+    return name === "cpus" ? roundHalfEven(value * 100) / 100 : value;
   };
   const wanted = wantedOf(field.saved);
   // Until the next read, the machine still shows the limit from before the save.
@@ -217,7 +232,9 @@ function LimitField({
               : field.changed
                 ? TEMPLATE_TEXT.changed(field.saved)
                 : field.done
-                  ? "Saved"
+                  ? applying
+                    ? TEXT.applying(live === null ? null : amount(live))
+                    : "Saved"
                   : ""}
           </p>
           {tooLow ? (
@@ -227,8 +244,14 @@ function LimitField({
           ) : null}
           {stays ? (
             <p className="meta machine-limit-said">
-              {TEXT.stays(amount(now), amount(next))}
+              {TEXT.stays(
+                amount(now),
+                amount(next),
+                numberProblem(setting, shown) === null,
+              )}
             </p>
+          ) : live === null && !unknown && !applying ? (
+            <p className="meta machine-limit-said">{TEXT.none}</p>
           ) : !field.typed && now !== wanted ? (
             <div className="meta machine-limit-said machine-limit-live">
               {field.saved
@@ -237,7 +260,7 @@ function LimitField({
               {numberProblem(setting, shown) ? null : (
                 <button
                   type="button"
-                  disabled={field.pending}
+                  disabled={field.pending || old}
                   onClick={() => {
                     save(shown);
                   }}
